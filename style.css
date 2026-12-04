@@ -78,6 +78,9 @@ header { position: relative; z-index: 5; }
 .study-menus #pacs-menu, .study-menus #downloads-menu { position: static; }
 .worklist-drawer { left: 0; top: 100%; width: min(346px, 94vw); height: calc(100dvh - 43px); max-height: none; border-radius: 0 .45rem 0 0; }
 .downloads-panel { left: .45rem; top: 100%; }
+.study-menus .hosted-gateway { position: static; }
+.hosted-gateway p { margin: 0 0 .45rem; }
+.hosted-gateway a { color: var(--accent); }
 #downloads-status { margin: 0; }
 #downloads-status:empty { display: none; }
 #downloaded-studies { display: grid; gap: .35rem; margin: 0; padding: 0; list-style: none; }
