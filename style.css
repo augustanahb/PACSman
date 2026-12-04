@@ -269,3 +269,30 @@ header { position: relative; z-index: 5; }
 .server-editor label { display: grid; gap: .3rem; color: var(--muted); }
 .verify-row { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
 .dialog-actions { position: sticky; bottom: 0; z-index: 2; display: flex; justify-content: flex-end; gap: .5rem; padding: .6rem 0 1rem; background: var(--panel); }
+
+header:has(.reference-menu) .toolbar { padding-right: 5.4rem; }
+header .reference-menu { position: absolute; right: .45rem; top: 50%; transform: translateY(-50%); }
+.reference-menu summary { padding-inline: .4rem; }
+@media (max-width: 780px) {
+  header:has(.reference-menu) .toolbar { padding-right: .35rem; }
+  header .reference-menu { top: .25rem; transform: none; }
+}
+.reference-menu .menu-panel { right: 0; left: auto; width: max-content; padding: .3rem; }
+.toolbar #open-anatomy-reference { width: auto; padding-inline: .5rem; }
+#reference-pane { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-column: 2; grid-row: 1; }
+.image-stage:not([data-layout]):has(#reference-pane:not([hidden])) {
+  grid-template-columns: minmax(0, 2.15fr) minmax(0, 1fr);
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+}
+.image-stage:not([data-layout]):has(#reference-pane:not([hidden])) > .pane-main { grid-row: 1 / 4; grid-column: 1; }
+.image-stage.mpr:has(#reference-pane:not([hidden])) > .pane:not(.pane-main, #reference-pane) { grid-column: 2; }
+.image-stage[data-layout]:has(#reference-pane:not([hidden])) { --ref-width: clamp(160px, 23vw, 330px); margin-right: calc(var(--ref-width) + .4rem); }
+.image-stage[data-layout] > #reference-pane { position: absolute; top: 0; left: calc(100% + .4rem); width: var(--ref-width); height: 33.33%; }
+.reference-heading, .reference-footer { display: flex; align-items: center; justify-content: space-between; gap: .4rem; padding: .18rem .35rem; background: var(--panel); }
+.reference-heading h2 { margin: 0; font-size: 11px; }
+.reference-heading button { min-height: 0; padding: 0 .25rem; line-height: 1.25; }
+.reference-footer { flex-wrap: wrap; font-size: 9px; color: var(--muted); }
+.reference-footer a { color: var(--accent); }
+#reference-stack { position: relative; display: grid; place-items: center; min-height: 0; touch-action: none; user-select: none; cursor: ns-resize; }
+#reference-image { position: absolute; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+#reference-error { position: relative; font-size: 11px; }

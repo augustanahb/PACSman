@@ -13,6 +13,7 @@
 <script defer src="./local-import.js"></script>
 <script defer src="./mpr.js"></script>
 <script defer src="./viewer.js"></script>
+<script defer src="./reference.js"></script>
 </head>
 <body>
 <header>
@@ -177,6 +178,12 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v5h5M4 9a8 8 0 1 1 .8 8.5"/></svg>
     <small>Reset</small>
   </button>
+  <details class="menu reference-menu" id="reference-menu">
+    <summary aria-controls="reference-options">Reference</summary>
+    <div class="menu-panel" id="reference-options">
+      <button id="open-anatomy-reference" type="button" aria-controls="reference-pane" aria-pressed="false">Bronchopulmonary segments</button>
+    </div>
+  </details>
 </div>
 </div>
 </header>
@@ -220,6 +227,20 @@
     <span id="loading-label"></span>
     <progress id="loading-progress" aria-labelledby="loading-label"></progress>
   </div>
+  <section class="pane" id="reference-pane" aria-labelledby="reference-title" hidden>
+    <div class="reference-heading">
+      <h2 id="reference-title">Bronchopulmonary segments</h2>
+      <button id="close-reference" type="button" aria-label="Close reference">×</button>
+    </div>
+    <div id="reference-stack" tabindex="0" aria-label="Annotated CT reference. Scroll, drag vertically, or use the arrow keys.">
+      <img id="reference-image" draggable="false" alt="">
+      <span id="reference-error" role="status" hidden>Reference image unavailable.</span>
+    </div>
+    <div class="reference-footer">
+      <span>Peter Jenvey · <a href="https://radiopaedia.org/cases/54511" target="_blank" rel="noopener noreferrer">Radiopaedia</a> · <a href="https://creativecommons.org/licenses/by-nc-sa/3.0/" target="_blank" rel="noopener noreferrer">CC BY-NC-SA 3.0</a></span>
+      <span id="reference-counter" aria-live="polite"></span>
+    </div>
+  </section>
 </div>
 <p id="image-status" role="status"></p>
 </section>
