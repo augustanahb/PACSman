@@ -1,4 +1,4 @@
-# Browser DICOM Viewer
+# PACSman
 
 Open a local DICOM folder or ZIP archive, or drop files into the viewer. Image processing takes place in the browser. The hosted edition uses static files and has no PACS connection. The Windows gateway is a separate local installation.
 
