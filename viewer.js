@@ -1,0 +1,2879 @@
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const viewport = byId("viewport");
+const series = byId("series");
+const status = byId("status");
+const imageStatus = byId("image-status");
+const studies = byId("studies");
+const interactionTools = ["scroll", "level", "zoom", "pan", "measure", "ellipse"];
+const controls = [...interactionTools, "zoomOut", "zoomIn", "invert", "reset"];
+const windowPresets = new Map([
+  ["1", { name: "Default", center: 35, width: 150 }],
+  ["2", { name: "Brain", center: 35, width: 70 }],
+  ["3", { name: "IAC", center: 600, width: 4095 }],
+  ["4", { name: "Spine", center: 60, width: 300 }],
+  ["5", { name: "Bone", center: 800, width: 2000 }],
+  ["6", { name: "Lung", center: -600, width: 1600 }],
+  ["7", { name: "Abdomen", center: 60, width: 360 }],
+  ["8", { name: "Liver", center: 100, width: 200 }],
+  ["9", { name: "Cardiac", center: 90, width: 750 }],
+  ["0", { name: "Colon", center: 0, width: 2000 }],
+  ["cta", { name: "CTA", center: 370, width: 1400 }],
+  ["subdural", { name: "Subdural", center: 50, width: 350 }],
+]);
+
+const loader = window.cornerstoneWADOImageLoader;
+
+function paintThumbnail(canvas, image) {
+  const graphics = canvas.getContext("2d");
+  const width = image.columns;
+  const height = image.rows;
+  const aspect = width * (image.columnPixelSpacing || 1) / (height * (image.rowPixelSpacing || 1));
+  const w = Math.max(1, Math.round(Math.min(canvas.width, canvas.height * aspect)));
+  const h = Math.max(1, Math.round(Math.min(canvas.height, canvas.width / aspect)));
+  const left = Math.floor((canvas.width - w) / 2);
+  const top = Math.floor((canvas.height - h) / 2);
+  if (image.color && image.getCanvas) {
+    graphics.drawImage(image.getCanvas(), left, top, w, h);
+    return;
+  }
+  const data = image.getPixelData();
+  const stride = image.color ? data.length / (width * height) : 1;
+  if (image.color && stride !== 3 && stride !== 4) return;
+  const thumbnail = graphics.createImageData(w, h);
+  const slope = image.slope ?? 1;
+  const intercept = image.intercept ?? 0;
+  const range = image.windowWidth > 1 ? image.windowWidth : Math.max(1, (image.maxPixelValue - image.minPixelValue) * slope);
+  const baseline = image.windowWidth > 1 ? image.windowCenter - range / 2 : image.minPixelValue * slope + intercept;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const pixel = (Math.floor(y * height / h) * width + Math.floor(x * width / w)) * stride;
+      const offset = (y * w + x) * 4;
+      const luminance = (data[pixel] * slope + intercept - baseline) * 255 / range;
+      for (let channel = 0; channel < 3; channel++) {
+        thumbnail.data[offset + channel] = image.color ? data[pixel + channel] : image.invert ? 255 - luminance : luminance;
+      }
+      thumbnail.data[offset + 3] = 255;
+    }
+  }
+  graphics.putImageData(thumbnail, left, top);
+}
+if (!window.cornerstone || !window.dicomParser || !loader) {
+  status.textContent = "Viewer libraries are missing. Run npm install and reload this page.";
+  byId("search").querySelector("button[type=submit]").disabled = true;
+} else {
+  start();
+}
+
+function start() {
+  const core = window.cornerstone;
+  loader.external.cornerstone = core;
+  loader.external.dicomParser = window.dicomParser;
+  loader.configure({ useWebWorkers: true });
+  loader.webWorkerManager.initialize({
+    maxWebWorkers: Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)),
+    startWebWorkersOnDemand: true,
+    webWorkerTaskPaths: [],
+    taskConfiguration: { decodeTask: { initializeCodecsOnStartup: false, strict: false } },
+  });
+  core.imageCache.setMaximumSizeBytes(128 * 1024 * 1024);
+  core.enable(viewport);
+  const maxRows = 5;
+  const maxColumns = 6;
+  const layoutGrid = byId("layout-cells");
+  layoutGrid.style.setProperty("--picker-columns", maxColumns);
+  const seriesDragType = "application/x-local-dicom-series";
+  const gridViewMenu = byId("grid-view-menu");
+  for (let row = 1; row <= maxRows; row++) {
+    for (let column = 1; column <= maxColumns; column++) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.layout = row + "x" + column;
+      button.setAttribute("aria-label", row + " rows by " + column + " columns");
+      button.setAttribute("aria-pressed", "false");
+      button.tabIndex = row === 1 && column === 1 ? 0 : -1;
+      layoutGrid.append(button);
+    }
+  }
+  const mprSurfaces = [viewport, byId("coronal"), byId("sagittal")];
+  const windowPresetMenu = byId("window-preset");
+  const presetOptions = byId("window-preset-options");
+  let displayedPreset = "";
+  const syncScroll = byId("sync-scroll");
+  for (const [key, { name }] of windowPresets) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.preset = key;
+    button.setAttribute("aria-pressed", "false");
+    const label = document.createElement("span");
+    label.textContent = name;
+    button.append(label);
+    if (/^[0-9]$/.test(key)) {
+      const shortcut = document.createElement("kbd");
+      shortcut.textContent = key;
+      button.setAttribute("aria-keyshortcuts", key);
+      button.append(shortcut);
+    }
+    presetOptions.append(button);
+  }
+  function setPresetMenuOpen(open) {
+    presetOptions.hidden = !open;
+    windowPresetMenu.setAttribute("aria-expanded", String(open));
+  }
+  windowPresetMenu.addEventListener("click", () => setPresetMenuOpen(presetOptions.hidden));
+  presetOptions.addEventListener("click", event => {
+    const choice = event.target.closest("button[data-preset]");
+    if (!choice) return;
+    applyWindowPreset(choice.dataset.preset);
+    setPresetMenuOpen(false);
+    activeSurface.focus({ preventScroll: true });
+  });
+  windowPresetMenu.parentElement.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !presetOptions.hidden) {
+      event.preventDefault();
+      setPresetMenuOpen(false);
+      windowPresetMenu.focus();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setPresetMenuOpen(true);
+      const choices = [...presetOptions.querySelectorAll("button")];
+      const current = choices.indexOf(document.activeElement);
+      const offset = event.key === "ArrowDown" ? 1 : -1;
+      const next = current < 0 ? (offset > 0 ? 0 : choices.length - 1) : (current + offset + choices.length) % choices.length;
+      choices[next].focus();
+    }
+  });
+  document.addEventListener("click", event => {
+    if (!presetOptions.hidden && !windowPresetMenu.parentElement.contains(event.target)) setPresetMenuOpen(false);
+  });
+  windowPresetMenu.parentElement.addEventListener("focusout", event => {
+    if (!windowPresetMenu.parentElement.contains(event.relatedTarget)) setPresetMenuOpen(false);
+  });
+  const gridSurfaces = Array.from({ length: maxRows * maxColumns }, (_, i) => {
+    const pane = document.createElement("section");
+    const surface = document.createElement("div");
+    const label = document.createElement("span");
+    const measurement = document.createElement("canvas");
+    const indicator = document.createElement("div");
+    const loadingLabel = document.createElement("span");
+    const progress = document.createElement("progress");
+    pane.dataset.plane = "grid" + (i + 1);
+    pane.className = "pane grid-pane";
+    pane.hidden = true;
+    surface.id = pane.dataset.plane;
+    surface.setAttribute("aria-label", "Series pane " + (i + 1));
+    surface.className = "imaging-surface";
+    surface.tabIndex = 0;
+    label.className = "plane-label";
+    label.textContent = "Drop a series here";
+    measurement.className = "measurement";
+    indicator.className = "grid-loading";
+    indicator.hidden = true;
+    loadingLabel.id = surface.id + "-loading-label";
+    loadingLabel.setAttribute("role", "status");
+    progress.setAttribute("aria-labelledby", loadingLabel.id);
+    indicator.append(loadingLabel, progress);
+    pane.append(surface, label, measurement, indicator);
+    byId("drop-zone").insertBefore(pane, byId("dicom-loading"));
+    return surface;
+  });
+  const surfaces = [...mprSurfaces, ...gridSurfaces];
+  const panes = surfaces.map(surface => surface.closest(".pane"));
+  const gridPanes = new Map(gridSurfaces.map(surface => [surface.id, {
+    surface, group: null, items: [], index: 0, urls: new Map(), revision: 0, view: "axial", geometry: null,
+  }]));
+  let gridLayout = "";
+  let comparison = null;
+  let menuPane = null;
+  let gridVolume = null;
+  let gridVolumeRequest = null;
+  const overlay = panes.map((pane, i) => {
+    const surface = surfaces[i];
+    const patient = document.createElement("div");
+    const study = document.createElement("div");
+    const count = document.createElement("div");
+    patient.className = "viewport-caption viewport-patient";
+    study.className = "viewport-caption viewport-study";
+    count.className = "viewport-caption viewport-count";
+    const plane = pane.dataset.plane;
+    count.setAttribute("aria-label", plane + " slice number");
+    const upperRight = document.createElement("div");
+    upperRight.className = "viewport-upper-right";
+    const thicknessLabel = document.createElement("label");
+    thicknessLabel.hidden = true;
+    const thickness = document.createElement("input");
+    thickness.type = "number";
+    thickness.step = "any";
+    thickness.setAttribute("aria-label", plane + " thickness in millimeters");
+    thicknessLabel.append("Thickness ", thickness, " mm");
+    upperRight.append(study, thicknessLabel);
+    thickness.addEventListener("change", () => setThickness(surface, thickness.valueAsNumber));
+    thickness.addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        thickness.blur();
+      }
+    });
+    thickness.addEventListener("wheel", event => {
+      if (document.activeElement !== thickness || thickness.readOnly || !event.deltaY) return;
+      event.preventDefault();
+      setThickness(surface, Number(thickness.value) - Math.sign(event.deltaY) * .5);
+    }, { passive: false });
+    const display = document.createElement("div");
+    display.className = "viewport-display";
+    display.hidden = true;
+    const projection = document.createElement("select");
+    projection.setAttribute("aria-label", plane + " projection mode");
+    projection.title = "Projection mode";
+    for (const [value, text] of [["slice", "Default"], ["mip", "MIP"], ["minip", "MinIP"]]) {
+      projection.add(new Option(text, value));
+    }
+    projection.addEventListener("change", () => {
+      if (!volume || oblique) return;
+      projectionMode = projection.value;
+      selectSurface(surface);
+      show(index);
+      showReformat("coronal");
+      showReformat("sagittal");
+    });
+    const fields = [["WL", "windowCenter", "Window level"], ["WW", "windowWidth", "Window width"]].map(([text, property, label]) => {
+      const field = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "number";
+      input.step = "any";
+      input.setAttribute("aria-label", plane + " " + label);
+      input.addEventListener("keydown", event => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          input.blur();
+        }
+      });
+      input.addEventListener("change", () => {
+        if (input.value !== "" && Number.isFinite(input.valueAsNumber)) {
+          selectSurface(surface);
+          changeViewport(settings => {
+            settings.voi[property] = property === "windowWidth" ? Math.max(1, input.valueAsNumber) : input.valueAsNumber;
+            settings.voiLUT = undefined;
+          }, surface);
+        }
+        updateWindowPresetLabel();
+        updateDisplayReadout(surface);
+      });
+      field.append(text, input);
+      display.append(field);
+      return input;
+    });
+    display.prepend(projection);
+    pane.append(patient, upperRight, count, display);
+    return { pane, plane, patient, study, count, display, projection, fields, thicknessLabel, thickness };
+  });
+  const displayBySurface = new Map(surfaces.map((surface, i) => [surface, overlay[i]]));
+  let studyMetadata = null;
+  const positions = { coronal: 0, sagittal: 0 };
+  const measurements = new Map();
+  let selectedMeasurement;
+  const obliqueScrollJobs = new Map();
+  let prefetchTimer;
+  let prefetching = false;
+  let activeSurface = viewport;
+  let preferMpr = true;
+  let volume;
+  const completedVolumes = new Map();
+  const volumeBudget = 768 * 1024 * 1024;
+  let projectionMode = "slice";
+  const thicknessOverrides = new Map();
+  let previewVolume;
+  let currentGeometry;
+  let volumeGeneration = 0;
+  let volumeLoading = false;
+  let mprMessage = "";
+  let crosshair = null;
+  let oblique = null;
+  let obliqueRevision = 0;
+  let crosshairEnabled = true;
+  let thumbnailGeneration = 0;
+
+  let groups = [];
+  let stack = [];
+  let stackItems = [];
+  let index = 0;
+  let generation = 0;
+  let dragging;
+  let activeTool = "scroll";
+  const value = dicomValue;
+  const name = (item) => {
+    const person = value(item, "00100010");
+    return (typeof person === "string" ? person.split("=")[0] : person?.Alphabetic || "")
+      .replaceAll("^", " ").trim();
+  };
+  const studyUrl = (uid, cacheKey) => "/dicomweb" + (cacheKey ? "/cache/" + encodeURIComponent(cacheKey) : "") +
+    "/studies/" + encodeURIComponent(uid);
+  const cachedImageSources = new WeakMap();
+  let localUrls = [];
+  const warmedSeriesImages = new Map();
+  let importing = false;
+  const dropZone = byId("drop-zone");
+  const importStatus = byId("import-status");
+  const searchButton = byId("search").querySelector("button[type=submit]");
+  const downloadsMenu = byId("downloads-menu");
+  const downloadsStatus = byId("downloads-status");
+  const downloadedStudies = byId("downloaded-studies");
+  const deleteAllDownloads = byId("delete-all-downloads");
+  const seriesList = byId("series-list");
+  const examSummaryToggle = byId("toggle-exam-summaries");
+  const openedLocalStudies = new Map();
+  const loading = new Map();
+  let pacsTransferTimer;
+
+  function pacsTransfer(message, details, dismiss = false) {
+    clearTimeout(pacsTransferTimer);
+    const panel = byId("pacs-transfer");
+    if (message !== undefined) byId("pacs-transfer-label").textContent = message;
+    if (details !== undefined) byId("pacs-transfer-details").textContent = details;
+    panel.hidden = false;
+    if (dismiss) pacsTransferTimer = setTimeout(() => { panel.hidden = true; }, 2200);
+  }
+
+  function formatTransferBytes(bytes) {
+    const units = ["B", "KiB", "MiB", "GiB"];
+    let unit = 0;
+    while (bytes >= 1024 && unit < units.length - 1) {
+      bytes /= 1024;
+      unit++;
+    }
+    return bytes.toFixed(unit ? 1 : 0) + " " + units[unit];
+  }
+
+  function setLoading(task, text, completed, total) {
+    if (text) loading.set(task, { text, completed, total });
+    else loading.delete(task);
+    const current = loading.get("import") || loading.get("mpr");
+    byId("dicom-loading").hidden = !current;
+    if (!current) return;
+    byId("loading-label").textContent = current.text;
+    const progress = byId("loading-progress");
+    if (current.total) {
+      progress.max = current.total;
+      progress.value = current.completed;
+    } else progress.removeAttribute("value");
+  }
+  const formatDate = (date) => /^\d{8}$/.test(date)
+    ? date.slice(0, 4) + "-" + date.slice(4, 6) + "-" + date.slice(6) : date;
+
+  const menus = Array.from(document.querySelectorAll(".menu"));
+  for (const menu of menus) {
+    menu.querySelector("summary").addEventListener("click", () => {
+      menus.filter(other => other !== menu).forEach(other => { other.open = false; });
+    });
+  }
+  document.addEventListener("click", event => {
+    menus.filter(menu => !menu.contains(event.target)).forEach(menu => { menu.open = false; });
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    const openMenu = menus.find(menu => menu.open);
+    if (openMenu) {
+      openMenu.open = false;
+      openMenu.querySelector("summary").focus();
+    }
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    for (const menu of menus.filter(menu => menu.open)) {
+      menu.open = false;
+      menu.querySelector("summary").focus();
+    }
+  });
+
+  for (const kind of ["folder", "zip"]) {
+    const picker = byId("local-" + kind);
+    byId("choose-" + kind).onclick = () => {
+      picker.click();
+      picker.closest(".menu").open = false;
+    };
+    picker.addEventListener("change", () => {
+      const files = Array.from(picker.files);
+      picker.value = "";
+      if (files.length) importFiles(files);
+    });
+  }
+  const isFileDrop = (transfer) => transfer && (Array.from(transfer.types || []).includes("Files") ||
+    transfer.files?.length || Array.from(transfer.items || []).some((item) => item.kind === "file"));
+  window.addEventListener("dragover", (event) => {
+    if (!isFileDrop(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = importing ? "none" : "copy";
+    dropZone.classList.toggle("drag-over", !importing);
+  });
+  window.addEventListener("dragleave", (event) => {
+    if (!event.relatedTarget) dropZone.classList.remove("drag-over");
+  });
+  window.addEventListener("drop", (event) => {
+    dropZone.classList.remove("drag-over");
+    if (!isFileDrop(event.dataTransfer)) return;
+    event.preventDefault();
+    importFiles(droppedFiles(event.dataTransfer), true);
+  });
+
+  async function importFiles(files, fresh = false) {
+    if (importing) return;
+    importing = true;
+    if (fresh) {
+      openedLocalStudies.clear();
+      gridLayout = "";
+      preferMpr = true;
+      clearViewer();
+      updateLayoutChoice();
+    }
+    importStatus.textContent = "Reading local files…";
+    const total = Array.isArray(files) && files.every(file => !/\.zip$/i.test(file.name)) ? files.length : undefined;
+    setLoading("import", "Reading local files…", 0, total);
+    let previewOpened = false;
+    try {
+      const result = await readLocalStudies(files, count => {
+        setLoading("import", "Reading local files · " + count + (total ? " / " + total : ""), count, total);
+      }, image => {
+        if (!previewOpened && !searchButton.disabled && !stack.length) {
+          previewOpened = true;
+          openLocalStudy([image]);
+        }
+      });
+      if (!result.studies.size) {
+        importStatus.textContent = result.count
+          ? "No supported images found. The viewer accepts single-frame grayscale or RGB DICOM in uncompressed or JPEG Lossless SV1 format."
+          : "The browser did not provide any files. Try Choose folder or Choose ZIP.";
+        return;
+      }
+      const count = [...result.studies.values()].reduce((sum, images) => sum + images.size, 0);
+      importStatus.textContent = count + " local images imported." +
+        (result.skipped ? " Skipped " + result.skipped + " unsupported or duplicate files." : "");
+      for (const [uid, images] of result.studies) {
+        const combined = openedLocalStudies.get(uid) ?? new Map();
+        for (const [sop, item] of images) combined.set(sop, item);
+        openedLocalStudies.set(uid, combined);
+      }
+      if (!searchButton.disabled) {
+        const studyOrder = [...new Set([...result.studies.keys(), ...openedLocalStudies.keys()])];
+        const items = studyOrder.flatMap(uid => [...openedLocalStudies.get(uid).values()]);
+        openLocalStudy(items, studyOrder.length > 1 ? studyOrder : []);
+      }
+    } catch (error) {
+      importStatus.textContent = "Could not import files. " + (error.message || "The files could not be read.");
+    } finally {
+      importing = false;
+      setLoading("import");
+    }
+  }
+
+  function openLocalStudy(items, studyOrder = []) {
+    clearViewer();
+    displaySeries(items, studyOrder, { compare: false });
+  }
+
+  async function json(url, options) {
+    const response = await fetch(url, options);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "The gateway returned an error.");
+    return data;
+  }
+
+  let downloadsRevision = 0;
+  downloadsMenu.addEventListener("toggle", () => {
+    if (downloadsMenu.open) refreshDownloads();
+    else downloadsRevision++;
+  });
+
+  async function refreshDownloads(message = "") {
+    const revision = ++downloadsRevision;
+    downloadedStudies.replaceChildren();
+    deleteAllDownloads.disabled = true;
+    downloadsStatus.textContent = "Reading downloaded studies…";
+    try {
+      const entries = await json("/api/downloads");
+      if (revision !== downloadsRevision) return;
+      downloadsStatus.textContent = message || (entries.length ? "" : "No downloaded studies.");
+      for (const entry of entries) {
+        const row = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = value(entry, "00081030") || name(entry) || "Downloaded study";
+        const details = document.createElement("span");
+        details.textContent = [name(entry), value(entry, "00100020"), formatDate(value(entry, "00080020"))]
+          .filter(Boolean).join(" · ");
+        if (details.textContent) button.append(details);
+        button.disabled = searchButton.disabled;
+        button.addEventListener("click", () => openDownloadedStudy(entry));
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "delete-download";
+        remove.textContent = "Delete";
+        remove.setAttribute("aria-label", "Delete cached copy of " + button.textContent);
+        remove.disabled = searchButton.disabled;
+        remove.addEventListener("click", () => removeDownloads({ study: entry.study, cache: entry.cache }));
+        row.append(button, remove);
+        downloadedStudies.append(row);
+      }
+      deleteAllDownloads.disabled = searchButton.disabled || !downloadedStudies.childElementCount;
+    } catch (error) {
+      if (revision === downloadsRevision) downloadsStatus.textContent = error.message;
+    }
+  }
+
+  deleteAllDownloads.addEventListener("click", () => removeDownloads({ all: true }));
+
+  async function removeDownloads(selection) {
+    if (searchButton.disabled) return;
+    const question = selection.all ? "Delete all downloaded studies from this computer?"
+      : "Delete this downloaded study from this computer?";
+    if (!window.confirm(question + " Studies stored on PACS will stay available.")) return;
+    setBusy(true);
+    downloadsStatus.textContent = "Deleting cached studies…";
+    try {
+      const result = await json("/api/downloads/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(selection),
+      });
+      const affected = groups.some(items => {
+        const item = items[0];
+        const source = cachedImageSources.get(item);
+        return !item.blob && result.deleted.some(entry =>
+          entry.study === value(item, "0020000D") && (!source || source === entry.cache));
+      });
+      if (affected) clearViewer();
+      if (result.deleted.length) core.imageCache.purgeCache();
+      const removed = result.deleted.length;
+      const message = result.failed ? `${removed} deleted. ${result.failed} could not be deleted.`
+        : removed ? `${removed} cached ${removed === 1 ? "study" : "studies"} deleted.` : "No cached studies to delete.";
+      if (downloadsMenu.open) await refreshDownloads(message);
+    } catch (error) {
+      downloadsStatus.textContent = error.message;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openDownloadedStudy(entry) {
+    if (searchButton.disabled) return;
+    setBusy(true);
+    downloadsStatus.textContent = "Opening downloaded study…";
+    try {
+      const instances = await json(studyUrl(entry.study, entry.cache) + "/metadata");
+      if (!instances.some(isDisplayImage)) throw Error("This study has no supported images.");
+      for (const item of instances) cachedImageSources.set(item, entry.cache);
+      gridLayout = "";
+      preferMpr = true;
+      clearViewer();
+      updateLayoutChoice();
+      displaySeries(instances);
+      downloadsMenu.open = false;
+    } catch (error) {
+      downloadsStatus.textContent = error.message;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const openSelected = byId("open-selected");
+  const downloadSelected = byId("download-selected");
+  const worklistActions = openSelected.parentElement;
+  const openSelectedLabel = openSelected.querySelector("span");
+  const downloadSelectedLabel = downloadSelected.querySelector("span");
+  const selectableStudies = new Map();
+
+  function updateDownloadSelection() {
+    const count = studies.querySelectorAll("input:checked").length;
+    downloadSelected.disabled = openSelected.disabled = searchButton.disabled || count === 0;
+    openSelectedLabel.textContent = count ? "Open selected (" + count + ")" : "Open selected";
+    downloadSelectedLabel.textContent = count ? "Download selected (" + count + ")" : "Download selected";
+  }
+
+  studies.addEventListener("change", updateDownloadSelection);
+  function setBusy(busy) {
+    searchButton.disabled = busy;
+    studies.querySelectorAll("button, input").forEach((control) => { control.disabled = busy; });
+    downloadedStudies.querySelectorAll("button").forEach(button => { button.disabled = busy; });
+    deleteAllDownloads.disabled = busy || !downloadedStudies.childElementCount;
+    updateDownloadSelection();
+  }
+
+  const dateMode = byId("study-date-mode");
+  dateMode.onchange = () => {
+    byId("specific-date-field").hidden = dateMode.value !== "specific";
+  };
+
+  function dateQuery() {
+    const compact = date => date.replaceAll("-", "");
+    const day = offset => {
+      const date = new Date();
+      date.setDate(date.getDate() + offset);
+      return String(date.getFullYear()) + String(date.getMonth() + 1).padStart(2, "0") + String(date.getDate()).padStart(2, "0");
+    };
+    const mode = dateMode.value;
+    if (mode === "all") return "";
+    if (mode === "specific") {
+      const date = byId("study-date-specific").value;
+      if (!date) throw Error("Choose a study date.");
+      return compact(date);
+    }
+    return mode === "last-two" ? day(-1) + "-" + day(0) : day(0);
+  }
+
+  byId("search").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const query = new URLSearchParams({ limit: "30", order: "newest" });
+    for (const [key, input] of new FormData(event.currentTarget)) {
+      const text = input.trim();
+      if (text) query.append(key, text);
+    }
+    try {
+      const date = dateQuery();
+      if (date) query.set("StudyDate", date);
+      const patient = byId("worklist-patient").value.trim();
+      if (patient) {
+        const explicitId = /^id\s*:/i.test(patient);
+        const looksLikeId = /^(?=.*\d)[\w.-]+$/.test(patient);
+        if (explicitId || looksLikeId) query.set("PatientID", patient.replace(/^id\s*:\s*/i, ""));
+        else query.set("PatientName", /[?*^]/.test(patient) ? patient : (patient.toUpperCase().slice(0, 63) + "*"));
+      }
+    } catch (error) { status.textContent = error.message; return; }
+    setBusy(true);
+    studies.replaceChildren();
+    selectableStudies.clear();
+    worklistActions.hidden = true;
+    status.textContent = "Searching PACS…";
+    try {
+      const result = await json("/dicomweb/studies?" + query);
+      status.textContent = result.length ? "Open a study or select studies to download." : "No matching studies.";
+      for (const item of result) {
+        const uid = value(item, "0020000D");
+        if (!uid) continue;
+        const li = document.createElement("li");
+        const button = document.createElement("button");
+        const checkbox = document.createElement("input");
+        const downloadState = document.createElement("span");
+        checkbox.type = "checkbox";
+        downloadState.className = "download-state";
+        downloadState.hidden = true;
+        button.type = "button";
+        button.textContent = value(item, "00081030") || "Unnamed study";
+        const details = document.createElement("span");
+        details.textContent = [name(item), value(item, "00100020"), value(item, "00080020"), value(item, "00080061")]
+          .filter(Boolean).join(" · ");
+        checkbox.setAttribute("aria-label", "Select " + [button.textContent, details.textContent].filter(Boolean).join(" · "));
+        button.append(details);
+        const server = query.get("server") || "";
+        button.addEventListener("click", () => openStudy(uid, value(item, "00100020"), server));
+        selectableStudies.set(checkbox, { study: uid, patient: value(item, "00100020"), server, downloadState });
+        li.append(checkbox, button, downloadState);
+        studies.append(li);
+      }
+      worklistActions.hidden = !selectableStudies.size;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  downloadSelected.addEventListener("click", () => retrieveSelected(false));
+  openSelected.addEventListener("click", () => retrieveSelected(true));
+
+  async function retrieveSelected(open) {
+    const selected = [...selectableStudies].filter(([checkbox]) => checkbox.checked);
+    if (!selected.length || searchButton.disabled) return;
+    const pending = new Set(selected.map(([, entry]) => entry));
+    const ready = [];
+    const mark = (entry, label) => {
+      entry.downloadState.hidden = false;
+      entry.downloadState.textContent = label;
+    };
+    setBusy(true);
+    for (const entry of pending) mark(entry, "Queued");
+    status.textContent = "Downloading selected studies…";
+    pacsTransfer("Starting PACS downloads…", "");
+    try {
+      const response = await fetch("/api/retrieve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+        body: JSON.stringify({
+          server: selected[0][1].server,
+          studies: selected.map(([, { study, patient }]) => ({ study, patient })),
+        }),
+      });
+      if (!response.ok) throw Error((await response.json()).error || "PACS download failed.");
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffered = "";
+      let finished = false;
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const lines = (buffered + value).split("\n");
+          buffered = lines.pop();
+          for (const line of lines.filter(Boolean)) {
+            const event = JSON.parse(line);
+            if (event.finished) finished = true;
+            const pair = selected[event.index];
+            if (!pair) continue;
+            const [checkbox, entry] = pair;
+            const label = `Study ${event.index + 1} / ${selected.length}`;
+            if (event.started) {
+              mark(entry, "Contacting PACS…");
+              pacsTransfer(label + " · Contacting PACS…", "");
+            }
+            if (event.phase === "cached") mark(entry, "Found in local cache");
+            if (event.phase === "downloading") mark(entry, "Downloading…");
+            if (Number.isFinite(event.received_bytes)) {
+              const speed = Number.isFinite(event.bytes_per_second) ? formatTransferBytes(event.bytes_per_second) + "/s" : "—";
+              pacsTransfer(label + " · Downloading", formatTransferBytes(event.received_bytes) + " received · " + speed);
+            }
+            if (event.error) {
+              mark(entry, "Failed · " + event.error);
+              pending.delete(entry);
+            } else if (Number.isInteger(event.instances)) {
+              mark(entry, `Ready in local cache · ${event.instances} images`);
+              if (!open) checkbox.checked = false;
+              pending.delete(entry);
+              ready.push([checkbox, entry]);
+            }
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (!finished || pending.size) throw Error("The download connection ended before all studies reported a result.");
+      if (open) {
+        const images = [];
+        const opened = [];
+        pacsTransfer("Preparing selected studies…", "");
+        for (const [checkbox, entry] of ready) {
+          try {
+            const instances = await json(studyUrl(entry.study) + "/metadata");
+            if (!instances.some(isDisplayImage)) throw Error("No supported images.");
+            images.push(...instances);
+            opened.push(entry.study);
+            checkbox.checked = false;
+            mark(entry, "Opened");
+          } catch (error) {
+            mark(entry, "Could not open · " + error.message);
+          }
+        }
+        if (opened.length) {
+          clearViewer();
+          displaySeries(images, opened.length > 1 ? opened : []);
+          if (opened.length === selected.length) byId("pacs-menu").open = false;
+        }
+        const summary = opened.length + " of " + selected.length + " studies opened.";
+        status.textContent = summary;
+        pacsTransfer("PACS open complete", summary, true);
+        return;
+      }
+      const summary = `${ready.length} of ${selected.length} studies ready in local cache.`;
+      status.textContent = summary;
+      pacsTransfer("PACS downloads finished", summary, true);
+    } catch (error) {
+      for (const entry of pending) mark(entry, "Download status unavailable");
+      status.textContent = error.message;
+      pacsTransfer("PACS download interrupted", error.message, true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function clearViewer() {
+    completedVolumes.clear();
+    measurements.clear();
+    selectedMeasurement = undefined;
+    thumbnailGeneration++;
+    studyMetadata = null;
+    byId("study-empty").hidden = false;
+    byId("patient-summary").hidden = true;
+    byId("patient-name").textContent = "";
+    byId("study-caption").textContent = "";
+    byId("patient-details").replaceChildren();
+    generation++;
+    clearGrid();
+    resetMpr();
+    localUrls.forEach((url) => URL.revokeObjectURL(url));
+    localUrls = [];
+    for (const resource of warmedSeriesImages.values()) {
+      if (resource.url) URL.revokeObjectURL(resource.url);
+      if (core.imageCache.getImageLoadObject(resource.id)) core.imageCache.removeImageLoadObject(resource.id);
+    }
+    warmedSeriesImages.clear();
+    stack = [];
+    stackItems = [];
+    groups = [];
+    index = 0;
+    series.replaceChildren();
+    seriesList.replaceChildren();
+    series.disabled = true;
+    core.disable(viewport);
+    core.enable(viewport);
+    viewport.classList.remove("has-image");
+    updateControls(false);
+  }
+
+  async function openStudy(uid, patientId, server = byId("pacs-server").value) {
+    setBusy(true);
+    byId("pacs-menu").open = false;
+    clearViewer();
+    status.textContent = "Retrieving study from PACS…";
+    imageStatus.textContent = "";
+    pacsTransfer("Contacting PACS…", "");
+    let cached = false;
+    let receivedBytes;
+    try {
+      const response = await fetch("/api/retrieve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" },
+        body: JSON.stringify({ study: uid, patient: patientId, server }),
+      });
+      let result;
+      if (!response.headers.get("Content-Type")?.startsWith("application/x-ndjson")) {
+        result = await response.json();
+        if (!response.ok) throw Error(result.error || "Retrieval failed.");
+      } else {
+        let buffered = "";
+        const decoder = new TextDecoderStream();
+        const reader = response.body.pipeThrough(decoder).getReader();
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            const lines = (buffered + value).split("\n");
+            buffered = lines.pop();
+            for (const line of lines.filter(Boolean)) {
+              const event = JSON.parse(line);
+              if (event.error) throw Error(event.error);
+              if (event.phase === "downloading") pacsTransfer("Downloading images from PACS…", "0 B received · —");
+              if (event.phase === "cached") {
+                cached = true;
+                pacsTransfer("Opening cached study…", "");
+              }
+              if (Number.isFinite(event.received_bytes)) {
+                receivedBytes = event.received_bytes;
+                const speed = Number.isFinite(event.bytes_per_second) ? formatTransferBytes(event.bytes_per_second) + "/s" : "—";
+                pacsTransfer(undefined, formatTransferBytes(receivedBytes) + " received · " + speed);
+              }
+              if (Number.isInteger(event.instances)) result = event;
+              if (Number.isInteger(event.completed)) {
+                const label = event.total ? `Downloading · ${event.completed} / ${event.total} images`
+                  : `Downloading · ${event.completed} images`;
+                pacsTransfer(label);
+              }
+            }
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        if (!result) throw Error("The PACS download ended before it was complete.");
+      }
+      const summary = receivedBytes === undefined ? "" : formatTransferBytes(receivedBytes) + " received";
+      pacsTransfer(cached ? "Opening cached study…" : "Preparing downloaded images…", summary);
+      const instances = await json(studyUrl(uid) + "/metadata");
+      status.textContent = result.instances + " DICOM objects available.";
+      displaySeries(instances);
+      pacsTransfer(cached ? "Opened from local cache" : "PACS study ready", summary, true);
+    } catch (error) {
+      status.textContent = error.message;
+      imageStatus.textContent = error.message;
+      byId("pacs-transfer").hidden = true;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function ctGeometry(items) {
+    return items.every(item => value(item, "00080060") === "CT") ? axialGeometry(items) : null;
+  }
+
+  function isExamSummary(items) {
+    const item = items[0];
+    return ["0008103E", "00181030"].some(tag => /\bexam\s+summary\b/i.test(value(item, tag)));
+  }
+
+  function isAlwaysHiddenSeries(items) {
+    const item = items[0];
+    return [value(item, "0008103E"), value(item, "00181030")]
+      .some(text => /^(?:locator|tracker(?:[ _-]+graph)?|surview|dose[ _-]+info)$/i.test(String(text).trim()));
+  }
+
+  function visibleSeries(items) {
+    return !isAlwaysHiddenSeries(items) && (examSummaryToggle.getAttribute("aria-pressed") === "true" || !isExamSummary(items));
+  }
+
+  examSummaryToggle.addEventListener("click", () => {
+    const show = examSummaryToggle.getAttribute("aria-pressed") !== "true";
+    examSummaryToggle.setAttribute("aria-pressed", String(show));
+    for (const row of seriesList.querySelectorAll("[data-exam-summary]")) row.hidden = !show;
+  });
+
+  function displaySeries(instances, studyOrder = [], { compare = true } = {}) {
+    if (instances.length) showPatientDetails(instances.find(isGrayscaleImage) ?? instances[0]);
+    const bySeries = new Map();
+    for (const item of instances.filter(isDisplayImage)) {
+      const seriesKey = isGrayscaleImage(item) ? value(item, "0020000E") : value(item, "00080018");
+      const key = value(item, "0020000D") + "/" + seriesKey;
+      if (!bySeries.has(key)) bySeries.set(key, []);
+      bySeries.get(key).push(item);
+    }
+    const rank = item => studyOrder.indexOf(value(item, "0020000D"));
+    groups = [...bySeries.values()].sort((a, b) =>
+      rank(a[0]) - rank(b[0]) ||
+      Number(value(a[0], "00200011")) - Number(value(b[0], "00200011")) ||
+      Number(value(a[0], "00200013")) - Number(value(b[0], "00200013")));
+    if (!groups.length) {
+      imageStatus.textContent = "This study has no supported single-frame images.";
+      return;
+    }
+    series.replaceChildren();
+    seriesList.replaceChildren();
+    const previews = [];
+    let previousStudy;
+    groups.forEach((items, number) => {
+      const item = items[0];
+      const uid = value(item, "0020000D");
+      if (studyOrder.length && uid !== previousStudy) {
+        const heading = document.createElement("li");
+        heading.className = "series-study-heading";
+        heading.textContent = [name(item), formatDate(value(item, "00080020")), value(item, "00081030")]
+          .filter(Boolean).join(" · ") || "Study " + (rank(item) + 1);
+        seriesList.append(heading);
+        previousStudy = uid;
+      }
+      const option = document.createElement("option");
+      option.value = String(number);
+      option.textContent = value(items[0], "0008103E") || value(items[0], "00181030") || "Series " + (number + 1);
+      series.append(option);
+      const row = document.createElement("li");
+      if (isAlwaysHiddenSeries(items)) row.hidden = true;
+      else if (isExamSummary(items)) {
+        row.dataset.examSummary = "";
+        row.hidden = !visibleSeries(items);
+      }
+      const button = document.createElement("button");
+      const detail = document.createElement("span");
+      button.type = "button";
+      button.draggable = true;
+      button.addEventListener("dragstart", event => {
+        event.dataTransfer.setData(seriesDragType, String(number));
+        event.dataTransfer.effectAllowed = "copy";
+      });
+      button.addEventListener("dragend", () => {
+        for (const pane of panes) pane.classList.remove("is-drop-target");
+      });
+      const caption = document.createElement("div");
+      const title = document.createElement("strong");
+      const thumb = document.createElement("canvas");
+      thumb.width = thumb.height = 112;
+      thumb.className = "series-thumb";
+      thumb.setAttribute("aria-hidden", "true");
+      title.textContent = option.textContent;
+      const numberLabel = value(items[0], "00200011");
+      detail.textContent = [value(items[0], "00080060"), numberLabel === "" ? "" : "S" + numberLabel,
+        items.length + (items.length === 1 ? " image" : " images")].filter(Boolean).join(" · ");
+      caption.append(title, detail);
+      button.append(thumb, caption);
+      if (!isAlwaysHiddenSeries(items)) previews.push({ canvas: thumb, items, group: number });
+      button.onclick = () => { series.value = option.value; selectSeries(); };
+      row.append(button);
+      seriesList.append(row);
+    });
+    series.disabled = false;
+    const first = groups.findIndex(visibleSeries);
+    const best = preferMpr ? groups.findIndex(items =>
+      visibleSeries(items) && (first < 0 || rank(items[0]) === rank(groups[first][0])) && ctGeometry(items)) : -1;
+    series.value = String(best >= 0 ? best : first);
+    let firstImage;
+    if (studyOrder.length && compare) {
+      const picked = studyOrder.map(uid => {
+        const candidates = groups.map((items, i) =>
+          value(items[0], "0020000D") === uid && visibleSeries(items) ? i : -1).filter(i => i >= 0);
+        return candidates.find(i => ctGeometry(groups[i])) ?? candidates[0];
+      });
+      if (picked.length <= 4 && picked.some(group => group !== undefined && ctGeometry(groups[group]))) {
+        startComparison(picked.length, picked);
+      } else {
+        const columns = Math.min(maxColumns, Math.ceil(Math.sqrt(picked.length)));
+        gridLayout = Math.ceil(picked.length / columns) + "x" + columns;
+        preferMpr = false;
+        updateLayoutChoice();
+        showGridLayout();
+        picked.forEach((group, i) => assignGridSeries(gridPanes.get(gridSurfaces[i].id), group, true));
+        selectSurface(gridSurfaces[0]);
+      }
+    } else if (gridLayout.startsWith("compare")) {
+      startComparison(Number(gridLayout.slice(-1)));
+    } else if (gridLayout) {
+      showGridLayout();
+    } else if (first >= 0) {
+      firstImage = selectSeries();
+    } else {
+      imageStatus.textContent = "Exam Summary series are hidden. Use the View menu to show them.";
+    }
+    loadThumbnails(previews, ++thumbnailGeneration, gridLayout ? -1 : Number(series.value), firstImage);
+  }
+
+  function showPatientDetails(item) {
+    studyMetadata = item;
+    byId("study-empty").hidden = true;
+    const details = [
+      ["Patient ID", value(item, "00100020")],
+      ["Birth date", formatDate(value(item, "00100030"))],
+      ["Sex", value(item, "00100040")],
+      ["Study date", formatDate(value(item, "00080020"))],
+      ["Accession", value(item, "00080050")],
+      ["Modality", value(item, "00080060")],
+      ["Study", value(item, "00081030")],
+    ];
+    byId("patient-name").textContent = name(item) || "Patient name unavailable";
+    byId("study-caption").textContent = [formatDate(value(item, "00080020")), value(item, "00081030")]
+      .filter(Boolean).join(" · ");
+    const list = byId("patient-details");
+    for (const [label, text] of details) {
+      if (!text) continue;
+      const row = document.createElement("div");
+      const term = document.createElement("dt");
+      const description = document.createElement("dd");
+      term.textContent = label;
+      description.textContent = text;
+      row.append(term, description);
+      list.append(row);
+    }
+    byId("patient-summary").hidden = false;
+  }
+
+  function selectSeries() {
+    if (series.value === "" || !groups[Number(series.value)]) return;
+    if (gridLayout) {
+      const state = gridPanes.get(activeSurface.id) ?? gridPanes.get("grid1");
+      assignGridSeries(state, Number(series.value));
+      return;
+    }
+    resetMpr();
+    const groupItems = groups[Number(series.value)];
+    const retained = preferMpr ? completedVolumes.get(groupItems)?.volume : null;
+    const { items, geometry } = retained
+      ? { items: retained.geometry.items, geometry: retained.geometry }
+      : orderSeries(groupItems);
+    if (value(studyMetadata ?? {}, "0020000D") !== value(items[0], "0020000D")) showPatientDetails(items[0]);
+    currentGeometry = geometry;
+    markSeries(Number(series.value));
+    localUrls.forEach((url) => URL.revokeObjectURL(url));
+    localUrls = [];
+    stackItems = items;
+    stack = items.map(item => {
+      const warmed = warmedSeriesImages.get(item);
+      if (warmed) return warmed.id;
+      const resource = openImage(item);
+      if (resource.url) localUrls.push(resource.url);
+      return resource.id;
+    });
+    const firstImage = show(preferMpr && currentGeometry ? Math.floor(stack.length / 2) : 0, false);
+    if (preferMpr) prepareMpr();
+    return firstImage;
+  }
+
+  function markSeries(group) {
+    [...seriesList.querySelectorAll("button")].forEach((button, i) => {
+      button.setAttribute("aria-pressed", i === group);
+    });
+  }
+
+  function setGridLoading(state, message, completed, total) {
+    const indicator = state.surface.closest(".pane").querySelector(".grid-loading");
+    if (!message) {
+      indicator.hidden = true;
+      return;
+    }
+    const label = indicator.querySelector("span");
+    if (label.textContent !== message) label.textContent = message;
+    const progress = indicator.querySelector("progress");
+    if (total) {
+      progress.max = total;
+      progress.value = completed;
+    } else progress.removeAttribute("value");
+    indicator.hidden = false;
+  }
+
+  function clearGrid() {
+    closeGridViewMenu();
+    comparison?.columns.forEach(column => { column.revision++; clearTimeout(column.timer); });
+    comparison = null;
+    syncScroll.disabled = true;
+    syncScroll.setAttribute("aria-pressed", "false");
+    gridVolume = gridVolumeRequest = null;
+    delete dropZone.dataset.layout;
+    dropZone.classList.remove("has-comparison-reformats");
+    for (const state of gridPanes.values()) {
+      state.revision++;
+      setGridLoading(state);
+      for (const url of state.urls.values()) URL.revokeObjectURL(url);
+      state.urls.clear();
+      state.group = null;
+      state.view = "axial";
+      state.geometry = null;
+      state.items = [];
+      state.index = 0;
+      if (core.getEnabledElements().some(entry => entry.element === state.surface)) core.disable(state.surface);
+      state.surface.classList.remove("has-image");
+      const pane = state.surface.closest(".pane");
+      pane.hidden = true;
+      pane.classList.remove("is-selected");
+      pane.classList.remove("compare-axial");
+      pane.querySelector(".plane-label").textContent = "Drop a series here";
+    }
+  }
+
+  function startComparison(count, picked = []) {
+    completedVolumes.clear();
+    clearGrid();
+    resetMpr();
+    preferMpr = false;
+    gridLayout = "compare" + count;
+    updateLayoutChoice();
+    dropZone.dataset.layout = gridLayout;
+    const byPane = new Map();
+    const columns = Array.from({ length: count }, (_, i) => {
+      const ids = count === 2 ? [i, 2 + i * 2, 3 + i * 2] : count === 3 ? [i, i + count] : [i];
+      const states = ids.map((id, index) => {
+        const state = gridPanes.get(gridSurfaces[id].id);
+        state.view = ["axial", "coronal", "sagittal"][index];
+        const pane = state.surface.closest(".pane");
+        pane.hidden = index !== 0;
+        pane.classList.toggle("compare-axial", index === 0);
+        pane.querySelector(".plane-label").textContent = "Drop a series here";
+        core.enable(state.surface);
+        return state;
+      });
+      const column = { states, revision: 0, timer: null };
+      states.forEach(state => byPane.set(state, column));
+      return column;
+    });
+    comparison = { columns, byPane };
+    columns.forEach((column, i) => {
+      if (picked[i] !== undefined) assignComparisonSeries(column, picked[i]);
+    });
+    selectSurface(columns[0].states[0].surface);
+    reportTools();
+  }
+
+  function assignComparisonSeries(column, group) {
+    if (!groups[group]) return;
+    column.revision++;
+    clearTimeout(column.timer);
+    column.volume = null;
+    column.building = false;
+    const geometry = ctGeometry(groups[group]);
+    const items = geometry?.items || groups[group].slice().sort((a, b) =>
+      Number(value(a, "00200013")) - Number(value(b, "00200013")));
+    column.frame = value(items[0], "00200052");
+    for (const state of column.states) {
+      state.revision++;
+      setGridLoading(state);
+      state.urls.forEach(url => URL.revokeObjectURL(url));
+      state.urls.clear();
+      state.group = group;
+      state.geometry = geometry;
+      state.items = items;
+      state.cutIndex = null;
+      state.index = Math.floor((state.view === "coronal" ? geometry?.rows ??
+        0 : state.view === "sagittal" ? geometry?.cols ?? 0 : items.length) / 2);
+      const surface = state.surface;
+      surface.closest(".pane").hidden = state.view !== "axial" && !geometry;
+      core.disable(surface);
+      core.enable(surface);
+      surface.classList.remove("has-image");
+      if (state.view === "axial" || geometry) updateGridLabel(state);
+      else surface.closest(".pane").querySelector(".plane-label").textContent = "";
+      if (surface === activeSurface) { series.value = group; markSeries(group); }
+    }
+    dropZone.classList.toggle("has-comparison-reformats", comparison.columns.some(entry =>
+      entry.states.length > 1 && entry.states[0].geometry));
+    const axial = column.states[0];
+    showGridSlice(axial, axial.index, false);
+    if (geometry && column.states.length > 1) prepareComparisonVolume(column);
+    syncScroll.disabled = comparison.columns.filter(entry => entry.states[0].items.length > 1).length < 2;
+    resetSyncPositions();
+    reportTools();
+  }
+
+  async function prepareComparisonVolume(column) {
+    const axial = column.states[0];
+    const geometry = axial.geometry;
+    const budget = 384 * 1024 * 1024;
+    const bits = Number(value(axial.items[0], "00280100")) || 16;
+    if (comparison.columns.length !== 2 ||
+        geometry.rows * geometry.cols * axial.items.length * Math.ceil(bits / 8) > budget) {
+      scheduleComparisonCuts(column, 0);
+      return;
+    }
+    const revision = column.revision;
+    const current = () => comparison?.columns.includes(column) && column.revision === revision;
+    const reformats = column.states.slice(1);
+    const resources = axial.items.map(openImage);
+    column.building = true;
+    const progress = (count, total) => reformats.forEach(state => setGridLoading(state, "Preparing MPR…", count, total));
+    progress(0, resources.length);
+    try {
+      const ready = await readMprVolume(loader.wadouri.loadImage, geometry, resources.map(resource => resource.id),
+        current, progress, budget);
+      if (current()) column.volume = ready;
+    } catch {
+      // Large or unsupported stacks can still use the individual-cut renderer.
+    } finally {
+      resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
+      if (current()) {
+        column.building = false;
+        scheduleComparisonCuts(column, 0);
+      }
+    }
+  }
+
+  function scheduleComparisonCuts(column, delay = 100) {
+    if (column.building) return;
+    clearTimeout(column.timer);
+    const revision = ++column.revision;
+    const axial = column.states[0];
+    const requested = column.states.filter(state => state.view !== "axial" &&
+      state.geometry && state.cutIndex !== state.index)
+      .map(state => ({ state, plane: state.view, index: state.index }));
+    const current = () => comparison?.columns.includes(column) && column.revision === revision;
+    const displayCut = (state, index, image) => {
+      const settings = core.getImage(state.surface) ? core.getViewport(state.surface) : undefined;
+      state.cutIndex = index;
+      core.displayImage(state.surface, image, settings);
+      if (!settings) core.reset(state.surface);
+      state.surface.classList.add("has-image");
+    };
+    for (const state of column.states) {
+      if (state.view !== "axial") setGridLoading(state);
+    }
+    if (!requested.length || !axial.geometry) return;
+    if (column.volume) {
+      column.timer = setTimeout(() => {
+        if (!current()) return;
+        for (const { state, plane, index } of requested) displayCut(state, index, mprImage(column.volume, plane, index));
+        updateControls(!!core.getImage(activeSurface));
+      }, 0);
+      return;
+    }
+    const waiting = requested.filter(({ state }) => !core.getImage(state.surface));
+    waiting.forEach(({ state }) => setGridLoading(state, "Preparing reformat…", 0, axial.items.length));
+    column.timer = setTimeout(async () => {
+      if (!current()) return;
+      const resources = axial.items.map(openImage);
+      try {
+        const cuts = await readComparisonCuts(loader.wadouri.loadImage, axial.geometry, resources.map(item => item.id),
+          requested, current, (done, total) => waiting.forEach(({ state }) =>
+            setGridLoading(state, "Preparing reformat…", done, total)));
+        if (!cuts || !current()) return;
+        cuts.forEach(({ image, index }, i) => displayCut(requested[i].state, index, image));
+        updateControls(!!core.getImage(activeSurface));
+        reportTools();
+      } catch (error) {
+        if (current()) imageStatus.textContent = error.message || "Could not reconstruct this comparison series.";
+      } finally {
+        resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
+        if (current()) requested.forEach(({ state }) => setGridLoading(state));
+      }
+    }, delay);
+  }
+
+  function resetSyncPositions() {
+    for (const column of comparison.columns) {
+      for (const state of column.states) state.syncPosition = state.index;
+    }
+  }
+
+  function syncComparison(source, delta) {
+    if (syncScroll.getAttribute("aria-pressed") !== "true") return;
+    const sourceColumn = comparison.byPane.get(source);
+    if (!sourceColumn || gridLength(source) < 2) return;
+    source.syncPosition = source.index;
+    for (const column of comparison.columns) {
+      const target = column.states.find(state => state.view === source.view);
+      if (!target || target === source || gridLength(target) < 2) continue;
+      let travel = delta / (gridLength(source) - 1) * (gridLength(target) - 1);
+      if (sourceColumn.frame && column.frame === sourceColumn.frame && source.geometry && target.geometry) {
+        const axis = source.view === "axial" ? 2 : source.view === "coronal" ? 1 : 0;
+        const spacing = geometry => axis === 2 ? geometry.dz : geometry.spacing[1 - axis] * geometry.axes[axis === 0 ? 0 : 4];
+        travel = delta * spacing(source.geometry) / spacing(target.geometry);
+      }
+      target.syncPosition += travel;
+      const next = Math.max(0, Math.min(gridLength(target) - 1, Math.round(target.syncPosition)));
+      if (next === target.index) continue;
+      if (target.view === "axial") showGridSlice(target, next);
+      else {
+        target.index = next;
+        scheduleComparisonCuts(column);
+      }
+    }
+  }
+
+  syncScroll.addEventListener("click", () => {
+    const enabled = syncScroll.getAttribute("aria-pressed") !== "true";
+    if (enabled) resetSyncPositions();
+    syncScroll.setAttribute("aria-pressed", String(enabled));
+  });
+
+  function stepComparison(state, delta) {
+    const column = comparison.byPane.get(state);
+    if (!column) return;
+    const previous = state.index;
+    const position = Math.max(0, Math.min(gridLength(state) - 1, previous + delta));
+    if (position === previous) return;
+    if (state.view === "axial") {
+      showGridSlice(state, position);
+      syncComparison(state, position - previous);
+      for (const group of comparison.columns) group.states.slice(1).forEach(entry => drawMeasurements(entry.surface));
+    } else {
+      state.index = position;
+      scheduleComparisonCuts(column);
+      syncComparison(state, position - previous);
+    }
+  }
+
+  function drawComparisonReference(context, surface, width) {
+    const state = gridPanes.get(surface.id);
+    const column = comparison?.byPane.get(state);
+    if (!column || state.view === "axial" || !state.geometry ||
+        state.cutIndex !== state.index || !core.getImage(surface)) return;
+    const pt = core.pixelToCanvas(surface, { x: 0, y: state.items.length - 1 - column.states[0].index });
+    context.save();
+    context.strokeStyle = "#df7586";
+    context.beginPath();
+    context.moveTo(0, pt.y);
+    context.lineTo(width, pt.y);
+    context.stroke();
+    context.restore();
+  }
+
+  function showGridLayout() {
+    dropZone.dataset.layout = gridLayout;
+    const [rows, columns] = gridLayout.split("x").map(Number);
+    dropZone.style.setProperty("--grid-rows", rows);
+    dropZone.style.setProperty("--grid-columns", columns);
+    const visible = gridSurfaces.slice(0, rows * columns);
+    for (const [i, surface] of gridSurfaces.entries()) {
+      const pane = surface.closest(".pane");
+      pane.hidden = !visible.includes(surface);
+      if (pane.hidden) continue;
+      if (!core.getEnabledElements().some(entry => entry.element === surface)) core.enable(surface);
+    }
+    selectSurface(visible.includes(activeSurface) ? activeSurface : visible[0]);
+    requestAnimationFrame(() => visible.forEach(surface => {
+      if (core.getEnabledElements().some(entry => entry.element === surface)) core.resize(surface);
+    }));
+  }
+
+  function assignGridSeries(state, group, forceAxial = false) {
+    const column = comparison?.byPane.get(state);
+    if (column) {
+      assignComparisonSeries(column, group);
+      return;
+    }
+    if (!groups[group] || (state.group === group && (!forceAxial || state.view === "axial"))) return;
+    state.revision++;
+    for (const url of state.urls.values()) URL.revokeObjectURL(url);
+    state.urls.clear();
+    state.group = group;
+    state.view = "axial";
+    state.geometry = ctGeometry(groups[group]);
+    state.items = state.geometry?.items || groups[group].slice().sort((a, b) =>
+      Number(value(a, "00200013")) - Number(value(b, "00200013")) ||
+      value(a, "00080018").localeCompare(value(b, "00080018")));
+    state.index = 0;
+    updateGridLabel(state);
+    if (state.surface === activeSurface) {
+      series.value = String(group);
+      markSeries(group);
+    }
+    showGridSlice(state, 0, false);
+  }
+
+  async function showGridSlice(state, position, preserve = true) {
+    if (!state.items.length) return;
+    state.index = position;
+    const revision = ++state.revision;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (revision !== state.revision) return;
+    if (!core.getImage(state.surface)) setGridLoading(state, "Loading image…");
+    try {
+      let image;
+      const comparisonVolume = comparison?.byPane.get(state)?.volume;
+      if (state.view === "axial" && comparisonVolume) {
+        image = mprAxialImage(comparisonVolume, position, "compare:" + state.group + ":axial:" + position);
+      } else if (state.view === "axial") {
+        const item = state.items[position];
+        const url = state.urls.get(position);
+        const resource = url ? { id: "wadouri:" + url } : openImage(item);
+        if (resource.url) state.urls.set(position, resource.url);
+        image = await core.loadAndCacheImage(resource.id);
+      } else {
+        const ready = await getGridVolume(state, revision);
+        if (!ready || revision !== state.revision) return;
+        image = mprImage(ready, state.view, position);
+      }
+      if (revision !== state.revision) return;
+      const settings = preserve && core.getImage(state.surface) ? core.getViewport(state.surface) : undefined;
+      core.displayImage(state.surface, image, settings);
+      if (!settings) core.reset(state.surface);
+      state.surface.classList.add("has-image");
+      updateControls(!!core.getImage(activeSurface));
+      reportTools();
+    } catch {
+      if (revision === state.revision) {
+        core.disable(state.surface);
+        core.enable(state.surface);
+        state.surface.classList.remove("has-image");
+        updateControls(!!core.getImage(activeSurface));
+        imageStatus.textContent = "This slice could not be decoded.";
+      }
+    } finally {
+      if (revision === state.revision) setGridLoading(state);
+    }
+  }
+
+  function updateGridLabel(state) {
+    const title = series.options[state.group]?.textContent ?? "";
+    const plane = state.view === "axial" ? (state.geometry ? "Axial" : "Original") : planeName(state.view);
+    state.surface.closest(".pane").querySelector(".plane-label").textContent = title + " · " + plane;
+  }
+
+  function gridLength(state) {
+    if (state.view === "coronal") return state.geometry?.rows ?? 0;
+    if (state.view === "sagittal") return state.geometry?.cols ?? 0;
+    return state.items.length;
+  }
+
+  function getGridVolume(state, revision) {
+    const group = state.group;
+    if (gridVolume?.group === group) return Promise.resolve(gridVolume.data);
+    if (gridVolumeRequest?.group === group) {
+      gridVolumeRequest.panes.set(state, revision);
+      setGridLoading(state, "Preparing reformat…", gridVolumeRequest.count, state.items.length);
+      return gridVolumeRequest.promise;
+    }
+    const request = { group, panes: new Map([[state, revision]]), count: 0 };
+    gridVolume = null;
+    gridVolumeRequest = request;
+    const resources = state.items.map(openImage);
+    const current = () => gridVolumeRequest === request;
+    request.promise = (async () => {
+      setGridLoading(state, "Preparing reformat…", 0, resources.length);
+      try {
+        const data = await readMprVolume(loader.wadouri.loadImage, state.geometry, resources.map(resource => resource.id),
+          current, (count, total) => {
+            request.count = count;
+            for (const [pane, pending] of request.panes) {
+              if (pane.revision === pending) setGridLoading(pane, "Preparing reformat…", count, total);
+            }
+          });
+        if (current() && data) gridVolume = { group, data };
+        return current() ? data : null;
+      } finally {
+        resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
+        if (current()) {
+          gridVolumeRequest = null;
+        }
+      }
+    })();
+    return request.promise;
+  }
+
+  async function chooseGridView(state, view) {
+    if (view === state.view) return;
+    const revision = ++state.revision;
+    try {
+      if (view !== "axial" && !await getGridVolume(state, revision)) return;
+      if (revision !== state.revision || !gridLayout) return;
+      state.view = view;
+      updateGridLabel(state);
+      showGridSlice(state, Math.floor(gridLength(state) / 2), false);
+    } catch (error) {
+      if (revision === state.revision) imageStatus.textContent = error.message || "This plane could not be reconstructed.";
+    } finally {
+      if (revision === state.revision) setGridLoading(state);
+    }
+  }
+
+  function closeGridViewMenu() {
+    menuPane = null;
+    gridViewMenu.hidden = true;
+  }
+
+  function openGridViewMenu(state, x, y) {
+    if (comparison) return;
+    if (state.group === null) return;
+    menuPane = state;
+    selectSurface(state.surface);
+    for (const button of gridViewMenu.querySelectorAll("[data-view]")) {
+      const view = button.dataset.view;
+      button.disabled = view !== "axial" && !state.geometry;
+      button.setAttribute("aria-pressed", view === state.view);
+    }
+    gridViewMenu.hidden = false;
+    gridViewMenu.style.left = Math.max(0, Math.min(x, window.innerWidth - gridViewMenu.offsetWidth - 4)) + "px";
+    gridViewMenu.style.top = Math.max(0, Math.min(y, window.innerHeight - gridViewMenu.offsetHeight - 4)) + "px";
+    gridViewMenu.querySelector('[aria-pressed="true"]').focus();
+  }
+
+  gridViewMenu.addEventListener("click", event => {
+    const button = event.target.closest("[data-view]");
+    const state = menuPane;
+    if (!state || !button || button.disabled) return;
+    closeGridViewMenu();
+    state.surface.focus({ preventScroll: true });
+    chooseGridView(state, button.dataset.view);
+  });
+  gridViewMenu.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    const state = menuPane;
+    closeGridViewMenu();
+    state?.surface.focus({ preventScroll: true });
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!gridViewMenu.contains(event.target)) closeGridViewMenu();
+  });
+
+  function openImage(item) {
+    if (item.blob) {
+      const url = URL.createObjectURL(item.blob);
+      return { id: "wadouri:" + url, url };
+    }
+    return { id: "wadouri:" + studyUrl(value(item, "0020000D"), cachedImageSources.get(item)) +
+      "/series/" + value(item, "0020000E") + "/instances/" + value(item, "00080018") + "/file" };
+  }
+
+  function orderSeries(group) {
+    const source = axialGeometry(group);
+    const items = source?.items ?? group.slice().sort((a, b) =>
+      Number(value(a, "00200013")) - Number(value(b, "00200013")) ||
+      value(a, "00080018").localeCompare(value(b, "00080018")));
+    const geometry = source && group.every(item => value(item, "00080060") === "CT") ? source : null;
+    return { items, geometry };
+  }
+
+  async function loadThumbnails(previews, ticket, activeGroup, firstImage) {
+    // Reuse the existing thumbnail decode for a few starting slices. All retained
+    // images still count toward Cornerstone's existing decoded-image cache limit.
+    const maxWarmSeries = 6;
+    const warmGroups = new Set(activeGroup >= 0 ? previews.filter(({ items, group }) => {
+      const pixels = Number(value(items[0], "00280010")) * Number(value(items[0], "00280011"));
+      return group !== activeGroup && visibleSeries(items) && pixels > 0 && pixels <= 1024 * 1024;
+    }).sort((a, b) => Math.abs(a.group - activeGroup) - Math.abs(b.group - activeGroup))
+      .slice(0, maxWarmSeries).map(entry => entry.group) : []);
+    const queue = [...previews].sort((a, b) => Number(warmGroups.has(b.group)) - Number(warmGroups.has(a.group)));
+    if (firstImage) await firstImage;
+    for (const { canvas, items, group } of queue) {
+      if (ticket !== thumbnailGeneration) return;
+      const warm = warmGroups.has(group) && !gridLayout && !document.hidden;
+      const ordered = warm ? orderSeries(items) : null;
+      const item = ordered ? ordered.items[preferMpr && ordered.geometry ? Math.floor(items.length / 2) : 0]
+        : items[Math.floor(items.length / 2)];
+      const resource = openImage(item);
+      if (warm) warmedSeriesImages.set(item, resource);
+      try {
+        const image = warm ? await core.loadAndCacheImage(resource.id) : await core.loadImage(resource.id);
+        if (ticket === thumbnailGeneration) paintThumbnail(canvas, image);
+      } catch {
+        canvas.classList.add("thumbnail-unavailable");
+      } finally {
+        if (!warm && resource.url) URL.revokeObjectURL(resource.url);
+      }
+    }
+  }
+
+  function updateControls(displayed) {
+    for (const key of controls) byId(key).disabled = !displayed;
+    const image = displayed ? core.getImage(activeSurface) : null;
+    byId("ellipse").disabled = !image || !!image.color || !isCtSurface(activeSurface);
+    windowPresetMenu.disabled = !image || !!image.color;
+    updateWindowPresetLabel();
+    byId("crosshair").disabled = !displayed || !volume;
+    byId("delete-measurement").disabled = !measurements.size;
+    updateViewportOverlays();
+  }
+
+  function updateViewportOverlays() {
+    const formatTime = (time) => /^\d{4}/.test(time) ? time.slice(0, 2) + ":" + time.slice(2, 4) : "";
+    for (const { plane, patient, study, count } of overlay) {
+      const grid = gridPanes.get(plane);
+      const position = grid ? grid.index : plane === "axial" ? index : positions[plane];
+      const length = grid ? gridLength(grid) : plane === "axial" ? stack.length : planeLength(plane);
+      const seriesItem = grid ? grid.items[grid.view === "axial" ? position : 0] : stackItems[index];
+      const metadata = grid ? seriesItem : studyMetadata;
+      const description = seriesItem && (value(seriesItem, "0008103E") || value(seriesItem, "00181030"));
+      count.textContent = oblique && !grid ? "Oblique" : length ? "Slice " + (position + 1) + " / " + length : "";
+      if (!metadata) {
+        patient.textContent = "";
+        study.textContent = "";
+        continue;
+      }
+      const id = value(metadata, "00100020");
+      const rawAge = String(value(metadata, "00101010"));
+      const age = /^\d{3}Y$/i.test(rawAge) ? String(parseInt(rawAge, 10)) : rawAge;
+      const demographics = [age, value(metadata, "00100040")].filter(Boolean).join("/");
+      patient.textContent = [name(metadata), id && "ID " + id, demographics].filter(Boolean).join("\n");
+      const dateTime = [formatDate(value(metadata, "00080020")), formatTime(value(metadata, "00080030"))].filter(Boolean).join(" ");
+      const planeName = plane[0].toUpperCase() + plane.slice(1);
+      study.textContent = [
+        value(metadata, "00080080"), value(metadata, "00081030"), dateTime,
+        volume ? (oblique ? "Oblique MPR " : "MPR ") + planeName : description,
+      ].filter(Boolean).join("\n");
+    }
+  }
+
+  function normalSpacing(geometry, plane) {
+    return plane === "axial" ? geometry.dz : geometry.spacing[plane === "coronal" ? 0 : 1];
+  }
+
+  function thicknessFor(surface) {
+    const { plane } = displayBySurface.get(surface);
+    const grid = gridPanes.get(surface.id);
+    const sourcePlane = grid?.view ?? plane;
+    const item = grid?.items[grid.index] ?? stackItems[index];
+    const geometry = grid?.geometry ?? (!grid && !oblique ? currentGeometry : null);
+    const spacing = geometry ? normalSpacing(geometry, sourcePlane) : null;
+    const nominal = sourcePlane === "axial" && (grid || !oblique) ? Number(value(item ?? {}, "00180050")) : 0;
+    const native = nominal > 0 ? nominal : spacing;
+    if (!volume || oblique || grid || !spacing) return { value: native, editable: false };
+    const maximum = spacing * Math.min(31, plane === "axial" ? volume.depth : planeLength(plane));
+    const override = thicknessOverrides.get(plane);
+    const slab = override ?? (projectionMode === "slice" ? null : Math.min(maximum, spacing * 5));
+    return { value: slab ?? native, slab, spacing, maximum, editable: true };
+  }
+
+  function setThickness(surface, requested) {
+    const current = thicknessFor(surface);
+    const { plane, thickness } = displayBySurface.get(surface);
+    if (!current.editable) return;
+    const next = Number.isFinite(requested) ? Math.max(current.spacing, Math.min(current.maximum, requested)) : null;
+    if (next === null || (projectionMode === "slice" && next <= current.spacing)) thicknessOverrides.delete(plane);
+    else thicknessOverrides.set(plane, next);
+    thickness.value = Number(thicknessFor(surface).value.toFixed(2)).toString();
+    selectSurface(surface);
+    if (plane === "axial") show(index);
+    else showReformat(plane);
+  }
+
+  function updateDisplayReadout(surface) {
+    const { display, projection, fields, thicknessLabel, thickness } = displayBySurface.get(surface);
+    const image = core.getImage(surface);
+    display.hidden = !image || !!image.color;
+    const slab = thicknessFor(surface);
+    thicknessLabel.hidden = !image || !slab.value;
+    thickness.readOnly = !slab.editable;
+    if (!thicknessLabel.hidden && document.activeElement !== thickness) {
+      const next = Number(slab.value.toFixed(2)).toString();
+      if (thickness.value !== next) thickness.value = next;
+    }
+    if (display.hidden) return;
+    const { windowCenter, windowWidth } = core.getViewport(surface).voi;
+    for (const [i, value] of [windowCenter, windowWidth].entries()) {
+      const next = Number.isFinite(value) ? String(Math.round(value * 10) / 10) : "";
+      if (fields[i].value !== next && document.activeElement !== fields[i]) fields[i].value = next;
+    }
+    projection.disabled = !volume || !!oblique || !mprSurfaces.includes(surface);
+    projection.value = projection.disabled ? "slice" : projectionMode;
+  }
+
+  async function show(position, preserve = true) {
+    if (!stack.length || position < 0 || position >= stack.length) return;
+    const ticket = ++generation;
+    index = position;
+    if (!core.getImage(viewport)) {
+      updateControls(false);
+      imageStatus.textContent = "Loading slice…";
+    }
+    // Pointer moves can arrive faster than the browser paints. Only draw the newest request.
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (ticket !== generation) return;
+    try {
+      const ready = volume || previewVolume;
+      const { slab } = thicknessFor(viewport);
+      const image = slab
+        ? mprSlabImage(volume, "axial", position, projectionMode, slab)
+        : ready?.slices[position] ? mprAxialImage(ready, position, stack[position])
+        : await core.loadAndCacheImage(stack[position]);
+      if (ticket !== generation) return;
+      const settings = preserve && core.getImage(viewport) ? core.getViewport(viewport) : undefined;
+      core.displayImage(viewport, image, settings);
+      if (!settings) core.reset(viewport);
+      if (!preserve) core.reset(viewport);
+      viewport.classList.add("has-image");
+      updateControls(!!core.getImage(activeSurface));
+      reportTools();
+      if (!volume && !volumeLoading) {
+        schedulePrefetch(stack[position + 1] || stack[position - 1], () => ticket === generation);
+      }
+    } catch {
+      if (ticket !== generation) return;
+      core.disable(viewport);
+      core.enable(viewport);
+      viewport.classList.remove("has-image");
+      updateControls(true);
+      for (const key of ["level", "zoom", "pan", "measure", "zoomOut", "zoomIn", "invert", "reset"]) byId(key).disabled = true;
+      imageStatus.textContent = "This slice could not be decoded. Try another slice or series.";
+    }
+  }
+
+  function schedulePrefetch(imageId, isCurrent) {
+    clearTimeout(prefetchTimer);
+    if (!imageId) return;
+    prefetchTimer = setTimeout(async () => {
+      if (prefetching || !isCurrent() || core.imageCache.getImageLoadObject(imageId)) return;
+      prefetching = true;
+      try { await core.loadAndCacheImage(imageId); }
+      catch { /* A failed prefetch can be retried when the image is requested. */ }
+      finally { prefetching = false; }
+    }, 140);
+  }
+
+  function changeViewport(change, surface = activeSurface) {
+    if (!core.getImage(surface)) return;
+    const settings = core.getViewport(surface);
+    change(settings);
+    core.setViewport(surface, settings);
+  }
+
+  function updateWindowPresetLabel() {
+    const settings = windowPresetMenu.disabled ? null : core.getViewport(activeSurface);
+    let selected = "";
+    if (settings && !settings.voiLUT) {
+      for (const [key, { center, width }] of windowPresets) {
+        if (settings.voi.windowCenter === center && settings.voi.windowWidth === width) {
+          selected = key;
+          break;
+        }
+      }
+    }
+    if (selected === displayedPreset) return;
+    displayedPreset = selected;
+    windowPresetMenu.firstElementChild.textContent = windowPresets.get(selected)?.name ?? "Window preset";
+    for (const button of presetOptions.children) button.setAttribute("aria-pressed", String(button.dataset.preset === selected));
+  }
+
+  function applyWindowPreset(key) {
+    const preset = windowPresets.get(key);
+    if (!preset || windowPresetMenu.disabled) return false;
+    const image = core.getImage(activeSurface);
+    if (!image || image.color) return false;
+    for (const surface of volume ? mprSurfaces : [activeSurface]) {
+      changeViewport(settings => {
+        settings.voi.windowCenter = preset.center;
+        settings.voi.windowWidth = preset.width;
+        settings.voiLUT = undefined;
+      }, surface);
+    }
+    updateWindowPresetLabel();
+    return true;
+  }
+
+  function zoomByDrag(surface, dy) {
+    if (!dy) return;
+    changeViewport(settings => {
+      settings.scale = Math.max(.05, Math.min(30, settings.scale * Math.exp(-dy / 120)));
+    }, surface);
+  }
+
+  function queueDragZoom(gesture, dy) {
+    gesture.zoomDelta = (gesture.zoomDelta || 0) + dy;
+    if (gesture.zoomFrame) return;
+    gesture.zoomFrame = requestAnimationFrame(() => flushDragZoom(gesture));
+  }
+
+  function flushDragZoom(gesture) {
+    cancelAnimationFrame(gesture.zoomFrame);
+    gesture.zoomFrame = null;
+    zoomByDrag(gesture.surface, gesture.zoomDelta);
+    gesture.zoomDelta = 0;
+  }
+
+  function resetMpr() {
+    setLoading("mpr");
+    volume = null;
+    projectionMode = "slice";
+    thicknessOverrides.clear();
+    previewVolume = null;
+    currentGeometry = null;
+    volumeLoading = false;
+    mprMessage = "";
+    volumeGeneration++;
+    crosshair = null;
+    oblique = null;
+    byId("reset-planes").disabled = true;
+    if (dragging) dragging = undefined;
+    activeSurface = viewport;
+    mprSurfaces.map(surface => surface.closest(".pane")).forEach((pane, i) => {
+      pane.classList.toggle("pane-main", i === 0);
+      pane.style.order = "";
+      const label = pane.querySelector(".plane-label");
+      label.textContent = planeName(pane.dataset.plane);
+      label.hidden = true;
+    });
+    setMprLayout(false);
+    mprSurfaces.slice(1).forEach(surface => {
+      if (core.getEnabledElements().some(entry => entry.element === surface)) core.disable(surface);
+    });
+    mprSurfaces.forEach(drawMeasurements);
+  }
+
+  function setMprLayout(visible) {
+    dropZone.classList.toggle("mpr", visible);
+    mprSurfaces.forEach(surface => { surface.closest(".pane").querySelector(".plane-label").hidden = !visible; });
+  }
+
+  function planeLength(plane) {
+    const ready = volume || previewVolume;
+    return ready ? (plane === "coronal" ? ready.geometry.rows : ready.geometry.cols) : 0;
+  }
+
+  function planeName(plane) {
+    return plane[0].toUpperCase() + plane.slice(1);
+  }
+
+  function drawMprPanes(incomplete) {
+    for (const surface of mprSurfaces.slice(1)) {
+      const pane = surface.closest(".pane");
+      const plane = pane.dataset.plane;
+      const enabled = core.getEnabledElements().some(entry => entry.element === surface);
+      if (!enabled) {
+        core.enable(surface);
+        positions[plane] = Math.floor(planeLength(plane) / 2);
+      }
+      pane.querySelector(".plane-label").textContent = planeName(plane) + (incomplete ? " · Preview" : "");
+      showReformat(plane, enabled);
+    }
+    updateControls(!!core.getImage(activeSurface));
+  }
+
+  async function prepareMpr() {
+    if (!currentGeometry) return;
+    if (volumeLoading || volume) return;
+    setMprLayout(true);
+    const group = groups[Number(series.value)];
+    const retained = completedVolumes.get(group);
+    if (retained) {
+      completedVolumes.delete(group);
+      completedVolumes.set(group, retained);
+      volume = retained.volume;
+      drawMprPanes(false);
+      if (crosshairEnabled) centerCrosshair();
+      return;
+    }
+    volumeLoading = true;
+    const ticket = ++volumeGeneration;
+    const current = () => ticket === volumeGeneration && preferMpr;
+    const bits = Number(value(group[0], "00280100")) || 16;
+    const estimate = currentGeometry.rows * currentGeometry.cols * stack.length * Math.ceil(bits / 8);
+    let retainedBytes = [...completedVolumes.values()].reduce((sum, entry) => sum + entry.bytes, 0);
+    while (completedVolumes.size && (completedVolumes.size >= 3 || retainedBytes + estimate > volumeBudget)) {
+      const oldest = completedVolumes.keys().next().value;
+      retainedBytes -= completedVolumes.get(oldest).bytes;
+      completedVolumes.delete(oldest);
+    }
+    try {
+      mprMessage = "Building MPR…";
+      setLoading("mpr", mprMessage, 0, stack.length);
+      reportTools();
+      const ready = await readMprVolume(loader.wadouri.loadImage, currentGeometry, stack, current, (count, total, preview) => {
+        mprMessage = "Building MPR · " + count + " / " + total;
+        setLoading("mpr", mprMessage, count, total);
+        if (preview && current()) {
+          previewVolume = preview;
+          drawMprPanes(true);
+        }
+        reportTools();
+      }, volumeBudget - retainedBytes);
+      if (!current() || !ready) return;
+      volume = ready;
+      completedVolumes.set(group, {
+        volume: ready,
+        bytes: ready.slices.reduce((sum, slice) => sum + slice.pixels.byteLength, 0),
+      });
+      previewVolume = null;
+      mprMessage = "";
+      drawMprPanes(false);
+      if (crosshairEnabled) centerCrosshair();
+      core.resize(viewport, true);
+      updateControls(!!core.getImage(activeSurface));
+      reportTools();
+    } catch (error) {
+      if (current()) {
+        const geometry = currentGeometry;
+        resetMpr();
+        currentGeometry = geometry;
+        mprMessage = (error.message || "MPR could not be built.") + " Showing the original stack.";
+        reportTools();
+      }
+    } finally {
+      if (ticket === volumeGeneration) {
+        volumeLoading = false;
+        setLoading("mpr");
+      }
+    }
+  }
+
+  function showReformat(plane, preserve = true) {
+    const ready = volume || previewVolume;
+    if (!ready) return;
+    const surface = byId(plane);
+    const settings = preserve && core.getImage(surface) ? core.getViewport(surface) : undefined;
+    const { slab } = thicknessFor(surface);
+    const image = slab
+      ? mprSlabImage(volume, plane, positions[plane], projectionMode, slab)
+      : mprImage(ready, plane, positions[plane]);
+    core.displayImage(surface, image, settings);
+    if (!settings) core.reset(surface);
+    surface.classList.add("has-image");
+    drawMeasurements(surface);
+  }
+
+  function reportTools() {
+    if (comparison) {
+      imageStatus.textContent = "";
+      return;
+    }
+    imageStatus.textContent = loading.has("mpr") && !volume ? "" : mprMessage;
+  }
+
+  function step(surface, delta) {
+    const grid = gridPanes.get(surface.id);
+    if (grid) {
+      if (comparison) { stepComparison(grid, delta); return; }
+      const target = Math.max(0, Math.min(gridLength(grid) - 1, grid.index + delta));
+      if (target !== grid.index) showGridSlice(grid, target);
+      return;
+    }
+    const plane = surface.closest(".pane").dataset.plane;
+    if (oblique) {
+      const spacing = Math.min(...volume.geometry.spacing, volume.geometry.dz);
+      moveOblique(oblique.views[plane].n.map(value => value * spacing * delta), surface);
+      return;
+    }
+    if (plane === "axial") {
+      if (stack.length) show(Math.max(0, Math.min(stack.length - 1, index + delta)));
+      if (crosshair) crosshair.z = index;
+    } else if (volume || previewVolume) {
+      positions[plane] = Math.max(0, Math.min(planeLength(plane) - 1, positions[plane] + delta));
+      if (crosshair) crosshair[plane === "coronal" ? "y" : "x"] = positions[plane];
+      showReformat(plane);
+      updateControls(true);
+    }
+    if (crosshair) mprSurfaces.forEach(drawMeasurements);
+  }
+
+  function selectSurface(surface) {
+    activeSurface = surface;
+    if (gridLayout) {
+      gridSurfaces.forEach(candidate => candidate.closest(".pane").classList.toggle("is-selected", candidate === surface));
+      const group = gridPanes.get(surface.id)?.group;
+      series.value = group ?? "";
+      markSeries(group);
+    }
+    updateControls(!!core.getImage(surface));
+  }
+
+  function imagePoint(event, surface) {
+    const point = core.pageToPixel(surface, event.pageX, event.pageY);
+    const preview = core.getImage(surface)?.previewGeometry;
+    return preview ? { x: point.x * preview.factor + preview.offsetX, y: point.y * preview.factor + preview.offsetY } : point;
+  }
+
+  function nativeToCanvas(surface, point) {
+    const preview = core.getImage(surface)?.previewGeometry;
+    return core.pixelToCanvas(surface, preview ? {
+      x: (point.x - preview.offsetX) / preview.factor, y: (point.y - preview.offsetY) / preview.factor,
+    } : point);
+  }
+
+  function centerCrosshair() {
+    crosshair = { x: positions.sagittal, y: positions.coronal, z: index };
+    mprSurfaces.forEach(drawMeasurements);
+  }
+
+  function locateCrosshair(event, surface, handle = "center") {
+    if (!volume) return;
+    const plane = surface.closest(".pane").dataset.plane;
+    const image = core.getImage(surface);
+    const point = imagePoint(event, surface);
+    if (oblique) {
+      const view = oblique.views[plane];
+      const d = view.h.map((component, i) => component * (point.x - view.x) * view.sx +
+        view.v[i] * (point.y - view.y) * view.sy);
+      if (handle === "center") moveOblique(d);
+      else {
+        const axis = oblique.views[crosshairAxes(plane)[handle]].n;
+        moveOblique(axis.map(value => value * mprDot(d, axis)));
+      }
+      return;
+    }
+    if (handle !== "horizontal" && (point.x < 0 || point.x >= image.columns)) return;
+    if (handle !== "vertical" && (point.y < 0 || point.y >= image.rows)) return;
+    const x = Math.min(image.columns - 1, Math.round(point.x));
+    const y = Math.min(image.rows - 1, Math.round(point.y));
+    const { cols, rows, axes } = volume.geometry;
+    const z = volume.depth - 1 - y;
+    const previous = crosshair;
+    if (plane === "axial") crosshair = { x, y, z: index };
+    if (plane === "coronal") crosshair = { x: axes[0] > 0 ? x : cols - 1 - x, y: positions.coronal, z };
+    if (plane === "sagittal") crosshair = { x: positions.sagittal, y: axes[4] > 0 ? x : rows - 1 - x, z };
+    if (previous && handle === "horizontal") {
+      const axis = plane === "sagittal" ? "y" : "x";
+      crosshair[axis] = previous[axis];
+    }
+    if (previous && handle === "vertical") {
+      const axis = plane === "axial" ? "y" : "z";
+      crosshair[axis] = previous[axis];
+    }
+    const coronalChanged = positions.coronal !== crosshair.y;
+    const sagittalChanged = positions.sagittal !== crosshair.x;
+    if (!coronalChanged && !sagittalChanged && index === crosshair.z && previous) return;
+    positions.coronal = crosshair.y;
+    positions.sagittal = crosshair.x;
+    if (index !== crosshair.z) show(crosshair.z);
+    if (coronalChanged) showReformat("coronal");
+    if (sagittalChanged) showReformat("sagittal");
+    updateViewportOverlays();
+    mprSurfaces.forEach(drawMeasurements);
+  }
+
+  function crosshairCanvasPoint(surface) {
+    if (!crosshair || !volume || gridPanes.has(surface.id) || !core.getImage(surface)) return null;
+    const plane = surface.closest(".pane").dataset.plane;
+    if (oblique) return nativeToCanvas(surface, oblique.views[plane]);
+    const { cols, rows, axes } = volume.geometry;
+    const z = volume.depth - 1 - crosshair.z;
+    const point = plane === "axial" ? { x: crosshair.x, y: crosshair.y } :
+      plane === "coronal" ? { x: axes[0] > 0 ? crosshair.x : cols - 1 - crosshair.x, y: z } :
+        { x: axes[4] > 0 ? crosshair.y : rows - 1 - crosshair.y, y: z };
+    return core.pixelToCanvas(surface, point);
+  }
+
+  function crosshairAxes(plane) {
+    return {
+      horizontal: plane === "axial" ? "coronal" : "axial",
+      vertical: plane === "sagittal" ? "coronal" : "sagittal",
+    };
+  }
+
+  function crosshairLines(surface, center) {
+    const plane = surface.closest(".pane").dataset.plane;
+    return Object.entries(crosshairAxes(plane)).map(([handle, other]) => {
+      let direction = handle === "horizontal" ? [1, 0] : [0, 1];
+      if (oblique) {
+        const view = oblique.views[plane];
+        const axis = mprCross(view.n, oblique.views[other].n);
+        const end = nativeToCanvas(surface, {
+          x: view.x + mprDot(axis, view.h) / view.sx,
+          y: view.y + mprDot(axis, view.v) / view.sy,
+        });
+        const dx = end.x - center.x;
+        const dy = end.y - center.y;
+        const size = Math.hypot(dx, dy);
+        if (size) direction = [dx / size, dy / size];
+      }
+      return { handle, other, direction };
+    });
+  }
+
+  function hitCrosshair(event, surface) {
+    const center = crosshairCanvasPoint(surface);
+    if (!center) return null;
+    const rect = surface.getBoundingClientRect();
+    const dx = event.clientX - rect.left - center.x;
+    const dy = event.clientY - rect.top - center.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance <= 13) return "center";
+    for (const { handle, direction: [x, y] } of crosshairLines(surface, center)) {
+      if (Math.abs(dx * y - dy * x) <= 6) return event.altKey || distance >= 59 ? "rotate" : handle;
+    }
+    return null;
+  }
+
+  function drawCrosshair(context, surface, width, height) {
+    const center = crosshairCanvasPoint(surface);
+    if (!center) return;
+    const { x, y } = center;
+    const radius = Math.hypot(width, height) * 2;
+    const colors = { axial: "#df7586", coronal: "#71c993", sagittal: "#76ade7" };
+    context.save();
+    context.lineWidth = 1;
+    for (const { other, direction: [dx, dy] } of crosshairLines(surface, center)) {
+      context.fillStyle = context.strokeStyle = colors[other];
+      context.beginPath();
+      context.moveTo(x - dx * radius, y - dy * radius);
+      context.lineTo(x - dx * 7, y - dy * 7);
+      context.moveTo(x + dx * 7, y + dy * 7);
+      context.lineTo(x + dx * radius, y + dy * radius);
+      context.stroke();
+      for (const sign of [-1, 1]) {
+        context.beginPath();
+        context.arc(x + sign * dx * 65, y + sign * dy * 65, 3.2, 0, 2 * Math.PI);
+        context.fill();
+      }
+    }
+    context.strokeStyle = "#f4c662";
+    context.beginPath();
+    context.arc(x, y, 4, 0, 2 * Math.PI);
+    context.stroke();
+    context.restore();
+  }
+
+  function displayOblique(surface, frame, plane, revision, preview) {
+    const view = core.getViewport(surface);
+    const oldFactor = core.getImage(surface)?.previewGeometry?.factor ?? 1;
+    const image = obliqueMprImage(volume, frame, plane, revision, preview);
+    const ratio = (image.previewGeometry?.factor ?? 1) / oldFactor;
+    view.scale *= ratio;
+    view.translation.x /= ratio;
+    view.translation.y /= ratio;
+    view.pixelReplication = false;
+    core.displayImage(surface, image, view);
+  }
+
+  function renderOblique(except = "", preview = false) {
+    for (const [surface, job] of obliqueScrollJobs) {
+      if (surface.closest(".pane").dataset.plane === except) continue;
+      cancelAnimationFrame(job.frame);
+      clearTimeout(job.refine);
+      obliqueScrollJobs.delete(surface);
+    }
+    obliqueRevision++;
+    for (const surface of mprSurfaces) {
+      const plane = surface.closest(".pane").dataset.plane;
+      if (plane !== except) {
+        displayOblique(surface, oblique, plane, obliqueRevision, preview);
+      }
+      drawMeasurements(surface);
+    }
+    updateViewportOverlays();
+  }
+
+  function moveOblique(delta, scrollSurface) {
+    if (Math.hypot(...delta) < .001) return;
+    const next = oblique.pivot.map((value, i) => value + delta[i]);
+    const { geometry, depth } = volume;
+    const extent = [(geometry.cols - 1) * geometry.spacing[1], (geometry.rows - 1) * geometry.spacing[0], (depth - 1) * geometry.dz];
+    if (next.some((value, i) => value < 0 || value > extent[i])) return;
+    oblique.pivot = next;
+    for (const view of Object.values(oblique.views)) {
+      view.x += mprDot(delta, view.h) / view.sx;
+      view.y += mprDot(delta, view.v) / view.sy;
+    }
+    if (scrollSurface) scheduleObliqueScroll(scrollSurface);
+    else renderOblique("", dragging?.mode === "crosshair");
+  }
+
+  function scheduleObliqueScroll(surface) {
+    const old = obliqueScrollJobs.get(surface);
+    cancelAnimationFrame(old?.frame);
+    clearTimeout(old?.refine);
+    const frame = oblique;
+    const plane = surface.closest(".pane").dataset.plane;
+    const revision = ++obliqueRevision;
+    const job = {};
+    obliqueScrollJobs.set(surface, job);
+    // Moving along this plane's normal only changes its cut. The other planes keep their pixels.
+    const draw = (preview, redrawReferences) => {
+      if (oblique !== frame || !volume || obliqueScrollJobs.get(surface) !== job) return;
+      const id = revision + (preview ? "-preview" : "-full");
+      displayOblique(surface, frame, plane, id, preview);
+      if (redrawReferences) mprSurfaces.forEach(drawMeasurements);
+      else drawMeasurements(surface);
+    };
+    job.frame = requestAnimationFrame(() => draw(true, true));
+    job.refine = setTimeout(() => {
+      draw(false, false);
+      if (obliqueScrollJobs.get(surface) === job) obliqueScrollJobs.delete(surface);
+    }, 100);
+  }
+
+  function rotationAngle(event, surface, view) {
+    const point = imagePoint(event, surface);
+    return Math.atan2((point.y - view.y) * view.sy, (point.x - view.x) * view.sx);
+  }
+
+  function startRotation(event, surface) {
+    const frame = oblique || makeObliqueMpr(volume, crosshair);
+    const plane = surface.closest(".pane").dataset.plane;
+    const view = frame.views[plane];
+    return {
+      plane, frame,
+      axis: mprCross(view.h, view.v),
+      angle: rotationAngle(event, surface, view),
+      views: Object.fromEntries(Object.entries(frame.views).map(([key, basis]) => [key, { ...basis }])),
+    };
+  }
+
+  function rotateCrosshair(event, gesture, final = false) {
+    const { plane, frame, axis, angle, views } = gesture.rotation;
+    const delta = rotationAngle(event, gesture.surface, views[plane]) - angle;
+    if (Math.abs(delta - (gesture.lastAngle ?? 0)) < .003 && !(final && gesture.lastAngle !== undefined)) return;
+    gesture.lastAngle = delta;
+    oblique = frame;
+    for (const [key, basis] of Object.entries(views)) {
+      if (key !== plane) {
+        Object.assign(oblique.views[key], {
+          h: rotateMprVector(basis.h, axis, delta),
+          v: rotateMprVector(basis.v, axis, delta),
+          n: rotateMprVector(basis.n, axis, delta),
+        });
+      }
+    }
+    byId("reset-planes").disabled = false;
+    renderOblique(plane, !final);
+  }
+
+  function resetPlanes() {
+    if (!oblique || !volume) return;
+    const { geometry } = volume;
+    const [x, y, z] = oblique.pivot.map((mm, i) => Math.round(mm / [geometry.spacing[1], geometry.spacing[0], geometry.dz][i]));
+    oblique = null;
+    byId("reset-planes").disabled = true;
+    positions.sagittal = x;
+    positions.coronal = y;
+    if (crosshairEnabled) crosshair = { x, y, z };
+    show(z, false);
+    showReformat("coronal", false);
+    showReformat("sagittal", false);
+    surfaces.forEach(drawMeasurements);
+  }
+  byId("reset-planes").onclick = resetPlanes;
+
+  function spacingFor(surface) {
+    const grid = gridPanes.get(surface.id);
+    if (grid?.view === "coronal") return [grid.geometry.dz, grid.geometry.spacing[1]];
+    if (grid?.view === "sagittal") return [grid.geometry.dz, grid.geometry.spacing[0]];
+    if (grid) return grid.items[grid.index]?.["00280030"]?.Value?.map(Number);
+    const plane = surface.closest(".pane").dataset.plane;
+    if (plane === "axial") return stackItems[index]?.["00280030"]?.Value?.map(Number);
+    return volume ? [volume.geometry.dz, volume.geometry.spacing[plane === "coronal" ? 1 : 0]] : null;
+  }
+
+  function isCtSurface(surface) {
+    const grid = gridPanes.get(surface.id);
+    const item = grid ? grid.items[0] : stackItems[index];
+    return !!item && value(item, "00080060") === "CT";
+  }
+
+  function measureKey(surface) {
+    const grid = gridPanes.get(surface.id);
+    if (grid) return surface.id + ":" + grid.group + ":" + grid.view + ":" + grid.index;
+    const plane = surface.closest(".pane").dataset.plane;
+    const group = stackItems.length ? Number(series.value) : -1;
+    if (oblique) {
+      const view = oblique.views[plane];
+      // A plane is identified by its orientation and physical position, not its render revision.
+      return [group, plane, "oblique", ...view.h, ...view.v, mprDot(oblique.pivot, view.n), view.x, view.y]
+        .map(value => typeof value === "number" ? value.toFixed(4) : value).join(":");
+    }
+    return group + ":" + plane + ":" + (plane === "axial" ? index : positions[plane]);
+  }
+
+  function selectMeasurementAt(event, surface) {
+    const key = measureKey(surface);
+    const lines = measurements.get(key) || [];
+    const box = surface.getBoundingClientRect();
+    const x = event.clientX - box.left, y = event.clientY - box.top;
+    const hits = [];
+    const currentSelection = selectedMeasurement;
+    selectedMeasurement = undefined;
+    for (const line of lines) {
+      const a = nativeToCanvas(surface, line.start), b = nativeToCanvas(surface, line.end);
+      if (line.kind === "ellipse") {
+        const pt = imagePoint(event, surface);
+        const { x: cx, y: cy, rx, ry } = ellipseBounds(line);
+        const inside = Math.hypot((pt.x - cx) / rx, (pt.y - cy) / ry) <= 1.12;
+        const label = x >= b.x + 4 && x <= b.x + 190 && y >= b.y - 18 && y <= b.y + 2;
+        if (inside || label) hits.push({ line, distance: 5 });
+        continue;
+      }
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+      const distance = Math.hypot(x - a.x - dx * t, y - a.y - dy * t);
+      const label = x >= b.x + 4 && x <= b.x + 92 && y >= b.y - 18 && y <= b.y + 2;
+      if (distance <= 8 || label) hits.push({ line, distance: label ? Math.min(distance, 5) : distance });
+    }
+    hits.sort((a, b) => a.distance - b.distance);
+    const closest = hits[0];
+    const overlapping = hits.filter(hit => closest && hit.distance - closest.distance <= 2);
+    const current = overlapping.findIndex(hit => hit.line === currentSelection);
+    selectedMeasurement = overlapping[(current + 1) % overlapping.length]?.line;
+    drawMeasurements(surface);
+    return !!selectedMeasurement;
+  }
+
+  function rulerHandleAt(event, surface, selectedOnly = false) {
+    const { left, top } = surface.getBoundingClientRect();
+    let nearest = 10;
+    let handle;
+    for (const line of measurements.get(measureKey(surface)) || []) {
+      if (line.kind === "ellipse" || (selectedOnly && line !== selectedMeasurement)) continue;
+      for (const end of ["start", "end"]) {
+        const point = nativeToCanvas(surface, line[end]);
+        const distance = Math.hypot(point.x - (event.clientX - left), point.y - (event.clientY - top));
+        if (distance < nearest) {
+          nearest = distance;
+          handle = { line, end };
+        }
+      }
+    }
+    return handle;
+  }
+
+  function ellipseBounds({ start, end }) {
+    return { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2,
+      rx: Math.abs(start.x - end.x) / 2, ry: Math.abs(start.y - end.y) / 2 };
+  }
+
+  function ellipseHu(surface, ellipse) {
+    const image = core.getImage(surface);
+    if (!image || image.color) return null;
+    const { factor = 1, offsetX = 0, offsetY = 0 } = image.previewGeometry || {};
+    const { x, y, rx, ry } = ellipseBounds({
+      start: { x: (ellipse.start.x - offsetX) / factor, y: (ellipse.start.y - offsetY) / factor },
+      end: { x: (ellipse.end.x - offsetX) / factor, y: (ellipse.end.y - offsetY) / factor },
+    });
+    if (!rx || !ry) return null;
+    const pixels = image.getPixelData();
+    let sum = 0, count = 0, min = Infinity, max = -Infinity;
+    for (let row = Math.max(0, Math.ceil(y - ry)); row <= Math.min(image.rows - 1, Math.floor(y + ry)); row++) {
+      for (let column = Math.max(0, Math.ceil(x - rx)); column <= Math.min(image.columns - 1, Math.floor(x + rx)); column++) {
+        if (((column - x) / rx) ** 2 + ((row - y) / ry) ** 2 > 1) continue;
+        const hu = pixels[row * image.columns + column] * (image.slope ?? 1) + (image.intercept ?? 0);
+        if (!Number.isFinite(hu)) continue;
+        sum += hu;
+        count++;
+        min = Math.min(min, hu);
+        max = Math.max(max, hu);
+      }
+    }
+    return count ? { mean: sum / count, max, min } : null;
+  }
+
+  function deleteMeasurement() {
+    const key = measureKey(activeSurface);
+    const lines = measurements.get(key);
+    if (!lines?.length) return;
+    const selected = lines.indexOf(selectedMeasurement);
+    if (selected < 0) return;
+    lines.splice(selected, 1);
+    if (!lines.length) measurements.delete(key);
+    selectedMeasurement = undefined;
+    drawMeasurements(activeSurface);
+    updateControls(true);
+  }
+  byId("delete-measurement").onclick = () => {
+    measurements.clear();
+    selectedMeasurement = undefined;
+    surfaces.filter(surface => !surface.closest(".pane").hidden).forEach(drawMeasurements);
+    updateControls(!!core.getImage(activeSurface));
+  };
+
+  function drawMeasurements(surface) {
+    const overlay = surface.closest(".pane").querySelector(".measurement");
+    const { clientWidth: width, clientHeight: height } = surface;
+    if (overlay.width !== width) overlay.width = width;
+    if (overlay.height !== height) overlay.height = height;
+    const context = overlay.getContext("2d");
+    context.clearRect(0, 0, width, height);
+    drawCrosshair(context, surface, width, height);
+    drawComparisonReference(context, surface, width);
+    const lines = measurements.get(measureKey(surface)) || [];
+    const draft = dragging?.surface === surface && dragging.measure;
+    if (!draft && !lines.length) return;
+    const green = "#64d971";
+    context.lineWidth = 2;
+    context.font = "bold 13px system-ui";
+    for (const line of draft && !lines.includes(draft) ? [...lines, draft] : lines) {
+      const selected = line === selectedMeasurement;
+      context.strokeStyle = green;
+      const a = nativeToCanvas(surface, line.start);
+      const b = nativeToCanvas(surface, line.end);
+      context.beginPath();
+      let text;
+      if (line.kind === "ellipse") {
+        const { x, y, rx, ry } = ellipseBounds(line);
+        for (let i = 0; i <= 48; i++) {
+          const angle = i * Math.PI / 24;
+          const p = nativeToCanvas(surface, { x: x + rx * Math.cos(angle), y: y + ry * Math.sin(angle) });
+          if (i === 0) context.moveTo(p.x, p.y);
+          else context.lineTo(p.x, p.y);
+        }
+        const hu = line.hu;
+        text = hu ? "Mean " + hu.mean.toFixed(1) + "  Max " + hu.max.toFixed(0) + "  Min " + hu.min.toFixed(0) + " HU" : "Ellipse";
+      } else {
+        context.moveTo(a.x, a.y);
+        context.lineTo(b.x, b.y);
+        const cm = Math.hypot((line.end.x - line.start.x) * line.spacing[1],
+          (line.end.y - line.start.y) * line.spacing[0]) / 10;
+        text = cm.toFixed(2) + " cm";
+      }
+      context.stroke();
+      if (selected && line.kind !== "ellipse") {
+        context.fillStyle = "#f4c662";
+        for (const point of [a, b]) context.fillRect(point.x - 3, point.y - 3, 6, 6);
+      }
+      if (line === draft) imageStatus.textContent = text;
+      context.fillStyle = selected ? "#f4c662" : "#111720";
+      const labelWidth = context.measureText(text).width + 8;
+      const labelX = Math.max(0, Math.min(b.x + 4, width - labelWidth));
+      const labelY = Math.max(0, b.y - 17);
+      context.fillRect(labelX, labelY, labelWidth, 18);
+      context.fillStyle = selected ? "#17120a" : green;
+      context.fillText(text, labelX + 4, labelY + 13);
+    }
+  }
+
+  function swapPanes(sourcePane, targetPane) {
+    const sourceLarge = sourcePane.classList.contains("pane-main");
+    const targetLarge = targetPane.classList.contains("pane-main");
+    if (sourceLarge || targetLarge) {
+      sourcePane.classList.toggle("pane-main", targetLarge);
+      targetPane.classList.toggle("pane-main", sourceLarge);
+    } else {
+      const order = sourcePane.style.order || String(panes.indexOf(sourcePane));
+      sourcePane.style.order = targetPane.style.order || String(panes.indexOf(targetPane));
+      targetPane.style.order = order;
+    }
+    requestAnimationFrame(() => core.getEnabledElements().forEach(({ element }) => core.resize(element, true)));
+  }
+
+  series.addEventListener("change", selectSeries);
+  function updateLayoutChoice() {
+    byId("toggle-mpr").setAttribute("aria-pressed", preferMpr);
+    const choice = gridLayout || (preferMpr ? "" : "1x1");
+    for (const button of byId("layout-menu").querySelectorAll("[data-layout]")) {
+      button.setAttribute("aria-pressed", button.dataset.layout === choice);
+    }
+    previewLayout(gridLayout.startsWith("compare") ? "1x1" : choice || "1x1");
+    for (const button of document.querySelectorAll("[data-compare]")) {
+      button.setAttribute("aria-pressed", gridLayout === "compare" + button.dataset.compare);
+    }
+  }
+  for (const button of document.querySelectorAll("[data-compare]")) {
+    button.onclick = () => {
+      button.closest(".menu").open = false;
+      generation++;
+      startComparison(Number(button.dataset.compare));
+    };
+  }
+  function previewLayout(value) {
+    const [rows, cols] = value.split("x").map(Number);
+    for (const button of layoutGrid.querySelectorAll("button")) {
+      const [row, column] = button.dataset.layout.split("x").map(Number);
+      button.classList.toggle("is-highlighted", row <= rows && column <= cols);
+    }
+  }
+  layoutGrid.addEventListener("pointerleave", () => previewLayout(gridLayout.startsWith("compare") ? "1x1" : gridLayout || "1x1"));
+  layoutGrid.addEventListener("keydown", event => {
+    const bit = event.target.closest("[data-layout]");
+    const move = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[event.key];
+    if (!bit || !move) return;
+    event.preventDefault();
+    const limits = [maxRows, maxColumns];
+    const axes = bit.dataset.layout.split("x").map((value, i) => Math.min(limits[i], Math.max(1, Number(value) + move[i])));
+    const next = layoutGrid.querySelector('[data-layout="' + axes.join("x") + '"]');
+    bit.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+  });
+  previewLayout("1x1");
+  for (const button of byId("layout-menu").querySelectorAll("[data-layout]")) {
+    button.addEventListener("pointerenter", () => previewLayout(button.dataset.layout));
+    button.addEventListener("focus", () => previewLayout(button.dataset.layout));
+    button.onclick = () => {
+      byId("layout-menu").open = false;
+      byId("layout-menu").querySelector("summary").focus();
+      generation++;
+      if (button.dataset.layout === "1x1") {
+        gridLayout = "";
+        clearGrid();
+        resetMpr();
+        preferMpr = true;
+        series.value = "";
+        markSeries(null);
+        core.disable(viewport);
+        core.enable(viewport);
+        viewport.classList.remove("has-image");
+        stack = [];
+        stackItems = [];
+        updateLayoutChoice();
+        updateControls(false);
+        return;
+      }
+      if (button.dataset.layout === "1x2") {
+        startComparison(2);
+        return;
+      }
+      completedVolumes.clear();
+      clearGrid();
+      resetMpr();
+      gridLayout = button.dataset.layout;
+      preferMpr = false;
+      updateLayoutChoice();
+      showGridLayout();
+      reportTools();
+    };
+  }
+  byId("toggle-mpr").onclick = () => {
+    if (gridLayout) {
+      const selected = series.value;
+      gridLayout = "";
+      clearGrid();
+      activeSurface = viewport;
+      preferMpr = true;
+      updateLayoutChoice();
+      if (selected !== "") {
+        series.value = selected;
+        selectSeries();
+      } else {
+        core.disable(viewport);
+        core.enable(viewport);
+        viewport.classList.remove("has-image");
+        updateControls(false);
+      }
+      return;
+    }
+    preferMpr = !preferMpr;
+    updateLayoutChoice();
+    if (stack.length) {
+      if (!preferMpr) {
+        const geometry = currentGeometry;
+        resetMpr();
+        currentGeometry = geometry;
+        updateControls(!!core.getImage(viewport));
+        reportTools();
+      } else prepareMpr();
+    }
+  };
+  byId("crosshair").onclick = () => {
+    crosshairEnabled = !crosshairEnabled;
+    byId("crosshair").setAttribute("aria-pressed", crosshairEnabled);
+    if (crosshairEnabled && volume) centerCrosshair();
+    else {
+      crosshair = null;
+      surfaces.forEach(drawMeasurements);
+    }
+    reportTools();
+  };
+  function setTool(tool) {
+    activeTool = tool;
+    for (const name of interactionTools) byId(name).setAttribute("aria-pressed", name === tool);
+    reportTools();
+  }
+  for (const tool of interactionTools) {
+    byId(tool).onclick = () => setTool(activeTool === tool ? "scroll" : tool);
+  }
+  byId("zoomOut").onclick = () => changeViewport(v => { v.scale = Math.max(.05, v.scale / 1.2); });
+  byId("zoomIn").onclick = () => changeViewport(v => { v.scale = Math.min(30, v.scale * 1.2); });
+  byId("invert").onclick = () => changeViewport(v => { v.invert = !v.invert; });
+  byId("reset").onclick = () => {
+    if (oblique && volume) resetPlanes();
+    if (volume) {
+      for (const surface of mprSurfaces) core.reset(surface);
+    } else core.reset(activeSurface);
+    updateWindowPresetLabel();
+  };
+  document.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.repeat || event.ctrlKey || event.altKey || event.metaKey ||
+        event.target.closest?.("input, textarea, select, [contenteditable], dialog")) return;
+    const key = event.key.toLowerCase();
+    if (!event.shiftKey && /^[0-9]$/.test(key) && applyWindowPreset(key)) {
+      event.preventDefault();
+      return;
+    }
+    const tool = event.shiftKey ? ({ r: "reset", backspace: "delete-measurement" })[key]
+      : { m: "pan", d: "measure", e: "ellipse", b: "scroll", x: "level", z: "zoom", f3: "crosshair" }[key];
+    if (!tool || byId(tool).disabled) return;
+    event.preventDefault();
+    if (tool === "reset" || tool === "crosshair" || tool === "delete-measurement") byId(tool).click();
+    else setTool(tool);
+  });
+
+  const acceptsSeries = event => Array.from(event.dataTransfer?.types || []).includes(seriesDragType);
+  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "auxclick"]) {
+    window.addEventListener(type, event => {
+      if (event.button === 3 || event.button === 4) event.preventDefault();
+    }, { capture: true, passive: false });
+  }
+  window.addEventListener("mousedown", event => {
+    if (event.button === 1 && event.target.closest?.(".imaging-surface")) event.preventDefault();
+  }, { capture: true });
+  window.addEventListener("pointermove", event => dragging?.move(event));
+  window.addEventListener("pointerup", event => dragging?.finish(event));
+
+  function mprDropTarget(event, source) {
+    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".pane");
+    return volume && target && target !== source &&
+      mprSurfaces.some(surface => surface.closest(".pane") === target) ? target : null;
+  }
+
+  function startChord(event, gesture) {
+    const mode = { 3: "rotate-image", 5: "pan", 6: "zoom" }[event.buttons];
+    if (!mode || gesture.chord) return;
+    cancelAnimationFrame(gesture.frame);
+    cancelAnimationFrame(gesture.zoomFrame);
+    gesture.zoomFrame = null;
+    gesture.zoomDelta = 0;
+    gesture.swapTarget?.classList.remove("is-drop-target");
+    gesture.measure = undefined;
+    gesture.mode = mode;
+    gesture.chord = true;
+    if (mode === "rotate-image") {
+      const { left, top, width, height } = gesture.surface.getBoundingClientRect();
+      gesture.rotationCenter = { x: left + width / 2, y: top + height / 2 };
+      gesture.rotationStart = core.getViewport(gesture.surface).rotation || 0;
+      gesture.rotationAngle = Math.atan2(gesture.point.y - gesture.rotationCenter.y, gesture.point.x - gesture.rotationCenter.x);
+    }
+  }
+
+  for (const surface of surfaces) {
+    const pane = surface.closest(".pane");
+    surface.addEventListener("cornerstoneimagerendered", () => {
+      drawMeasurements(surface);
+      updateDisplayReadout(surface);
+    });
+    const grid = gridPanes.get(surface.id);
+    pane.addEventListener("dragover", event => {
+      if (!acceptsSeries(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      pane.classList.add("is-drop-target");
+    });
+    pane.addEventListener("dragleave", event => {
+      if (!pane.contains(event.relatedTarget)) pane.classList.remove("is-drop-target");
+    });
+    pane.addEventListener("drop", event => {
+      pane.classList.remove("is-drop-target");
+      if (!acceptsSeries(event)) return;
+      const text = event.dataTransfer.getData(seriesDragType);
+      if (!/^\d+$/.test(text) || !groups[Number(text)]) return;
+      event.preventDefault();
+      if (grid) {
+        selectSurface(surface);
+        assignGridSeries(grid, Number(text), true);
+      } else if (series.value !== text) {
+        series.value = text;
+        selectSeries();
+      }
+    });
+    surface.addEventListener("contextmenu", event => {
+      event.preventDefault();
+      if (grid && event.button !== 2) {
+        const rect = surface.getBoundingClientRect();
+        openGridViewMenu(grid, rect.left + 12, rect.top + 24);
+      }
+    });
+    surface.addEventListener("auxclick", event => event.preventDefault());
+    surface.addEventListener("wheel", event => {
+      if (!core.getImage(surface) || !event.deltaY) return;
+      event.preventDefault();
+      selectSurface(surface);
+      step(surface, -Math.sign(event.deltaY));
+    }, { passive: false });
+    surface.addEventListener("keydown", event => {
+      if (event.key === "Delete" && core.getImage(surface)) {
+        event.preventDefault();
+        selectSurface(surface);
+        deleteMeasurement();
+        return;
+      }
+      if (!core.getImage(surface) || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+      event.preventDefault();
+      selectSurface(surface);
+      step(surface, ["ArrowLeft", "ArrowDown"].includes(event.key) ? -1 : 1);
+    });
+    surface.addEventListener("pointerdown", event => {
+      if (gridPanes.has(surface.id) && event.button === 0 && activeSurface !== surface) {
+        surface.focus({ preventScroll: true });
+        selectSurface(surface);
+      }
+      if (!core.getImage(surface) || dragging) return;
+      const resize = event.button === 0 ? rulerHandleAt(event, surface, activeTool !== "measure") : null;
+      const handle = !resize && event.button === 0 && activeTool === "scroll" ? hitCrosshair(event, surface) : null;
+      const rightDrag = volume && !grid ? "swap-view" : "zoom";
+      const mode = resize ? "measure" : handle ? "crosshair" : [activeTool, "level", rightDrag, "pan", "measure"][event.button];
+      if (!mode || (mode === "ellipse" && byId("ellipse").disabled)) return;
+      event.preventDefault();
+      surface.focus({ preventScroll: true });
+      selectSurface(surface);
+      const point = { x: event.clientX, y: event.clientY };
+      dragging = { surface, mode, handle, startEvent: event, start: point, point, moved: false, remainder: 0, move, finish };
+      if (mode === "measure" || mode === "ellipse") {
+        if (resize) {
+          selectedMeasurement = resize.line;
+          dragging.measure = resize.line;
+          dragging.resizeEnd = resize.end;
+          drawMeasurements(surface);
+        } else {
+          const spacing = spacingFor(surface);
+          if (mode === "measure" && (!spacing || spacing.length !== 2 || !spacing.every(value => Number.isFinite(value) && value > 0))) {
+            imageStatus.textContent = "This image has no pixel spacing for measurement.";
+            dragging = undefined;
+            return;
+          }
+          const start = imagePoint(event, surface);
+          dragging.measure = { start, end: start, spacing, kind: mode };
+        }
+      }
+      surface.setPointerCapture(event.pointerId);
+    });
+    surface.addEventListener("pointermove", event => {
+      if (!dragging && core.getImage(surface)) {
+        const resize = rulerHandleAt(event, surface, activeTool !== "measure");
+        surface.classList.toggle("crosshair-handle", !!resize || (activeTool === "scroll" && !!hitCrosshair(event, surface)));
+      }
+    });
+    function move(event) {
+      startChord(event, dragging);
+      if (dragging.chord && event.cancelable) event.preventDefault();
+      if (dragging.mode === "crosshair") {
+        if (!dragging.moved && Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) < 4) return;
+        dragging.moved = true;
+        dragging.latest = event;
+        if (dragging.frame) return;
+        const gesture = dragging;
+        gesture.frame = requestAnimationFrame(() => {
+          gesture.frame = null;
+          if (dragging !== gesture) return;
+          if (gesture.handle === "rotate") {
+            gesture.rotation ??= startRotation(gesture.startEvent, surface);
+            rotateCrosshair(gesture.latest, gesture);
+          } else locateCrosshair(gesture.latest, surface, gesture.handle);
+        });
+        return;
+      }
+      const dx = event.clientX - dragging.point.x;
+      const dy = event.clientY - dragging.point.y;
+      dragging.point = { x: event.clientX, y: event.clientY };
+      if (Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) >= 4) dragging.moved = true;
+      if (dragging.mode === "swap-view") {
+        const target = mprDropTarget(event, pane);
+        if (target !== dragging.swapTarget) {
+          dragging.swapTarget?.classList.remove("is-drop-target");
+          target?.classList.add("is-drop-target");
+          dragging.swapTarget = target;
+        }
+        const horizontal = Math.abs(event.clientX - dragging.start.x);
+        const vertical = event.clientY - dragging.start.y;
+        if (!dragging.dragIntent && Math.hypot(horizontal, vertical) >= 12) {
+          dragging.dragIntent = !target && Math.abs(vertical) >= horizontal * 4 ? "zoom" : "swap";
+        }
+        if (dragging.dragIntent === "zoom") {
+          if (target) {
+            cancelAnimationFrame(dragging.zoomFrame);
+            dragging.zoomFrame = null;
+            dragging.zoomDelta = 0;
+            if (dragging.zoomStart) core.setViewport(surface, dragging.zoomStart);
+            dragging.dragIntent = "swap";
+          } else {
+            const first = !dragging.zoomStart;
+            dragging.zoomStart ??= core.getViewport(surface);
+            queueDragZoom(dragging, first ? vertical : dy);
+          }
+        }
+      } else if (dragging.mode === "zoom") {
+        queueDragZoom(dragging, dy);
+      } else if (dragging.mode === "rotate-image") {
+        const center = dragging.rotationCenter;
+        const angle = Math.atan2(event.clientY - center.y, event.clientX - center.x);
+        const degrees = (angle - dragging.rotationAngle) * 180 / Math.PI;
+        changeViewport(settings => { settings.rotation = (dragging.rotationStart + degrees + 720) % 360; }, surface);
+      } else if (dragging.mode === "scroll") {
+        dragging.remainder -= dy;
+        const slices = Math.trunc(dragging.remainder / 8);
+        if (slices) {
+          dragging.remainder -= slices * 8;
+          step(surface, slices);
+        }
+      } else if (dragging.measure) {
+        dragging.measure[dragging.resizeEnd || "end"] = imagePoint(event, surface);
+        drawMeasurements(surface);
+      } else {
+        changeViewport(v => {
+          if (dragging.mode === "pan") {
+            v.translation.x += dx / v.scale;
+            v.translation.y += dy / v.scale;
+          } else {
+            v.voi.windowWidth = Math.max(1, v.voi.windowWidth + dx * 3);
+            v.voi.windowCenter += dy * 3;
+          }
+        }, surface);
+        if (dragging.mode === "level") updateWindowPresetLabel();
+      }
+    }
+    function finish(event) {
+      if (dragging.mode === "crosshair" &&
+          Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) < 4) {
+        selectMeasurementAt(event, surface);
+        dragging = undefined;
+        return;
+      }
+      if (grid && event.button === 2 && dragging.mode === "zoom" && !dragging.moved && !dragging.chord) openGridViewMenu(grid, event.clientX, event.clientY);
+      if (dragging.mode === "crosshair" && dragging.handle === "rotate") {
+        if (dragging.rotation) rotateCrosshair(event, dragging, true);
+        else if (Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) > 4) {
+          dragging.rotation = startRotation(dragging.startEvent, surface);
+          rotateCrosshair(event, dragging, true);
+        }
+      } else if (dragging.mode === "crosshair") {
+        locateCrosshair(event, surface, dragging.handle);
+        if (oblique) renderOblique();
+      }
+      if (dragging.mode === "scroll" && !dragging.moved) selectMeasurementAt(event, surface);
+      if (dragging.mode === "swap-view") {
+        dragging.swapTarget?.classList.remove("is-drop-target");
+        const target = mprDropTarget(event, pane);
+        if (dragging.moved && target) {
+          cancelAnimationFrame(dragging.zoomFrame);
+          if (dragging.dragIntent === "zoom" && dragging.zoomStart) core.setViewport(surface, dragging.zoomStart);
+          swapPanes(pane, target);
+        } else if (dragging.dragIntent === "zoom") {
+          flushDragZoom(dragging);
+        } else if (dragging.moved && !dragging.zoomStart &&
+            document.elementFromPoint(event.clientX, event.clientY)?.closest(".pane") === pane) {
+          zoomByDrag(surface, event.clientY - dragging.start.y);
+        }
+      }
+      if (dragging.mode === "zoom") flushDragZoom(dragging);
+      if (dragging.measure) {
+        const { start, end, kind } = dragging.measure;
+        const sufficient = kind === "ellipse" ? Math.abs(start.x - end.x) >= 1 && Math.abs(start.y - end.y) >= 1
+          : Math.hypot(start.x - end.x, start.y - end.y) >= .5;
+        if (!dragging.resizeEnd && sufficient) {
+          if (kind === "ellipse") dragging.measure.hu = ellipseHu(surface, dragging.measure);
+          const key = measureKey(surface);
+          measurements.set(key, [...(measurements.get(key) || []), dragging.measure]);
+          selectedMeasurement = dragging.measure;
+        }
+        if (!dragging.resizeEnd || activeTool === "measure") setTool("scroll");
+        updateControls(true);
+      }
+      dragging = undefined;
+      drawMeasurements(surface);
+    }
+    surface.addEventListener("lostpointercapture", event => {
+      if (dragging?.surface === surface) {
+        if (dragging.chord && event.buttons) return;
+        const refine = oblique && dragging.mode === "crosshair";
+        cancelAnimationFrame(dragging.zoomFrame);
+        dragging.swapTarget?.classList.remove("is-drop-target");
+        dragging = undefined;
+        if (refine) renderOblique();
+        else drawMeasurements(surface);
+      }
+    });
+    surface.addEventListener("pointerleave", () => surface.classList.remove("crosshair-handle"));
+    new ResizeObserver(() => {
+      if (core.getEnabledElements().some(entry => entry.element === surface)) core.resize(surface);
+      drawMeasurements(surface);
+    }).observe(surface);
+  }
+}

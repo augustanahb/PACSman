@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local DICOM Viewer</title>
+<link rel="stylesheet" href="./style.css">
+<script defer src="./core.js"></script>
+<script defer src="./parser.js"></script>
+<script defer src="./loader.js"></script>
+<script defer src="./zip.js"></script>
+<script defer src="./local-import.js"></script>
+<script defer src="./mpr.js"></script>
+<script defer src="./viewer.js"></script>
+</head>
+<body>
+<header>
+<nav class="study-menus" aria-label="Study menus">
+<details class="menu">
+<summary class="open-trigger" title="Open local DICOM">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v2M3 19h15l3-8H6z"/></svg>
+  Open
+</summary>
+<div class="menu-panel file-menu">
+  <button id="choose-folder" type="button">Choose folder</button>
+  <button id="choose-zip" type="button">Choose ZIP</button>
+  <input id="local-folder" type="file" webkitdirectory multiple hidden>
+  <input id="local-zip" type="file" accept=".zip,application/zip" multiple hidden>
+</div>
+</details>
+<details class="menu" id="downloads-menu" hidden>
+  <summary class="open-trigger" aria-controls="downloads-panel">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v11zM12 10v6m-3-3 3 3 3-3"/></svg>
+    Downloads
+  </summary>
+  <div class="menu-panel downloads-panel" id="downloads-panel" aria-label="Downloaded studies">
+    <button id="delete-all-downloads" type="button" disabled>Delete all</button>
+    <p id="downloads-status" role="status"></p>
+    <ul id="downloaded-studies"></ul>
+  </div>
+</details>
+<details class="menu" id="pacs-menu" hidden>
+<summary class="open-trigger" aria-controls="pacs-worklist">Search</summary>
+<aside class="menu-panel worklist-drawer" id="pacs-worklist" aria-label="PACS search">
+<div class="worklist-heading">
+  <h2>PACS search</h2>
+  <button id="open-pacs-settings" type="button" aria-label="PACS settings" title="PACS settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.6a7 7 0 0 0-2 1.2l-2.3-.9-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-.9a7 7 0 0 0 2 1.2l.4 2.6h4l.4-2.6a7 7 0 0 0 2-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/></svg>
+  </button>
+</div>
+<form id="search">
+<select id="pacs-server" name="server" hidden></select>
+<label>Patient <input id="worklist-patient" type="search" maxlength="64" placeholder="Name or patient ID" autocomplete="off"></label>
+<fieldset class="search-filter modality-options">
+<legend>Modality</legend>
+<label><input type="checkbox" name="modality" value="CR"> CR</label>
+<label><input type="checkbox" name="modality" value="US"> US</label>
+<label><input type="checkbox" name="modality" value="CT"> CT</label>
+<label><input type="checkbox" name="modality" value="MR"> MR</label>
+</fieldset>
+<label>Study date <select id="study-date-mode" aria-label="Study date">
+  <option value="today">Today</option><option value="last-two">Last 2 days</option>
+  <option value="specific">Specific date</option>
+  <option value="all" selected>All</option>
+</select></label>
+<label id="specific-date-field" hidden>Date <input id="study-date-specific" type="date"></label>
+<button type="submit">Search PACS</button>
+</form>
+<p id="status" role="status"></p>
+<div class="worklist-actions" hidden>
+  <button id="open-selected" type="button" disabled>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v2M3 19h15l3-8H6z"/></svg>
+    <span>Open selected</span>
+  </button>
+  <button id="download-selected" type="button" disabled>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
+    <span>Download selected</span>
+  </button>
+</div>
+<ul id="studies"></ul></aside>
+</details>
+</nav>
+<div class="toolbar" role="toolbar" aria-label="Image controls">
+<details class="menu" hidden>
+<summary>View</summary>
+<div class="menu-panel view-menu">
+<button id="toggle-mpr" type="button" aria-pressed="true">Multiplanar (MPR)</button>
+<button id="toggle-exam-summaries" type="button" aria-pressed="false">Show Exam Summary series</button>
+<div class="compare-actions" role="group" aria-label="Compare series">
+  <button type="button" data-compare="2">Compare 2 series</button>
+  <button type="button" data-compare="3">Compare 3 series</button>
+  <button type="button" data-compare="4">Compare 4 series</button>
+</div>
+<button id="reset-planes" type="button" disabled>Reset MPR angles</button>
+<dl><dt>Left drag</dt><dd>Scroll slices</dd><dt>Right drag</dt><dd>Zoom, or swap across panes</dd>
+<dt>Middle drag</dt><dd>Window / level</dd><dt>Back-button drag</dt><dd>Pan</dd>
+<dt>Forward-button drag</dt><dd>Ruler (cm)</dd></dl>
+</div>
+</details>
+<details class="menu layout-menu" id="layout-menu">
+  <summary title="Choose viewport layout"><span class="layout-icon" aria-hidden="true" style="--layout-rows:2;--layout-cols:2"><i></i><i></i><i></i><i></i></span>Layout</summary>
+  <div class="menu-panel layout-choices" aria-label="Choose viewport grid">
+    <div id="layout-cells" class="layout-cells" role="group" aria-label="Grid size"></div>
+  </div>
+</details>
+<div class="tool-group" role="group" aria-label="Interaction tools">
+  <button id="scroll" class="shortcut-tool" type="button" disabled aria-label="Scroll" aria-keyshortcuts="B" title="Scroll (B)" aria-pressed="true">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/></svg>
+    <small>Scroll <kbd>B</kbd></small>
+  </button>
+  <button id="level" class="shortcut-tool" type="button" disabled aria-label="Window / level" aria-keyshortcuts="X" title="Window / level (X)" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M9 4v6m6 4v6"/></svg>
+    <small>Window <kbd>X</kbd></small>
+  </button>
+  <button id="zoom" class="shortcut-tool" type="button" disabled aria-label="Zoom" aria-keyshortcuts="Z" title="Zoom (Z): drag up to zoom in, down to zoom out" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10h4m-2-2v4m5 3 5 5m-3-10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></svg>
+    <small>Zoom <kbd>Z</kbd></small>
+  </button>
+  <button id="pan" class="shortcut-tool" type="button" disabled aria-label="Pan" aria-keyshortcuts="M" title="Pan (M)" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M9 6l3-3 3 3m-6 12 3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3"/></svg>
+    <small>Pan <kbd>M</kbd></small>
+  </button>
+  <button id="measure" class="shortcut-tool" type="button" disabled aria-label="Ruler" aria-keyshortcuts="D" title="Ruler (D)" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 15 11-11 5 5L9 20zM8 11l2 2m1-5 2 2m1-5 2 2"/></svg>
+    <small>Ruler <kbd>D</kbd></small>
+  </button>
+  <button id="ellipse" class="shortcut-tool" type="button" disabled aria-label="Ellipse" aria-keyshortcuts="E" title="Ellipse ROI (E)" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="6"/></svg>
+    <small>Ellipse <kbd>E</kbd></small>
+  </button>
+</div>
+<div class="tool-group" role="group" aria-label="Display controls">
+  <div class="window-preset-control">
+    <button id="window-preset" type="button" disabled aria-label="Window preset" aria-expanded="false" aria-controls="window-preset-options">
+      <span>Window preset</span><span aria-hidden="true">⌄</span>
+    </button>
+    <div id="window-preset-options" role="group" aria-label="Window presets" hidden></div>
+  </div>
+  <button id="sync-scroll" class="shortcut-tool" type="button" disabled aria-pressed="false" title="Sync scrolling across compared series">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 13a4 4 0 0 0 6 .5l4-4a4 4 0 0 0-6-5l-2 2m6 4a4 4 0 0 0-6-.5l-4 4a4 4 0 0 0 6 5l2-2"/></svg>
+    <small>Sync</small>
+  </button>
+  <button id="zoomOut" type="button" disabled aria-label="Zoom out" title="Zoom out">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10h4m3 5 5 5m-3-10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></svg>
+  </button>
+  <button id="zoomIn" type="button" disabled aria-label="Zoom in" title="Zoom in">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10h4m-2-2v4m5 3 5 5m-3-10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></svg>
+  </button>
+  <button id="invert" type="button" disabled aria-label="Invert" title="Invert">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5z"/><path d="M5 19 19 5v14z" fill="currentColor" stroke="none"/></svg>
+  </button>
+  <button id="crosshair" type="button" disabled aria-label="Crosshair" aria-keyshortcuts="F3" title="Crosshair" aria-pressed="true">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v5m0 10v5M2 12h5m10 0h5m-5 0a5 5 0 1 1-10 0 5 5 0 0 1 10 0z"/></svg>
+  </button>
+</div>
+<div class="tool-group toolbar-end" role="group" aria-label="Clear and reset">
+  <button id="delete-measurement" class="shortcut-tool" type="button" disabled aria-label="Clear all annotations" aria-keyshortcuts="Shift+Backspace" title="Clear all annotations">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16m-14 0 1 13h10l1-13M9 7V4h6v3m-5 4v5m4-5v5"/></svg>
+    <small>Clear</small>
+  </button>
+  <button id="reset" class="shortcut-tool" type="button" disabled aria-label="Reset view" aria-keyshortcuts="Shift+R" title="Reset view">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v5h5M4 9a8 8 0 1 1 .8 8.5"/></svg>
+    <small>Reset</small>
+  </button>
+</div>
+</div>
+</header>
+<main>
+<section class="worklist" aria-label="Studies and series">
+<p id="study-empty">No studies open</p>
+<section id="patient-summary" class="patient-summary" aria-label="Patient and study details" hidden>
+  <h2 id="patient-name"></h2>
+  <p id="study-caption"></p>
+  <details class="study-details">
+    <summary>Study details</summary>
+    <dl id="patient-details"></dl>
+  </details>
+</section>
+<p id="import-status" role="status"></p>
+<ul id="series-list" aria-label="DICOM series"></ul>
+<select id="series" hidden></select>
+</section>
+<section class="viewer" aria-label="Image viewer">
+<div class="image-stage" id="drop-zone">
+  <section class="pane pane-main" data-plane="axial">
+    <div id="viewport" class="imaging-surface" tabindex="0" aria-label="Primary DICOM image"></div>
+    <span class="plane-label" hidden>Axial</span>
+    <canvas class="measurement"></canvas>
+    <div class="empty-viewport">
+    <strong>Drop a DICOM folder, files or ZIP here</strong>
+    <p>Or use Open to choose a local folder or ZIP.</p>
+    </div>
+  </section>
+  <section class="pane pane-upper" data-plane="coronal">
+    <div id="coronal" class="imaging-surface" tabindex="0" aria-label="Coronal reconstruction"></div>
+    <span class="plane-label">Coronal</span>
+    <canvas class="measurement"></canvas>
+  </section>
+  <section class="pane pane-lower" data-plane="sagittal">
+    <div id="sagittal" class="imaging-surface" tabindex="0" aria-label="Sagittal reconstruction"></div>
+    <span class="plane-label">Sagittal</span>
+    <canvas class="measurement"></canvas>
+  </section>
+  <div id="dicom-loading" role="status" aria-live="polite" hidden>
+    <span id="loading-label"></span>
+    <progress id="loading-progress" aria-labelledby="loading-label"></progress>
+  </div>
+</div>
+<p id="image-status" role="status"></p>
+</section>
+</main>
+<aside id="pacs-transfer" hidden aria-label="PACS transfer">
+  <strong id="pacs-transfer-label" role="status"></strong>
+  <p id="pacs-transfer-details"></p>
+</aside>
+<dialog id="pacs-settings" aria-labelledby="pacs-settings-title">
+<form id="pacs-settings-form" method="dialog" novalidate>
+  <div class="dialog-head">
+    <h2 id="pacs-settings-title">PACS settings</h2>
+    <button id="settings-close" type="button" aria-label="Close" title="Close">×</button>
+  </div>
+  <fieldset>
+    <legend>This workstation</legend>
+    <div class="field-row">
+      <label>AE Title <input id="local-ae" maxlength="16" autocomplete="off" spellcheck="false"></label>
+      <label>Listener port <input id="listener-port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+    </div>
+    <p id="listener-status" class="hint" role="status"></p>
+  </fieldset>
+  <fieldset>
+    <legend>PACS servers</legend>
+    <div class="server-manager">
+      <ul id="server-list" aria-label="Configured PACS servers"></ul>
+      <div class="server-buttons">
+        <button id="server-add" type="button">Add</button>
+        <button id="server-remove" type="button">Remove</button>
+      </div>
+    </div>
+    <div id="server-editor" class="server-editor">
+      <label>Description <input id="srv-description" maxlength="64" autocomplete="off"></label>
+      <div class="field-row">
+        <label class="grow">PACS IP address <input id="srv-host" maxlength="253" autocomplete="off" spellcheck="false"></label>
+        <label>PACS port <input id="srv-port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+      </div>
+      <label>PACS AE Title <input id="srv-ae" maxlength="16" autocomplete="off" spellcheck="false"></label>
+      <label>Retrieve protocol
+        <select id="srv-retrieve"><option value="C-GET">C-GET</option><option value="C-MOVE">C-MOVE</option></select>
+      </label>
+      <p id="retrieve-hint" class="hint"></p>
+      <div class="verify-row">
+        <button id="server-verify" type="button">Verify (C-ECHO)</button>
+        <span id="verify-result" role="status"></span>
+      </div>
+    </div>
+    <p id="no-server" class="hint" hidden>No PACS servers yet. Click Add to create one.</p>
+  </fieldset>
+  <p id="settings-message" class="form-error" role="alert"></p>
+  <div class="dialog-actions">
+    <button id="settings-cancel" type="button">Cancel</button>
+    <button id="settings-save" type="submit" class="primary">Save</button>
+  </div>
+</form>
+</dialog>
+<div id="grid-view-menu" role="group" aria-label="Pane view" hidden>
+  <button type="button" data-view="axial" aria-pressed="true">Axial / original</button>
+  <button type="button" data-view="coronal" aria-pressed="false">Coronal</button>
+  <button type="button" data-view="sagittal" aria-pressed="false">Sagittal</button>
+</div>
+</body>
+</html>

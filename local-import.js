@@ -1,0 +1,151 @@
+"use strict";
+
+const importLimit = 256 * 1024 * 1024;
+const fileLimit = 10000;
+const supportedLocalSyntax = new Set([
+  "1.2.840.10008.1.2",
+  "1.2.840.10008.1.2.1",
+  "1.2.840.10008.1.2.4.70",
+]);
+
+function dicomValue(item, tag, fallback = "") {
+  return item[tag]?.Value?.[0] ?? fallback;
+}
+
+function isGrayscaleImage(item) {
+  return isDisplayImage(item) &&
+    ["MONOCHROME1", "MONOCHROME2"].includes(dicomValue(item, "00280004"));
+}
+
+function isDisplayImage(item) {
+  return !!dicomValue(item, "0020000E") &&
+    ["MONOCHROME1", "MONOCHROME2", "RGB"].includes(dicomValue(item, "00280004")) &&
+    Number(dicomValue(item, "00280008", 1)) === 1 &&
+    !!dicomValue(item, "00280010") && !!dicomValue(item, "00280011");
+}
+
+async function* entryFiles(entry) {
+  if (entry.isFile) {
+    yield await new Promise((resolve, reject) => entry.file(resolve, reject));
+  } else if (entry.isDirectory) {
+    const reader = entry.createReader();
+    while (true) {
+      const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+      if (!batch.length) return;
+      for (const child of batch) yield* entryFiles(child);
+    }
+  }
+}
+
+function droppedFiles(transfer) {
+  // Read the drag data during the drop event, before the browser revokes access.
+  const items = Array.from(transfer.items || []).filter((item) => item.kind === "file");
+  const entries = items.map((item) =>
+    item.getAsEntry?.() || item.webkitGetAsEntry?.() || item.getAsFile?.()).filter(Boolean);
+  return readDroppedEntries(entries.length ? entries : Array.from(transfer.files || []));
+}
+
+async function* readDroppedEntries(entries) {
+  for (const entry of entries) {
+    if (entry instanceof File) yield entry;
+    else yield* entryFiles(entry);
+  }
+}
+
+async function readZip(file, reserve, accept) {
+  if (!window.fflate) throw new Error("ZIP support is missing. Install the viewer dependencies and reload.");
+  if (file.size > importLimit) throw new Error("The ZIP exceeds the 256 MB import limit.");
+  const pending = [];
+  const unzip = new window.fflate.Unzip((entry) => {
+    if (entry.name.endsWith("/")) return;
+    reserve(0, 1);
+    const chunks = [];
+    entry.ondata = (error, chunk, final) => {
+      if (error) throw error;
+      reserve(chunk.length, 0);
+      if (chunk.length) chunks.push(chunk);
+      if (final) pending.push(new Blob(chunks));
+    };
+    entry.start();
+  });
+  unzip.register(window.fflate.UnzipInflate);
+  for (let offset = 0; offset < file.size; offset += 32768) {
+    const chunk = new Uint8Array(await file.slice(offset, offset + 32768).arrayBuffer());
+    unzip.push(chunk, offset + chunk.length === file.size);
+    for (const blob of pending.splice(0)) await accept(blob);
+  }
+}
+
+async function readLocalStudies(files, progress = () => {}, onImage = () => {}) {
+  const studies = new Map();
+  let zipBytes = 0;
+  let count = 0;
+  let skipped = 0;
+
+  function reserve(size, number) {
+    zipBytes += size;
+    count += number;
+    if (number && (count === 1 || count % 32 === 0)) progress(count);
+    if (zipBytes > importLimit) throw new Error("The ZIP data exceeds 256 MiB unpacked. Extract it and open the folder.");
+    if (count > fileLimit) throw new Error("This import exceeds 10,000 files. Open a smaller folder or ZIP.");
+  }
+
+  async function accept(blob) {
+    let data;
+    try {
+      data = window.dicomParser.parseDicom(new Uint8Array(await blob.arrayBuffer()), { untilTag: "x7fe00010" });
+    } catch {
+      skipped++;
+      return;
+    }
+    const study = data.string("x0020000d");
+    const series = data.string("x0020000e");
+    const sop = data.string("x00080018");
+    if (!study || !series || !sop || !data.elements.x7fe00010 ||
+        !supportedLocalSyntax.has(data.string("x00020010"))) {
+      skipped++;
+      return;
+    }
+
+    const fields = {
+      "0020000D": study, "0020000E": series, "00080018": sop,
+      "00200011": data.string("x00200011"), "00200013": data.string("x00200013"),
+      "00081030": data.string("x00081030"), "0008103E": data.string("x0008103e"),
+      "00181030": data.string("x00181030"),
+      "00180050": data.string("x00180050"),
+      "00080020": data.string("x00080020"), "00280004": data.string("x00280004"),
+      "00100010": data.string("x00100010"), "00100020": data.string("x00100020"),
+      "00100030": data.string("x00100030"), "00100040": data.string("x00100040"),
+      "00101010": data.string("x00101010"), "00080030": data.string("x00080030"),
+      "00080080": data.string("x00080080"),
+      "00200052": data.string("x00200052"),
+      "00080050": data.string("x00080050"), "00080060": data.string("x00080060"),
+      "00280008": data.string("x00280008"), "00280010": data.uint16("x00280010"),
+      "00280011": data.uint16("x00280011"),
+    };
+    const item = Object.fromEntries(Object.entries(fields).map(([tag, value]) => [tag, { Value: [value] }]));
+    for (const tag of ["00200032", "00200037", "00280030"]) {
+      item[tag] = { Value: data.string("x" + tag)?.split("\\").map(Number) || [] };
+    }
+    if (!isDisplayImage(item) || studies.get(study)?.has(sop)) {
+      skipped++;
+      return;
+    }
+    if (!studies.has(study)) studies.set(study, new Map());
+    const image = { ...item, blob };
+    studies.get(study).set(sop, image);
+    onImage(image);
+  }
+
+  for await (const file of files) {
+    if (/\.zip$/i.test(file.name)) {
+      reserve(0, 1);
+      await readZip(file, reserve, accept);
+    } else {
+      reserve(0, 1);
+      await accept(file);
+    }
+  }
+  return { studies, skipped, count };
+}
+
