@@ -295,6 +295,7 @@ function start() {
   let thumbnailGeneration = 0;
 
   let groups = [];
+  const inferredSurviews = new Set();
   let stack = [];
   let stackItems = [];
   let index = 0;
@@ -806,6 +807,7 @@ function start() {
     stack = [];
     stackItems = [];
     groups = [];
+    inferredSurviews.clear();
     index = 0;
     series.replaceChildren();
     seriesList.replaceChildren();
@@ -896,6 +898,7 @@ function start() {
   }
 
   function isAlwaysHiddenSeries(items) {
+    if (inferredSurviews.has(items)) return true;
     const item = items[0];
     return [value(item, "0008103E"), value(item, "00181030")]
       .some(text => /^(?:locator|tracker(?:[ _-]+graph)?|surview|dose[ _-]+info)$/i.test(String(text).trim()));
@@ -925,6 +928,22 @@ function start() {
       rank(a[0]) - rank(b[0]) ||
       Number(value(a[0], "00200011")) - Number(value(b[0], "00200011")) ||
       Number(value(a[0], "00200013")) - Number(value(b[0], "00200013")));
+    inferredSurviews.clear();
+    const studyGroups = new Map();
+    for (const items of groups) {
+      const study = value(items[0], "0020000D");
+      const entries = studyGroups.get(study) ?? [];
+      entries.push(items);
+      studyGroups.set(study, entries);
+    }
+    for (const [first, ...rest] of studyGroups.values()) {
+      if (first.length === 1 && value(first[0], "00080060") === "CT" &&
+          rest.some(items => items.length > 1 && value(items[0], "00080060") === "CT" &&
+            value(items[0], "0020000E") !== value(first[0], "0020000E")) &&
+          !rest.some(items => value(items[0], "0020000E") === value(first[0], "0020000E"))) {
+        inferredSurviews.add(first);
+      }
+    }
     if (!groups.length) {
       imageStatus.textContent = "This study has no supported single-frame images.";
       return;
