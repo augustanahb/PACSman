@@ -9,7 +9,7 @@ const studies = byId("studies");
 const interactionTools = ["scroll", "level", "zoom", "pan", "measure", "ellipse"];
 const controls = [...interactionTools, "zoomOut", "zoomIn", "invert", "reset"];
 const windowPresets = new Map([
-  ["1", { name: "Default", center: 35, width: 150 }],
+  ["1", { name: "Default" }],
   ["2", { name: "Brain", center: 35, width: 70 }],
   ["3", { name: "IAC", center: 600, width: 4095 }],
   ["4", { name: "Spine", center: 60, width: 300 }],
@@ -1744,11 +1744,18 @@ function start() {
   function updateWindowPresetLabel() {
     const settings = windowPresetMenu.disabled ? null : core.getViewport(activeSurface);
     let selected = "";
-    if (settings && !settings.voiLUT) {
-      for (const [key, { center, width }] of windowPresets) {
-        if (settings.voi.windowCenter === center && settings.voi.windowWidth === width) {
-          selected = key;
-          break;
+    if (settings) {
+      const image = core.getImage(activeSurface);
+      const initial = core.getDefaultViewportForImage(activeSurface, image);
+      if (settings.voi.windowCenter === initial.voi.windowCenter &&
+          settings.voi.windowWidth === initial.voi.windowWidth && settings.voiLUT === initial.voiLUT) {
+        selected = "1";
+      } else if (!settings.voiLUT) {
+        for (const [key, { center, width }] of windowPresets) {
+          if (settings.voi.windowCenter === center && settings.voi.windowWidth === width) {
+            selected = key;
+            break;
+          }
         }
       }
     }
@@ -1765,9 +1772,15 @@ function start() {
     if (!image || image.color) return false;
     for (const surface of volume ? mprSurfaces : [activeSurface]) {
       changeViewport(settings => {
-        settings.voi.windowCenter = preset.center;
-        settings.voi.windowWidth = preset.width;
-        settings.voiLUT = undefined;
+        if (key === "1") {
+          const initial = core.getDefaultViewportForImage(surface, core.getImage(surface));
+          settings.voi = { ...initial.voi };
+          settings.voiLUT = initial.voiLUT;
+        } else {
+          settings.voi.windowCenter = preset.center;
+          settings.voi.windowWidth = preset.width;
+          settings.voiLUT = undefined;
+        }
       }, surface);
     }
     updateWindowPresetLabel();
