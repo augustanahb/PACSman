@@ -280,12 +280,13 @@ function start() {
   let preferMpr = true;
   let volume;
   const completedVolumes = new Map();
+  const mprJobs = new Map();
+  let runningMprJob;
   const volumeBudget = 768 * 1024 * 1024;
   let projectionMode = "slice";
   const thicknessOverrides = new Map();
   let previewVolume;
   let currentGeometry;
-  let volumeGeneration = 0;
   let volumeLoading = false;
   let mprMessage = "";
   let crosshair = null;
@@ -784,7 +785,7 @@ function start() {
   }
 
   function clearViewer() {
-    completedVolumes.clear();
+    clearMprCache();
     measurements.clear();
     selectedMeasurement = undefined;
     thumbnailGeneration++;
@@ -1148,7 +1149,7 @@ function start() {
   }
 
   function startComparison(count, picked = []) {
-    completedVolumes.clear();
+    clearMprCache();
     clearGrid();
     resetMpr();
     preferMpr = false;
@@ -1835,7 +1836,6 @@ function start() {
     currentGeometry = null;
     volumeLoading = false;
     mprMessage = "";
-    volumeGeneration++;
     crosshair = null;
     oblique = null;
     byId("reset-planes").disabled = true;
@@ -1884,70 +1884,112 @@ function start() {
     updateControls(!!core.getImage(activeSurface));
   }
 
-  async function prepareMpr() {
-    if (!currentGeometry) return;
-    if (volumeLoading || volume) return;
+  function clearMprCache() {
+    completedVolumes.clear();
+    mprJobs.clear();
+  }
+
+  function activeMprGroup() {
+    return preferMpr && !gridLayout && currentGeometry && series.value !== "" ? groups[Number(series.value)] : null;
+  }
+
+  function displayReadyMpr(ready) {
+    volume = ready;
+    previewVolume = null;
+    mprMessage = "";
+    drawMprPanes(false);
+    if (crosshairEnabled) centerCrosshair();
+    core.resize(viewport, true);
+    updateControls(!!core.getImage(activeSurface));
+    reportTools();
+  }
+
+  function showMprJobProgress(job) {
+    mprMessage = runningMprJob === job
+      ? "Building MPR · " + job.count + " / " + job.geometry.items.length : "MPR queued…";
+    setLoading("mpr", mprMessage, job.count, job.geometry.items.length);
+    if (job.preview && previewVolume !== job.preview) {
+      previewVolume = job.preview;
+      drawMprPanes(true);
+    }
+    reportTools();
+  }
+
+  function prepareMpr() {
+    const group = activeMprGroup();
+    if (!group || volumeLoading || volume) return;
     setMprLayout(true);
-    const group = groups[Number(series.value)];
     const retained = completedVolumes.get(group);
     if (retained) {
       completedVolumes.delete(group);
       completedVolumes.set(group, retained);
-      volume = retained.volume;
-      drawMprPanes(false);
-      if (crosshairEnabled) centerCrosshair();
+      displayReadyMpr(retained.volume);
+      runNextMprJob();
       return;
     }
+    const job = mprJobs.get(group) ?? { group, geometry: currentGeometry, count: 0, preview: null };
+    mprJobs.set(group, job);
     volumeLoading = true;
-    const ticket = ++volumeGeneration;
-    const current = () => ticket === volumeGeneration && preferMpr;
+    showMprJobProgress(job);
+    runNextMprJob();
+  }
+
+  async function runNextMprJob() {
+    if (runningMprJob || !mprJobs.size) return;
+    const active = activeMprGroup();
+    const job = mprJobs.get(active) ?? mprJobs.values().next().value;
+    const { group, geometry } = job;
     const bits = Number(value(group[0], "00280100")) || 16;
-    const estimate = currentGeometry.rows * currentGeometry.cols * stack.length * Math.ceil(bits / 8);
+    const estimate = geometry.rows * geometry.cols * geometry.items.length * Math.ceil(bits / 8);
     let retainedBytes = [...completedVolumes.values()].reduce((sum, entry) => sum + entry.bytes, 0);
-    while (completedVolumes.size && (completedVolumes.size >= 3 || retainedBytes + estimate > volumeBudget)) {
-      const oldest = completedVolumes.keys().next().value;
-      retainedBytes -= completedVolumes.get(oldest).bytes;
-      completedVolumes.delete(oldest);
+    for (const [key, retained] of completedVolumes) {
+      if (completedVolumes.size < 3 && retainedBytes + estimate <= volumeBudget) break;
+      if (retained.volume === volume) continue;
+      retainedBytes -= retained.bytes;
+      completedVolumes.delete(key);
     }
+    // Defer a background build that would displace the volume still on screen.
+    if (volume && group !== active && retainedBytes + estimate > volumeBudget) return;
+
+    runningMprJob = job;
+    const current = () => mprJobs.get(group) === job;
+    const visible = () => current() && activeMprGroup() === group;
+    const resources = geometry.items.map(openImage);
     try {
-      mprMessage = "Building MPR…";
-      setLoading("mpr", mprMessage, 0, stack.length);
-      reportTools();
-      const ready = await readMprVolume(loader.wadouri.loadImage, currentGeometry, stack, current, (count, total, preview) => {
-        mprMessage = "Building MPR · " + count + " / " + total;
-        setLoading("mpr", mprMessage, count, total);
-        if (preview && current()) {
-          previewVolume = preview;
-          drawMprPanes(true);
-        }
-        reportTools();
-      }, volumeBudget - retainedBytes);
+      if (visible()) showMprJobProgress(job);
+      const ready = await readMprVolume(loader.wadouri.loadImage, geometry, resources.map(item => item.id),
+        current, (count, _, preview) => {
+          job.count = count;
+          if (preview) {
+            job.preview = preview;
+            if (visible()) {
+              previewVolume = null;
+              showMprJobProgress(job);
+            }
+          } else if (visible()) showMprJobProgress(job);
+        }, volumeBudget - retainedBytes);
       if (!current() || !ready) return;
-      volume = ready;
       completedVolumes.set(group, {
         volume: ready,
         bytes: ready.slices.reduce((sum, slice) => sum + slice.pixels.byteLength, 0),
       });
-      previewVolume = null;
-      mprMessage = "";
-      drawMprPanes(false);
-      if (crosshairEnabled) centerCrosshair();
-      core.resize(viewport, true);
-      updateControls(!!core.getImage(activeSurface));
-      reportTools();
+      if (visible()) displayReadyMpr(ready);
     } catch (error) {
-      if (current()) {
-        const geometry = currentGeometry;
+      if (visible()) {
         resetMpr();
         currentGeometry = geometry;
         mprMessage = (error.message || "MPR could not be built.") + " Showing the original stack.";
         reportTools();
       }
     } finally {
-      if (ticket === volumeGeneration) {
+      resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
+      if (visible()) {
         volumeLoading = false;
         setLoading("mpr");
       }
+      if (current()) mprJobs.delete(group);
+      runningMprJob = null;
+      runNextMprJob();
     }
   }
 
@@ -2544,7 +2586,7 @@ function start() {
         startComparison(2);
         return;
       }
-      completedVolumes.clear();
+      clearMprCache();
       clearGrid();
       resetMpr();
       gridLayout = button.dataset.layout;
