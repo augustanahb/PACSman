@@ -458,15 +458,9 @@ function start() {
     importStatus.textContent = "Reading local files…";
     const total = Array.isArray(files) && files.every(file => !/\.zip$/i.test(file.name)) ? files.length : undefined;
     setLoading("import", "Reading local files…", 0, total);
-    let previewOpened = false;
     try {
       const result = await readLocalStudies(files, count => {
         setLoading("import", "Reading local files · " + count + (total ? " / " + total : ""), count, total);
-      }, image => {
-        if (!previewOpened && !searchButton.disabled && !stack.length) {
-          previewOpened = true;
-          openLocalStudy([image]);
-        }
       });
       if (!result.studies.size) {
         importStatus.textContent = result.count
@@ -497,7 +491,7 @@ function start() {
 
   function openLocalStudy(items, studyOrder = []) {
     clearViewer();
-    displaySeries(items, studyOrder, { compare: false });
+    displaySeries(items, studyOrder, { compare: false, preferMultiImage: true });
   }
 
   async function json(url, options) {
@@ -943,7 +937,7 @@ function start() {
     for (const row of seriesList.querySelectorAll("[data-exam-summary]")) row.hidden = !show;
   });
 
-  function displaySeries(instances, studyOrder = [], { compare = true } = {}) {
+  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false } = {}) {
     if (instances.length) showPatientDetails(instances.find(isGrayscaleImage) ?? instances[0]);
     const bySeries = new Map();
     for (const item of instances.filter(isDisplayImage)) {
@@ -1034,7 +1028,8 @@ function start() {
     const first = groups.findIndex(visibleSeries);
     const best = preferMpr ? groups.findIndex(items =>
       visibleSeries(items) && (first < 0 || rank(items[0]) === rank(groups[first][0])) && ctGeometry(items)) : -1;
-    series.value = String(best >= 0 ? best : first);
+    const firstStack = preferMultiImage ? groups.findIndex(items => items.length > 1 && visibleSeries(items)) : -1;
+    series.value = String(preferMultiImage ? (firstStack >= 0 ? firstStack : first) : (best >= 0 ? best : first));
     let firstImage;
     if (studyOrder.length && compare) {
       const picked = studyOrder.map(uid => {

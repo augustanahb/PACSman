@@ -76,7 +76,7 @@ async function readZip(file, reserve, accept) {
   }
 }
 
-async function readLocalStudies(files, progress = () => {}, onImage = () => {}) {
+async function readLocalStudies(files, progress = () => {}) {
   const studies = new Map();
   let zipBytes = 0;
   let count = 0;
@@ -134,7 +134,6 @@ async function readLocalStudies(files, progress = () => {}, onImage = () => {}) 
     if (!studies.has(study)) studies.set(study, new Map());
     const image = { ...item, blob };
     studies.get(study).set(sop, image);
-    onImage(image);
   }
 
   for await (const file of files) {
