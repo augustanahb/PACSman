@@ -2346,11 +2346,30 @@ function start() {
     return true;
   }
 
+  function changeComparisonTransform(surface, change) {
+    changeViewport(change, surface);
+    if (!comparison || syncScroll.getAttribute("aria-pressed") !== "true") return;
+    const source = gridPanes.get(surface.id);
+    const sourceColumn = comparison.byPane.get(source);
+    if (!sourceColumn) return;
+    const slot = sourceColumn.states.indexOf(source);
+    for (const column of comparison.columns) {
+      if (column === sourceColumn) continue;
+      const target = column.states[slot];
+      if (target?.view !== source.view || !target.surface.classList.contains("has-image") ||
+          target.surface.closest(".pane").hidden) continue;
+      changeViewport(change, target.surface);
+    }
+  }
+
+  function zoomViewport(surface, factor) {
+    changeComparisonTransform(surface, settings => {
+      settings.scale = Math.max(.05, Math.min(30, settings.scale * factor));
+    });
+  }
+
   function zoomByDrag(surface, dy) {
-    if (!dy) return;
-    changeViewport(settings => {
-      settings.scale = Math.max(.05, Math.min(30, settings.scale * Math.exp(-dy / 120)));
-    }, surface);
+    if (dy) zoomViewport(surface, Math.exp(-dy / 120));
   }
 
   function queueDragZoom(gesture, dy) {
@@ -3208,8 +3227,8 @@ function start() {
   for (const tool of interactionTools) {
     byId(tool).onclick = () => setTool(activeTool === tool ? "scroll" : tool);
   }
-  byId("zoomOut").onclick = () => changeViewport(v => { v.scale = Math.max(.05, v.scale / 1.2); });
-  byId("zoomIn").onclick = () => changeViewport(v => { v.scale = Math.min(30, v.scale * 1.2); });
+  byId("zoomOut").onclick = () => zoomViewport(activeSurface, 1 / 1.2);
+  byId("zoomIn").onclick = () => zoomViewport(activeSurface, 1.2);
   byId("invert").onclick = () => changeViewport(v => { v.invert = !v.invert; });
   byId("reset").onclick = () => {
     stopAutoAlignment();
@@ -3474,10 +3493,10 @@ function start() {
       } else if (dragging.mode === "level") {
         dragWindowLevel(surface, dx, dy);
       } else if (dragging.mode === "pan") {
-        changeViewport(v => {
+        changeComparisonTransform(surface, v => {
           v.translation.x += dx / v.scale;
           v.translation.y += dy / v.scale;
-        }, surface);
+        });
       }
     }
     function finish(event) {
