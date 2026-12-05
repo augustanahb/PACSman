@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman</title>
 <link rel="icon" type="image/png" href="./favicon.png">
-<link rel="stylesheet" href="./style.css?v=pacsman-brand">
+<link rel="stylesheet" href="./style.css?v=compare-selection">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
 <script defer src="./local-import.js?v=series-first"></script>
 <script defer src="./mpr.js"></script>
-<script defer src="./viewer.js?v=series-first"></script>
+<script defer src="./viewer.js?v=compare-selection"></script>
 <script defer src="./reference.js?v=preload"></script>
 </head>
 <body>
@@ -199,6 +199,7 @@
   </details>
 </section>
 <p id="import-status" role="status"></p>
+<button id="compare-series" type="button" title="Ctrl-click series to select them for comparison" hidden disabled>Compare</button>
 <ul id="series-list" aria-label="DICOM series"></ul>
 <select id="series" hidden></select>
 </section>

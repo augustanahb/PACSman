@@ -204,6 +204,8 @@ header { position: relative; z-index: 5; }
 #study-caption { margin: .2rem 0; font-size: 10px; font-variant-numeric: tabular-nums; }
 .study-details summary { color: var(--muted); font-size: 10px; cursor: pointer; }
 .study-details dl { margin-top: .35rem; font-size: 11px; }
+#compare-series { margin: 0 0 .35rem; min-height: 26px; padding: 0 .55rem; font-size: 11px; }
+#series-list button.is-compare-selected:not(:disabled) { background: #20352e; border-color: var(--accent); }
 #series-list { display: grid; gap: 3px; margin: 0; }
 #series-list button { display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; background: transparent; }
 #series-list button:hover { background: #202020; border-color: #464646; }
