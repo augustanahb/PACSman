@@ -1902,11 +1902,43 @@ function start() {
     }, 140);
   }
 
-  function setEnhancement(surface, strength) {
-    if (Number(surface.dataset.enhance ?? 0) === strength) return;
-    if (strength === 0) delete surface.dataset.enhance;
-    else surface.dataset.enhance = String(strength);
-    displayBySurface.get(surface).enhancement.textContent = "IE " + (strength / 4).toFixed(2);
+  function enhancementFilter(step) {
+    const id = "pacs-enhance-" + step;
+    if (byId(id)) return id;
+    const svg = "http://www.w3.org/2000/svg";
+    const filter = document.createElementNS(svg, "filter");
+    filter.id = id;
+    filter.setAttribute("color-interpolation-filters", "sRGB");
+    const magnitude = Math.abs(step) / 4;
+    const extra = Math.max(0, magnitude - 1);
+    const weight = step > 0 ? -(.42 * Math.min(magnitude, 1) + .145 * extra) : .22 * Math.min(magnitude, 1);
+    const kernel = document.createElementNS(svg, "feConvolveMatrix");
+    kernel.setAttribute("order", "3");
+    kernel.setAttribute("kernelMatrix", [0, weight, 0, weight, 1 - 4 * weight, weight, 0, weight, 0].join(" "));
+    kernel.setAttribute("edgeMode", "duplicate");
+    kernel.setAttribute("preserveAlpha", "true");
+    filter.append(kernel);
+    if (step < 0 && extra > 0) {
+      const blur = document.createElementNS(svg, "feGaussianBlur");
+      blur.setAttribute("stdDeviation", String(extra * .45));
+      blur.setAttribute("edgeMode", "duplicate");
+      filter.append(blur);
+    }
+    byId("enhance-filters").append(filter);
+    return id;
+  }
+
+  function setEnhancement(surface, step) {
+    if (Number(surface.dataset.enhance ?? 0) === step) return;
+    if (step === 0) {
+      delete surface.dataset.enhance;
+      surface.style.removeProperty("--enhancement-filter");
+    } else {
+      const id = enhancementFilter(step);
+      surface.dataset.enhance = String(step);
+      surface.style.setProperty("--enhancement-filter", "url(#" + id + ")");
+    }
+    displayBySurface.get(surface).enhancement.textContent = "IE " + (step / 4).toFixed(2);
   }
 
   function changeViewport(change, surface = activeSurface) {
@@ -3039,7 +3071,7 @@ function start() {
       } else if (dragging.mode === "enhance") {
         dragging.enhanceStart ??= Number(surface.dataset.enhance ?? 0);
         const delta = Math.trunc((dragging.start.y - event.clientY) / 6);
-        setEnhancement(surface, Math.max(-4, Math.min(4, dragging.enhanceStart + delta)));
+        setEnhancement(surface, Math.max(-20, Math.min(20, dragging.enhanceStart + delta)));
       } else if (dragging.mode === "rotate-image") {
         const center = dragging.rotationCenter;
         const angle = Math.atan2(event.clientY - center.y, event.clientX - center.x);

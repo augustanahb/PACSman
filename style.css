@@ -352,11 +352,4 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
 #reference-progress { display: block; width: 100%; height: .35rem; margin-top: .25rem; }
 
 .enhance-filters { position: absolute; pointer-events: none; }
-.imaging-surface[data-enhance="-4"] .cornerstone-canvas { filter: url(#pacs-enhance--4); }
-.imaging-surface[data-enhance="-3"] .cornerstone-canvas { filter: url(#pacs-enhance--3); }
-.imaging-surface[data-enhance="-2"] .cornerstone-canvas { filter: url(#pacs-enhance--2); }
-.imaging-surface[data-enhance="-1"] .cornerstone-canvas { filter: url(#pacs-enhance--1); }
-.imaging-surface[data-enhance="1"] .cornerstone-canvas { filter: url(#pacs-enhance-1); }
-.imaging-surface[data-enhance="2"] .cornerstone-canvas { filter: url(#pacs-enhance-2); }
-.imaging-surface[data-enhance="3"] .cornerstone-canvas { filter: url(#pacs-enhance-3); }
-.imaging-surface[data-enhance="4"] .cornerstone-canvas { filter: url(#pacs-enhance-4); }
+.imaging-surface[data-enhance] .cornerstone-canvas { filter: var(--enhancement-filter); }
