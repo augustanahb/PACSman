@@ -111,7 +111,7 @@ async function readLocalStudies(files, progress = () => {}) {
       "0020000D": study, "0020000E": series, "00080018": sop,
       "00200011": data.string("x00200011"), "00200013": data.string("x00200013"),
       "00081030": data.string("x00081030"), "0008103E": data.string("x0008103e"),
-      "00181030": data.string("x00181030"),
+      "00181030": data.string("x00181030"), "00180015": data.string("x00180015"),
       "00180050": data.string("x00180050"),
       "00080020": data.string("x00080020"), "00280004": data.string("x00280004"),
       "00100010": data.string("x00100010"), "00100020": data.string("x00100020"),

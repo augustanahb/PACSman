@@ -1451,6 +1451,109 @@ function start() {
     }
   }
 
+  let registrationJob;
+
+  function stopAutoAlignment() {
+    registrationJob?.worker?.terminate();
+    registrationJob?.cancel?.();
+    registrationJob = undefined;
+    comparison?.registrations?.clear();
+    autoAlign.setAttribute("aria-pressed", "false");
+    alignmentStatus.textContent = "";
+  }
+
+  function isHeadCt(state) {
+    const item = state.items[0];
+    return state.geometry && ["00180015", "00081030", "0008103E", "00181030"].some(tag =>
+      /\b(head|brain|cranial|cranium|skull)\b/i.test(value(item, tag)));
+  }
+
+  async function boneMask(state, current) {
+    const geometry = state.geometry;
+    const native = [geometry.spacing[1] * geometry.axes[0], geometry.spacing[0] * geometry.axes[4], geometry.dz];
+    const dimensions = [geometry.cols, geometry.rows, state.items.length];
+    const steps = native.map(distance => Math.max(1, Math.round(2.4 / Math.abs(distance))));
+    const spacing = native.map((distance, i) => distance * steps[i]);
+    const size = dimensions.map((length, i) => Math.ceil(length / steps[i]));
+    const [nx, ny, nz] = size;
+    if (nx * ny * nz > 8000000) throw Error("CT is too large for browser registration.");
+    const mask = new Uint8Array(nx * ny * nz);
+    for (let z = 0; z < nz; z++) {
+      if (!current()) return null;
+      const resource = openImage(state.items[z * steps[2]]);
+      const load = loader.wadouri.loadImage(resource.id);
+      try {
+        const image = await load.promise;
+        if (!current()) return null;
+        const pixels = image.getPixelData();
+        const slope = image.slope ?? 1, intercept = image.intercept ?? 0;
+        for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+          const pixel = pixels[y * steps[1] * geometry.cols + x * steps[0]];
+          mask[(z * ny + y) * nx + x] = pixel * slope + intercept >= 300;
+        }
+      } finally {
+        load.decache?.();
+        if (resource.url) URL.revokeObjectURL(resource.url);
+      }
+      if (z % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    return { size, spacing, origin: geometry.origin, mask };
+  }
+
+  async function registerFollowups(source, session, job) {
+    const sourceColumn = session.byPane.get(source);
+    const fixed = sourceColumn.states[0];
+    if (!isHeadCt(fixed)) return 0;
+    const patientId = value(fixed.items[0], "00100020");
+    if (!patientId) return 0;
+    const candidates = session.columns.filter(column => {
+      const moving = column.states[0];
+      return column !== sourceColumn && (!sourceColumn.frame || sourceColumn.frame !== column.frame) &&
+        isHeadCt(moving) && value(moving.items[0], "00100020") === patientId &&
+        name(moving.items[0]) === name(fixed.items[0]);
+    });
+    if (!candidates.length) return 0;
+    const current = () => registrationJob === job && comparison === session;
+    alignmentStatus.textContent = "Registering follow-up head CT…";
+    const fixedMask = await boneMask(fixed, current);
+    if (!current()) return 0;
+    let registered = 0;
+    session.registrationReference = sourceColumn;
+    session.registrations = new Map();
+    for (const column of candidates) {
+      if (!current()) break;
+      const moving = await boneMask(column.states[0], current);
+      if (!current()) break;
+      const worker = new Worker(new URL("./registration-worker.js?v=rigid-ct", document.baseURI));
+      job.worker = worker;
+      try {
+        const transform = await new Promise((resolve, reject) => {
+          job.cancel = () => resolve(null);
+          worker.onmessage = ({ data }) => data.error ? reject(Error(data.error)) : resolve(data.transform);
+          worker.onerror = () => reject(Error("The registration worker could not run."));
+          worker.postMessage({ fixed: fixedMask, moving }, [moving.mask.buffer]);
+        });
+        if (current() && transform) {
+          session.registrations.set(column, transform);
+          registered++;
+        }
+      } finally {
+        worker.terminate();
+        job.worker = job.cancel = undefined;
+      }
+    }
+    return registered;
+  }
+
+  function mapRegistration(point, transform, inverse) {
+    const { matrix, offset, fixedCenter, movingCenter } = transform;
+    const from = inverse ? movingCenter : fixedCenter;
+    const to = inverse ? fixedCenter : movingCenter;
+    const local = point.map((coordinate, axis) => coordinate - from[axis] - (inverse ? offset[axis] : 0));
+    return to.map((coordinate, axis) => coordinate + (inverse ? 0 : offset[axis]) +
+      local.reduce((sum, sample, i) => sum + sample * matrix[inverse ? i * 3 + axis : axis * 3 + i], 0));
+  }
+
   function stopAutoAlignment() {
     autoAlign.setAttribute("aria-pressed", "false");
     alignmentStatus.textContent = "";
@@ -1463,11 +1566,29 @@ function start() {
     return [geometry.origin[0], geometry.spacing[1] * geometry.axes[0]];
   }
 
-  function alignComparisonPane(source, target, column) {
+  function alignComparisonPane(source, target, column, crossDate = false) {
     if (!source.geometry || !target?.geometry || target === source || target.view !== source.view) return false;
     const [origin, spacing] = planeCoordinate(source);
     const [targetOrigin, targetSpacing] = planeCoordinate(target);
-    const position = Math.round((origin + source.index * spacing - targetOrigin) / targetSpacing);
+    let coordinate = origin + source.index * spacing;
+    if (crossDate) {
+      const sourceColumn = comparison.byPane.get(source);
+      const { geometry } = source;
+      const axis = source.view === "axial" ? 2 : source.view === "coronal" ? 1 : 0;
+      const point = [
+        geometry.origin[0] + (geometry.cols - 1) * geometry.spacing[1] * geometry.axes[0] / 2,
+        geometry.origin[1] + (geometry.rows - 1) * geometry.spacing[0] * geometry.axes[4] / 2,
+        geometry.origin[2] + (source.items.length - 1) * geometry.dz / 2,
+      ];
+      point[axis] = coordinate;
+      const from = comparison.registrations?.get(sourceColumn);
+      const to = comparison.registrations?.get(column);
+      const reference = comparison.registrationReference;
+      if ((!from && sourceColumn !== reference) || (!to && column !== reference)) return false;
+      const fixed = from ? mapRegistration(point, from, true) : point;
+      coordinate = (to ? mapRegistration(fixed, to, false) : fixed)[axis];
+    }
+    const position = Math.round((coordinate - targetOrigin) / targetSpacing);
     if (position < 0 || position >= gridLength(target)) return false;
     if (position !== target.index) {
       if (target.view === "axial") showGridSlice(target, position);
@@ -1481,15 +1602,16 @@ function start() {
 
   function alignFrom(source, allPlanes = false) {
     const sourceColumn = comparison?.byPane.get(source);
-    if (!sourceColumn?.frame || !source.geometry) return 0;
+    if (!sourceColumn || !source.geometry) return 0;
     let aligned = 0;
     for (const column of comparison.columns) {
-      if (column === sourceColumn || column.frame !== sourceColumn.frame) continue;
+      if (column === sourceColumn) continue;
+      const crossDate = !sourceColumn.frame || column.frame !== sourceColumn.frame;
       let matched = false;
       // Match primary axial panes separately from the lower view.
       for (const state of allPlanes ? sourceColumn.states : [source]) {
         const target = column.states[sourceColumn.states.indexOf(state)];
-        matched = alignComparisonPane(state, target, column) || matched;
+        matched = alignComparisonPane(state, target, column, crossDate) || matched;
       }
       if (matched) aligned++;
       column.states.slice(1).forEach(state => drawMeasurements(state.surface));
@@ -1497,20 +1619,36 @@ function start() {
     return aligned;
   }
 
-  autoAlign.onclick = () => {
-    if (autoAlign.getAttribute("aria-pressed") === "true") {
+  autoAlign.onclick = async () => {
+    if (registrationJob || autoAlign.getAttribute("aria-pressed") === "true") {
       stopAutoAlignment();
       return;
     }
+    const session = comparison;
     const source = gridPanes.get(activeSurface.id);
-    const matched = source ? alignFrom(source, true) : 0;
+    if (!source || !session?.byPane.has(source)) return;
+    const job = {};
+    registrationJob = job;
+    const sameFrame = alignFrom(source, true);
+    let registered = 0;
+    let failed = false;
+    try {
+      registered = await registerFollowups(source, session, job);
+    } catch {
+      failed = true;
+    }
+    if (registrationJob !== job || comparison !== session) return;
+    registrationJob = undefined;
+    const matched = registered ? alignFrom(source, true) : sameFrame;
     if (matched) {
       autoAlign.setAttribute("aria-pressed", "true");
       syncScroll.setAttribute("aria-pressed", "false");
     }
-    alignmentStatus.textContent = matched
-      ? (matched === comparison.columns.length - 1 ? "Aligned by DICOM position." : "Aligned matching series. Other series were skipped.")
-      : "No overlapping CT series with a shared DICOM frame.";
+    alignmentStatus.textContent = registered
+      ? "Rigid CT match. Verify matching anatomy across panes."
+      : sameFrame ? "Aligned by DICOM position. Unmatched series were skipped."
+      : failed ? "Could not complete follow-up CT registration."
+      : "No reliable match. Follow-up alignment requires overlapping head CTs of the same patient.";
   };
 
   function syncComparison(source, delta) {
