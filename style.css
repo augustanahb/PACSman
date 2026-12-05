@@ -300,20 +300,24 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
 .ruler-control { position: relative; }
 #ruler-options {
   position: absolute;
-  top: calc(100% + .35rem);
+  top: calc(100% + 2px);
   left: 0;
   z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: .38rem;
   width: max-content;
-  padding: .45rem .6rem;
+  padding: 2px 5px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: .4rem;
-  box-shadow: 0 .4rem 1rem #0008;
+  border-radius: .3rem;
+  box-shadow: 0 .25rem .6rem #0008;
   font-size: 11px;
+  line-height: 16px;
 }
-#ruler-options label { display: flex; align-items: center; gap: .35rem; cursor: pointer; }
-#ruler-options input { width: auto; margin: 0; }
-#volume-count { display: block; margin-top: .3rem; color: var(--muted); }
+#ruler-options label { display: flex; align-items: center; gap: .3rem; cursor: pointer; }
+#ruler-options input { width: auto; min-height: 0; margin: 0; padding: 0; }
+#volume-count { color: var(--muted); font-variant-numeric: tabular-nums; }
 
 #reference-loading {
   position: absolute;

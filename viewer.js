@@ -280,7 +280,8 @@ function start() {
 
   function updateVolumeCount() {
     volumeCount.hidden = !calculateVolume.checked;
-    volumeCount.textContent = volumeRulers.length + " / 3 measurements";
+    volumeCount.textContent = volumeRulers.length + "/3";
+    volumeCount.setAttribute("aria-label", volumeRulers.length + " of 3 measurements");
   }
 
   function clearVolumeSession() {
