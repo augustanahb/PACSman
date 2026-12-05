@@ -1754,25 +1754,23 @@ function start() {
         (state.view !== "axial" && state.cutIndex !== state.index)) return;
     const pixel = imagePoint(event, surface);
     const pointer = nativeToCanvas(surface, pixel);
-    let nearest = 8, handle;
+    const hits = [];
     for (const guide of comparisonGuides(state, column)) {
       const point = nativeToCanvas(surface, guide.horizontal
         ? { x: pixel.x, y: guide.coordinate } : { x: guide.coordinate, y: pixel.y });
-      const distance = Math.hypot(point.x - pointer.x, point.y - pointer.y);
-      if (distance < nearest) {
-        nearest = distance;
-        handle = guide;
-      }
+      if (Math.hypot(point.x - pointer.x, point.y - pointer.y) < 8) hits.push(guide);
     }
-    return handle;
+    return hits.length ? hits : undefined;
   }
 
-  function dragComparisonGuide(event, surface, guide) {
-    if (!comparison?.byPane.has(guide.peer)) return;
+  function dragComparisonGuide(event, surface, guides) {
     const pixel = imagePoint(event, surface);
-    const coordinate = Math.round(guide.horizontal ? pixel.y : pixel.x);
-    const index = guide.flipped ? guide.last - coordinate : coordinate;
-    stepComparison(guide.peer, index - guide.peer.index);
+    for (const guide of guides) {
+      if (!comparison?.byPane.has(guide.peer)) continue;
+      const coordinate = Math.round(guide.horizontal ? pixel.y : pixel.x);
+      const index = guide.flipped ? guide.last - coordinate : coordinate;
+      stepComparison(guide.peer, index - guide.peer.index);
+    }
   }
 
   function drawComparisonReference(context, surface, width, height) {
@@ -1784,7 +1782,8 @@ function start() {
     const reach = Math.hypot(width, height);
     context.save();
     context.lineWidth = 1;
-    for (const { peer, horizontal, coordinate } of comparisonGuides(state, column)) {
+    const guides = comparisonGuides(state, column);
+    for (const { peer, horizontal, coordinate } of guides) {
       const first = core.pixelToCanvas(surface, horizontal ? { x: 0, y: coordinate } : { x: coordinate, y: 0 });
       const next = core.pixelToCanvas(surface, horizontal ? { x: 1, y: coordinate } : { x: coordinate, y: 1 });
       const scale = reach / (Math.hypot(next.x - first.x, next.y - first.y) || 1);
@@ -1793,6 +1792,15 @@ function start() {
       context.beginPath();
       context.moveTo(first.x - dx, first.y - dy);
       context.lineTo(first.x + dx, first.y + dy);
+      context.stroke();
+    }
+    const horizontal = guides.find(guide => guide.horizontal);
+    const vertical = guides.find(guide => !guide.horizontal);
+    if (horizontal && vertical) {
+      const center = core.pixelToCanvas(surface, { x: vertical.coordinate, y: horizontal.coordinate });
+      context.strokeStyle = "#f4c662";
+      context.beginPath();
+      context.arc(center.x, center.y, 4, 0, 2 * Math.PI);
       context.stroke();
     }
     context.restore();
