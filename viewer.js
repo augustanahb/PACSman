@@ -1462,25 +1462,45 @@ function start() {
     alignmentStatus.textContent = "";
   }
 
-  function isHeadCt(state) {
+  function registrationRegions(state) {
+    if (!state.geometry) return [];
     const item = state.items[0];
-    return state.geometry && ["00180015", "00081030", "0008103E", "00181030"].some(tag =>
-      /\b(head|brain|cranial|cranium|skull)\b/i.test(value(item, tag)));
+    const description = ["00180015", "00081030", "0008103E", "00181030"].map(tag => value(item, tag)).join(" ");
+    if (/\b(head|brain|cranial|cranium|skull)\b/i.test(description)) return ["head"];
+    return [
+      ["chest", /\b(chest|thorax|thoracic|lung|cap)\b/i],
+      ["abdomen", /\b(abd|abdomen|abdominal|lumbar|cap)\b/i],
+      ["pelvis", /\b(pelvis|pelvic|sacrum|cap)\b/i],
+    ].filter(([, matches]) => matches.test(description)).map(([region]) => region);
   }
 
-  async function boneMask(state, current) {
+  async function boneMask(state, current, regional) {
     const geometry = state.geometry;
     const native = [geometry.spacing[1] * geometry.axes[0], geometry.spacing[0] * geometry.axes[4], geometry.dz];
     const dimensions = [geometry.cols, geometry.rows, state.items.length];
+    const lower = [0, 0, 0];
+    const upper = dimensions.slice();
+    if (regional) {
+      // Focus on central posterior bone near the level shown in each original stack.
+      const centerX = (geometry.cols - 1) / 2, centerY = (geometry.rows - 1) / 2;
+      const extent = [[centerX - 65 / Math.abs(native[0]), centerX + 65 / Math.abs(native[0])],
+        [centerY - 25 / native[1], centerY + 100 / native[1]],
+        [state.index - 65 / native[2], state.index + 65 / native[2]]];
+      extent.forEach((bounds, axis) => {
+        lower[axis] = Math.max(0, Math.floor(Math.min(...bounds)));
+        upper[axis] = Math.min(dimensions[axis], Math.ceil(Math.max(...bounds)) + 1);
+      });
+    }
     const steps = native.map(distance => Math.max(1, Math.round(2.4 / Math.abs(distance))));
     const spacing = native.map((distance, i) => distance * steps[i]);
-    const size = dimensions.map((length, i) => Math.ceil(length / steps[i]));
+    const size = upper.map((end, i) => Math.ceil((end - lower[i]) / steps[i]));
+    const origin = geometry.origin.map((coordinate, axis) => coordinate + native[axis] * lower[axis]);
     const [nx, ny, nz] = size;
     if (nx * ny * nz > 8000000) throw Error("CT is too large for browser registration.");
     const mask = new Uint8Array(nx * ny * nz);
     for (let z = 0; z < nz; z++) {
       if (!current()) return null;
-      const resource = openImage(state.items[z * steps[2]]);
+      const resource = openImage(state.items[lower[2] + z * steps[2]]);
       const load = loader.wadouri.loadImage(resource.id);
       try {
         const image = await load.promise;
@@ -1488,7 +1508,7 @@ function start() {
         const pixels = image.getPixelData();
         const slope = image.slope ?? 1, intercept = image.intercept ?? 0;
         for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
-          const pixel = pixels[y * steps[1] * geometry.cols + x * steps[0]];
+          const pixel = pixels[(lower[1] + y * steps[1]) * geometry.cols + lower[0] + x * steps[0]];
           mask[(z * ny + y) * nx + x] = pixel * slope + intercept >= 300;
         }
       } finally {
@@ -1497,32 +1517,35 @@ function start() {
       }
       if (z % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
-    return { size, spacing, origin: geometry.origin, mask };
+    return { size, spacing, origin, mask };
   }
 
   async function registerFollowups(source, session, job) {
     const sourceColumn = session.byPane.get(source);
     const fixed = sourceColumn.states[0];
-    if (!isHeadCt(fixed)) return 0;
+    const regions = registrationRegions(fixed);
+    if (!regions.length) return 0;
+    const regional = !regions.includes("head");
     const patientId = value(fixed.items[0], "00100020");
     if (!patientId) return 0;
     const candidates = session.columns.filter(column => {
       const moving = column.states[0];
       return column !== sourceColumn && (!sourceColumn.frame || sourceColumn.frame !== column.frame) &&
-        isHeadCt(moving) && value(moving.items[0], "00100020") === patientId &&
+        registrationRegions(moving).some(region => regions.includes(region)) &&
+        value(moving.items[0], "00100020") === patientId &&
         name(moving.items[0]) === name(fixed.items[0]);
     });
     if (!candidates.length) return 0;
     const current = () => registrationJob === job && comparison === session;
-    alignmentStatus.textContent = "Registering follow-up head CT…";
-    const fixedMask = await boneMask(fixed, current);
+    alignmentStatus.textContent = regional ? "Matching regional bone landmarks…" : "Registering follow-up head CT…";
+    const fixedMask = await boneMask(fixed, current, regional);
     if (!current()) return 0;
     let registered = 0;
     session.registrationReference = sourceColumn;
     session.registrations = new Map();
     for (const column of candidates) {
       if (!current()) break;
-      const moving = await boneMask(column.states[0], current);
+      const moving = await boneMask(column.states[0], current, regional);
       if (!current()) break;
       const worker = new Worker(new URL("./registration-worker.js?v=rigid-ct", document.baseURI));
       job.worker = worker;
@@ -1535,6 +1558,7 @@ function start() {
         });
         if (current() && transform) {
           session.registrations.set(column, transform);
+          session.regionalAlignment = regional;
           registered++;
         }
       } finally {
@@ -1552,11 +1576,6 @@ function start() {
     const local = point.map((coordinate, axis) => coordinate - from[axis] - (inverse ? offset[axis] : 0));
     return to.map((coordinate, axis) => coordinate + (inverse ? 0 : offset[axis]) +
       local.reduce((sum, sample, i) => sum + sample * matrix[inverse ? i * 3 + axis : axis * 3 + i], 0));
-  }
-
-  function stopAutoAlignment() {
-    autoAlign.setAttribute("aria-pressed", "false");
-    alignmentStatus.textContent = "";
   }
 
   function planeCoordinate(state) {
@@ -1645,10 +1664,11 @@ function start() {
       syncScroll.setAttribute("aria-pressed", "false");
     }
     alignmentStatus.textContent = registered
-      ? "Rigid CT match. Verify matching anatomy across panes."
+      ? (session.regionalAlignment ? "Approximate slice match using bone. Verify the anatomy."
+        : "Rigid CT match. Verify matching anatomy across panes.")
       : sameFrame ? "Aligned by DICOM position. Unmatched series were skipped."
       : failed ? "Could not complete follow-up CT registration."
-      : "No reliable match. Follow-up alignment requires overlapping head CTs of the same patient.";
+      : "No reliable match. Choose overlapping CT series of the same patient and center both near the same anatomy.";
   };
 
   function syncComparison(source, delta) {
