@@ -8,6 +8,8 @@
   const stack = document.getElementById("reference-stack");
   const image = document.getElementById("reference-image");
   const counter = document.getElementById("reference-counter");
+  const loading = document.getElementById("reference-loading");
+  const progress = document.getElementById("reference-progress");
   const error = document.getElementById("reference-error");
   const title = document.getElementById("reference-title");
   const author = document.getElementById("reference-author");
@@ -16,6 +18,7 @@
     bronchopulmonary: { author: "Peter Jenvey", case: "54511", slices: 93 },
     liver: { author: "Jeffrey Hocking", case: "45972", slices: 27 },
   };
+  const selectedReferences = new Map();
   let active;
   let current = 1;
   let displayed = 0;
@@ -29,10 +32,41 @@
     counter.textContent = current + " / " + active.slices;
     image.alt = active.title + " annotated CT slice " + current;
     error.hidden = true;
+    image.src = active.images.get(current)?.src ?? sliceUrl(active, current);
+  }
+
+  function sliceUrl(reference, slice) {
     // NC Commons numbers each of these stacks from the midpoint in alternating directions.
-    const midpoint = (active.slices + 1) / 2;
-    const file = current <= midpoint ? active.slices + 2 - current * 2 : (current - midpoint) * 2;
-    image.src = active.prefix + String(file).padStart(3, "0") + ".png";
+    const midpoint = (reference.slices + 1) / 2;
+    const file = slice <= midpoint ? reference.slices + 2 - slice * 2 : (slice - midpoint) * 2;
+    return reference.prefix + String(file).padStart(3, "0") + ".png";
+  }
+
+  function updateProgress(reference) {
+    progress.max = reference.slices;
+    progress.value = reference.finished;
+    loading.hidden = reference.finished === reference.slices;
+  }
+
+  async function preload(reference) {
+    while (active === reference && !pane.hidden) {
+      // The visible image loads independently. Give nearby slices first priority.
+      const pending = reference.pending;
+      const slice = [...pending].reduce((nearest, next) =>
+        Math.abs(next - current) < Math.abs(nearest - current) ? next : nearest, Infinity);
+      if (!Number.isFinite(slice)) return;
+      pending.delete(slice);
+      const preloadImage = new Image();
+      preloadImage.src = sliceUrl(reference, slice);
+      try {
+        await preloadImage.decode();
+        reference.images.set(slice, preloadImage);
+      } catch {
+        // The visible image reports load errors and can retry on revisit.
+      }
+      reference.finished++;
+      if (active === reference) updateProgress(reference);
+    }
   }
 
   function step(delta) {
@@ -48,6 +82,12 @@
     }
     if (visible) {
       showSlide();
+      updateProgress(active);
+      if (active.pending.size && !active.workers) {
+        const reference = active;
+        reference.workers = Promise.all(Array.from({ length: 3 }, () => preload(reference)))
+          .finally(() => { reference.workers = undefined; });
+      }
       stack.focus({ preventScroll: true });
     } else {
       menu.querySelector("summary").focus();
@@ -58,7 +98,14 @@
     choice.onclick = () => {
       const key = choice.dataset.reference;
       if (active?.key !== key) {
-        active = { ...references[key], key, title: choice.textContent.trim(), prefix: choice.dataset.imagePrefix };
+        if (!selectedReferences.has(key)) {
+          const reference = { ...references[key], key, title: choice.textContent.trim(), prefix: choice.dataset.imagePrefix };
+          reference.pending = new Set(Array.from({ length: reference.slices }, (_, index) => index + 1));
+          reference.images = new Map();
+          reference.finished = 0;
+          selectedReferences.set(key, reference);
+        }
+        active = selectedReferences.get(key);
         title.textContent = active.title;
         author.textContent = active.author;
         source.href = "https://radiopaedia.org/cases/" + active.case;
@@ -99,3 +146,4 @@
     else setOpen(false);
   });
 }
+

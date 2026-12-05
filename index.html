@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman</title>
 <link rel="icon" type="image/png" href="./favicon.png">
-<link rel="stylesheet" href="./style.css?v=ruler-volume">
+<link rel="stylesheet" href="./style.css?v=reference-preload">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
@@ -13,7 +13,7 @@
 <script defer src="./local-import.js"></script>
 <script defer src="./mpr.js"></script>
 <script defer src="./viewer.js?v=ruler-volume"></script>
-<script defer src="./reference.js"></script>
+<script defer src="./reference.js?v=preload"></script>
 </head>
 <body>
 <header>
@@ -244,6 +244,10 @@
     </div>
     <div id="reference-stack" tabindex="0" aria-label="Annotated CT reference. Scroll, drag vertically, or use the arrow keys.">
       <img id="reference-image" draggable="false" alt="">
+      <div id="reference-loading" hidden>
+        <label for="reference-progress">Loading reference slices</label>
+        <progress id="reference-progress" value="0" max="1"></progress>
+      </div>
       <span id="reference-error" role="status" hidden>Reference image unavailable.</span>
     </div>
     <div class="reference-footer">
