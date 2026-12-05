@@ -16,7 +16,7 @@
   const source = document.getElementById("reference-source");
   const references = {
     bronchopulmonary: { author: "Peter Jenvey", case: "54511", slices: 93, reverseNumbering: true },
-    liver: { author: "Jeffrey Hocking", case: "45972", slices: 27, dragDirection: -1 },
+    liver: { author: "Jeffrey Hocking", case: "45972", slices: 27 },
   };
   const selectedReferences = new Map();
   let active;
@@ -133,10 +133,10 @@
   });
   stack.addEventListener("pointermove", event => {
     if (drag?.id !== event.pointerId) return;
-    const delta = Math.trunc((drag.y - event.clientY) / 10);
+    const delta = Math.trunc((event.clientY - drag.y) / 10);
     if (!delta) return;
-    drag.y -= delta * 10;
-    step(delta * (active.dragDirection ?? 1));
+    drag.y += delta * 10;
+    step(delta);
   });
   stack.addEventListener("lostpointercapture", event => {
     if (drag?.id === event.pointerId) drag = undefined;
