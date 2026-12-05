@@ -1322,6 +1322,7 @@ function start() {
     column.revision++;
     clearTimeout(column.timer);
     column.volume = null;
+    column.oblique = null;
     column.building = false;
     const geometry = ctGeometry(groups[group]);
     const items = geometry?.items || groups[group].slice().sort((a, b) =>
@@ -1592,7 +1593,7 @@ function start() {
   }
 
   function alignComparisonPane(source, target, column, crossDate = false) {
-    if (!source.geometry || !target?.geometry || target === source || target.view !== source.view) return false;
+    if (column.oblique || !source.geometry || !target?.geometry || target === source || target.view !== source.view) return false;
     const [origin, spacing] = planeCoordinate(source);
     const [targetOrigin, targetSpacing] = planeCoordinate(target);
     let coordinate = origin + source.index * spacing;
@@ -1685,6 +1686,7 @@ function start() {
     const session = comparison;
     const source = gridPanes.get(activeSurface.id);
     if (!source || !session?.byPane.has(source)) return;
+    session.columns.forEach(resetComparisonOblique);
     const job = {};
     registrationJob = job;
     const sameFrame = alignFrom(source, true);
@@ -1722,6 +1724,7 @@ function start() {
     if (!sourceColumn || gridLength(source) < 2) return;
     source.syncPosition = source.index;
     for (const column of comparison.columns) {
+      if (column.oblique) continue;
       const target = source.view === "axial"
         ? column.states[sourceColumn.states.indexOf(source)]
         : column.states.find(state => state.view === source.view);
@@ -1754,6 +1757,11 @@ function start() {
   function stepComparison(state, delta) {
     const column = comparison.byPane.get(state);
     if (!column) return;
+    if (column.oblique) {
+      const spacing = Math.abs(planeCoordinate(state)[1]);
+      moveComparisonOblique(column, column.oblique.views[state.view].n.map(value => value * spacing * delta));
+      return;
+    }
     const previous = state.index;
     const position = Math.max(0, Math.min(gridLength(state) - 1, previous + delta));
     if (position === previous) return;
@@ -1779,36 +1787,137 @@ function start() {
     });
   }
 
+  function comparisonCrosshairFrame(column) {
+    const geometry = column.states[0].geometry;
+    const index = (plane, fallback) => column.states.find(state => state.view === plane)?.index ?? fallback;
+    return makeObliqueMpr(column.volume, {
+      x: index("sagittal", Math.floor(geometry.cols / 2)),
+      y: index("coronal", Math.floor(geometry.rows / 2)),
+      z: index("axial", Math.floor(column.volume.depth / 2)),
+    });
+  }
+
+  function comparisonGuideLine(frame, plane, guide) {
+    if (!frame) return guide.horizontal
+      ? [{ x: 0, y: guide.coordinate }, { x: 1, y: guide.coordinate }]
+      : [{ x: guide.coordinate, y: 0 }, { x: guide.coordinate, y: 1 }];
+    const view = frame.views[plane];
+    const axis = mprCross(view.n, frame.views[guide.peer.view].n);
+    return [view, { x: view.x + mprDot(axis, view.h) / view.sx,
+      y: view.y + mprDot(axis, view.v) / view.sy }];
+  }
+
+  function renderComparisonOblique(column, preview = false) {
+    const revision = ++obliqueRevision;
+    for (const state of column.states) {
+      if (state.surface.closest(".pane").hidden) continue;
+      const image = obliqueMprImage(column.volume, column.oblique, state.view, revision, preview);
+      const settings = comparisonSliceViewport(state.surface, image);
+      if (settings) {
+        const ratio = (image.previewGeometry?.factor ?? 1) / (core.getImage(state.surface).previewGeometry?.factor ?? 1);
+        settings.translation.x /= ratio;
+        settings.translation.y /= ratio;
+      }
+      core.displayImage(state.surface, image, settings);
+      drawMeasurements(state.surface);
+    }
+    updateViewportOverlays();
+  }
+
+  function resetComparisonOblique(column) {
+    if (!column.oblique) return;
+    column.oblique = null;
+    for (const state of column.states) {
+      state.cutIndex = null;
+      if (state.view === "axial") showGridSlice(state, state.index);
+    }
+    scheduleComparisonCuts(column, 0);
+  }
+
+  function moveComparisonOblique(column, delta, preview = false) {
+    const frame = column.oblique;
+    const { cols, rows, spacing, dz } = column.volume.geometry;
+    const limits = [(cols - 1) * spacing[1], (rows - 1) * spacing[0], (column.volume.depth - 1) * dz];
+    const next = frame.pivot.map((value, i) => Math.max(0, Math.min(limits[i], value + delta[i])));
+    const shift = next.map((value, i) => value - frame.pivot[i]);
+    frame.pivot = next;
+    for (const view of Object.values(frame.views)) {
+      view.x += mprDot(shift, view.h) / view.sx;
+      view.y += mprDot(shift, view.v) / view.sy;
+    }
+    renderComparisonOblique(column, preview);
+  }
+
   function hitComparisonGuide(event, surface) {
     const state = gridPanes.get(surface.id);
     const column = comparison?.byPane.get(state);
     if (!crosshairEnabled || !state?.geometry || !column ||
-        (state.view !== "axial" && state.cutIndex !== state.index)) return;
+        (!column.oblique && state.view !== "axial" && state.cutIndex !== state.index)) return;
     const pixel = imagePoint(event, surface);
     const pointer = nativeToCanvas(surface, pixel);
     const guides = comparisonGuides(state, column);
     const horizontal = guides.find(guide => guide.horizontal);
     const vertical = guides.find(guide => !guide.horizontal);
-    if (horizontal && vertical) {
-      const center = nativeToCanvas(surface, { x: vertical.coordinate, y: horizontal.coordinate });
+    const pivot = column.oblique?.views[state.view] ??
+      (horizontal && vertical ? { x: vertical.coordinate, y: horizontal.coordinate } : null);
+    const center = pivot && nativeToCanvas(surface, pivot);
+    if (center && horizontal && vertical) {
       if (Math.hypot(center.x - pointer.x, center.y - pointer.y) < 14) return [horizontal, vertical];
     }
     let nearest;
     let distance = 8;
     for (const guide of guides) {
-      const point = nativeToCanvas(surface, guide.horizontal
-        ? { x: pixel.x, y: guide.coordinate } : { x: guide.coordinate, y: pixel.y });
-      const offset = Math.hypot(point.x - pointer.x, point.y - pointer.y);
+      const [point, end] = comparisonGuideLine(column.oblique, state.view, guide)
+        .map(pos => nativeToCanvas(surface, pos));
+      const dx = end.x - point.x, dy = end.y - point.y;
+      const offset = Math.abs((pointer.x - point.x) * dy - (pointer.y - point.y) * dx) / Math.hypot(dx, dy);
       if (offset < distance) {
         distance = offset;
         nearest = guide;
       }
     }
+    if (nearest && column.volume && center &&
+        (event.altKey || Math.hypot(center.x - pointer.x, center.y - pointer.y) >= 59)) return "rotate";
     return nearest && [nearest];
   }
 
-  function dragComparisonGuide(event, surface, guides) {
+  function dragComparisonGuide(event, gesture, final = false) {
+    const { surface, handle: guides } = gesture;
+    const state = gridPanes.get(surface.id);
+    const column = comparison?.byPane.get(state);
+    if (!column) return;
+    if (guides === "rotate") {
+      if (!gesture.rotation) {
+        const frame = column.oblique ?? comparisonCrosshairFrame(column);
+        const view = frame.views[state.view];
+        gesture.rotation = {
+          frame, axis: mprCross(view.h, view.v), angle: rotationAngle(gesture.startEvent, surface, view),
+          views: Object.entries(frame.views).map(([plane, basis]) => [plane, { ...basis }]),
+        };
+        clearTimeout(column.timer);
+        column.revision++;
+        column.states.forEach(peer => { peer.revision++; });
+      }
+      const { frame, axis, angle, views } = gesture.rotation;
+      const delta = rotationAngle(event, surface, frame.views[state.view]) - angle;
+      if (!final && Math.abs(delta - (gesture.lastAngle ?? 0)) < .003) return;
+      gesture.lastAngle = delta;
+      column.oblique = frame;
+      for (const [plane, basis] of views) {
+        if (plane === state.view) continue;
+        for (const key of ["h", "v", "n"]) frame.views[plane][key] = rotateMprVector(basis[key], axis, delta);
+      }
+      renderComparisonOblique(column, !final);
+      return;
+    }
     const pixel = imagePoint(event, surface);
+    if (column.oblique) {
+      const view = column.oblique.views[state.view];
+      const delta = view.h.map((value, i) => value * (pixel.x - view.x) * view.sx + view.v[i] * (pixel.y - view.y) * view.sy);
+      const normal = column.oblique.views[guides[0].peer.view].n;
+      moveComparisonOblique(column, guides.length === 2 ? delta : normal.map(value => value * mprDot(delta, normal)), !final);
+      return;
+    }
     for (const guide of guides) {
       if (!comparison?.byPane.has(guide.peer)) continue;
       const coordinate = Math.round(guide.horizontal ? pixel.y : pixel.x);
@@ -1821,27 +1930,37 @@ function start() {
     const state = gridPanes.get(surface.id);
     const column = comparison?.byPane.get(state);
     if (!crosshairEnabled || !column || !state.geometry || !core.getImage(surface) ||
-        (state.view !== "axial" && state.cutIndex !== state.index)) return;
+        (!column.oblique && state.view !== "axial" && state.cutIndex !== state.index)) return;
     const colors = { axial: "#df7586", coronal: "#71c993", sagittal: "#76ade7" };
     const reach = Math.hypot(width, height);
     context.save();
     context.lineWidth = 1;
     const guides = comparisonGuides(state, column);
-    for (const { peer, horizontal, coordinate } of guides) {
-      const first = core.pixelToCanvas(surface, horizontal ? { x: 0, y: coordinate } : { x: coordinate, y: 0 });
-      const next = core.pixelToCanvas(surface, horizontal ? { x: 1, y: coordinate } : { x: coordinate, y: 1 });
+    const frame = column.oblique;
+    const horizontal = guides.find(guide => guide.horizontal);
+    const vertical = guides.find(guide => !guide.horizontal);
+    const pivot = frame?.views[state.view] ??
+      (horizontal && vertical ? { x: vertical.coordinate, y: horizontal.coordinate } : null);
+    const center = pivot && nativeToCanvas(surface, pivot);
+    for (const guide of guides) {
+      const [first, next] = comparisonGuideLine(frame, state.view, guide)
+        .map(pos => nativeToCanvas(surface, pos));
       const scale = reach / (Math.hypot(next.x - first.x, next.y - first.y) || 1);
       const dx = (next.x - first.x) * scale, dy = (next.y - first.y) * scale;
-      context.strokeStyle = colors[peer.view];
+      context.strokeStyle = context.fillStyle = colors[guide.peer.view];
       context.beginPath();
       context.moveTo(first.x - dx, first.y - dy);
       context.lineTo(first.x + dx, first.y + dy);
       context.stroke();
+      if (column.volume && center) {
+        for (const sign of [-1, 1]) {
+          context.beginPath();
+          context.arc(center.x + sign * dx * 65 / reach, center.y + sign * dy * 65 / reach, 3.2, 0, 2 * Math.PI);
+          context.fill();
+        }
+      }
     }
-    const horizontal = guides.find(guide => guide.horizontal);
-    const vertical = guides.find(guide => !guide.horizontal);
-    if (horizontal && vertical) {
-      const center = core.pixelToCanvas(surface, { x: vertical.coordinate, y: horizontal.coordinate });
+    if (center) {
       context.strokeStyle = "#f4c662";
       context.beginPath();
       context.arc(center.x, center.y, 4, 0, 2 * Math.PI);
@@ -2138,7 +2257,8 @@ function start() {
       const seriesItem = grid ? grid.items[grid.view === "axial" ? position : 0] : stackItems[index];
       const metadata = grid ? seriesItem : studyMetadata;
       const description = seriesItem && (value(seriesItem, "0008103E") || value(seriesItem, "00181030"));
-      count.textContent = oblique && !grid ? "Oblique" : length ? "Slice " + (position + 1) + " / " + length : "";
+      count.textContent = (grid ? comparison?.byPane.get(grid)?.oblique : oblique) ? "Oblique"
+        : length ? "Slice " + (position + 1) + " / " + length : "";
       if (!metadata) {
         patient.textContent = "";
         study.textContent = "";
@@ -2983,16 +3103,16 @@ function start() {
 
   function measureKey(surface) {
     const grid = gridPanes.get(surface.id);
-    if (grid) return surface.id + ":" + grid.group + ":" + grid.view + ":" + grid.index;
-    const plane = surface.closest(".pane").dataset.plane;
-    const group = stackItems.length ? Number(series.value) : -1;
-    if (oblique) {
-      const view = oblique.views[plane];
+    const plane = grid?.view ?? surface.closest(".pane").dataset.plane;
+    const group = grid ? surface.id + ":" + grid.group : stackItems.length ? Number(series.value) : -1;
+    const frame = grid ? comparison?.byPane.get(grid)?.oblique : oblique;
+    if (frame) {
+      const view = frame.views[plane];
       // A plane is identified by its orientation and physical position, not its render revision.
-      return [group, plane, "oblique", ...view.h, ...view.v, mprDot(oblique.pivot, view.n), view.x, view.y]
+      return [group, plane, "oblique", ...view.h, ...view.v, mprDot(frame.pivot, view.n), view.x, view.y]
         .map(value => typeof value === "number" ? value.toFixed(4) : value).join(":");
     }
-    return group + ":" + plane + ":" + (plane === "axial" ? index : positions[plane]);
+    return group + ":" + plane + ":" + (grid ? grid.index : plane === "axial" ? index : positions[plane]);
   }
 
   function selectMeasurementAt(event, surface) {
@@ -3323,6 +3443,7 @@ function start() {
       zoomAnimations.delete(surface);
     }
     stopAutoAlignment();
+    comparison?.columns.forEach(resetComparisonOblique);
     const resetSurfaces = volume ? mprSurfaces : [activeSurface];
     for (const surface of resetSurfaces) setEnhancement(surface, 0);
     if (oblique && volume) resetPlanes();
@@ -3515,7 +3636,7 @@ function start() {
         gesture.latest = event;
         if (!gesture.frame) gesture.frame = requestAnimationFrame(() => {
           gesture.frame = null;
-          if (dragging === gesture) dragComparisonGuide(gesture.latest, surface, gesture.handle);
+          if (dragging === gesture) dragComparisonGuide(gesture.latest, gesture);
         });
         return;
       }
@@ -3598,7 +3719,7 @@ function start() {
     function finish(event) {
       if (dragging.mode === "comparison-guide") {
         cancelAnimationFrame(dragging.frame);
-        if (dragging.moved) dragComparisonGuide(event, surface, dragging.handle);
+        if (dragging.moved) dragComparisonGuide(event, dragging, true);
         else selectMeasurementAt(event, surface);
       }
       if (dragging.mode === "crosshair" &&
@@ -3672,10 +3793,13 @@ function start() {
       if (dragging?.surface === surface) {
         if (dragging.chord && event.buttons) return;
         const refine = oblique && dragging.mode === "crosshair";
+        const column = dragging.mode === "comparison-guide" && comparison?.byPane.get(grid);
+        cancelAnimationFrame(dragging.frame);
         cancelAnimationFrame(dragging.zoomFrame);
         dragging.swapTarget?.classList.remove("is-drop-target");
         dragging = undefined;
         if (refine) renderOblique();
+        else if (column?.oblique) renderComparisonOblique(column);
         else drawMeasurements(surface);
       }
     });
