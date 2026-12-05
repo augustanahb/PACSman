@@ -101,6 +101,8 @@ function start() {
   const presetOptions = byId("window-preset-options");
   let displayedPreset = "";
   const syncScroll = byId("sync-scroll");
+  const autoAlign = byId("auto-align");
+  const alignmentStatus = byId("alignment-status");
   for (const [key, { name }] of windowPresets) {
     const button = document.createElement("button");
     button.type = "button";
@@ -878,6 +880,18 @@ function start() {
     }
   }
 
+  byId("close-study").onclick = () => {
+    if (importing) return;
+    openedLocalStudies.clear();
+    gridLayout = "";
+    preferMpr = true;
+    clearViewer();
+    activeSurface = viewport;
+    importStatus.textContent = "";
+    imageStatus.textContent = "";
+    updateLayoutChoice();
+  };
+
   function clearViewer() {
     clearMprCache();
     for (const surface of surfaces) setEnhancement(surface, 0);
@@ -1242,6 +1256,8 @@ function start() {
     closeGridViewMenu();
     comparison?.columns.forEach(column => { column.revision++; clearTimeout(column.timer); });
     comparison = null;
+    autoAlign.disabled = true;
+    stopAutoAlignment();
     syncScroll.disabled = true;
     syncScroll.setAttribute("aria-pressed", "false");
     gridVolume = gridVolumeRequest = null;
@@ -1341,6 +1357,8 @@ function start() {
     }
     if (geometry && column.states.length > 1) prepareComparisonVolume(column);
     syncScroll.disabled = comparison.columns.filter(entry => entry.states[0].items.length > 1).length < 2;
+    autoAlign.disabled = syncScroll.disabled;
+    stopAutoAlignment();
     resetSyncPositions();
     reportTools();
   }
@@ -1433,7 +1451,73 @@ function start() {
     }
   }
 
+  function stopAutoAlignment() {
+    autoAlign.setAttribute("aria-pressed", "false");
+    alignmentStatus.textContent = "";
+  }
+
+  function planeCoordinate(state) {
+    const { geometry, view } = state;
+    if (view === "axial") return [geometry.origin[2], geometry.dz];
+    if (view === "coronal") return [geometry.origin[1], geometry.spacing[0] * geometry.axes[4]];
+    return [geometry.origin[0], geometry.spacing[1] * geometry.axes[0]];
+  }
+
+  function alignComparisonPane(source, target, column) {
+    if (!source.geometry || !target?.geometry || target === source || target.view !== source.view) return false;
+    const [origin, spacing] = planeCoordinate(source);
+    const [targetOrigin, targetSpacing] = planeCoordinate(target);
+    const position = Math.round((origin + source.index * spacing - targetOrigin) / targetSpacing);
+    if (position < 0 || position >= gridLength(target)) return false;
+    if (position !== target.index) {
+      if (target.view === "axial") showGridSlice(target, position);
+      else {
+        target.index = position;
+        scheduleComparisonCuts(column, 0);
+      }
+    }
+    return true;
+  }
+
+  function alignFrom(source, allPlanes = false) {
+    const sourceColumn = comparison?.byPane.get(source);
+    if (!sourceColumn?.frame || !source.geometry) return 0;
+    let aligned = 0;
+    for (const column of comparison.columns) {
+      if (column === sourceColumn || column.frame !== sourceColumn.frame) continue;
+      let matched = false;
+      // Match primary axial panes separately from the lower view.
+      for (const state of allPlanes ? sourceColumn.states : [source]) {
+        const target = column.states[sourceColumn.states.indexOf(state)];
+        matched = alignComparisonPane(state, target, column) || matched;
+      }
+      if (matched) aligned++;
+      column.states.slice(1).forEach(state => drawMeasurements(state.surface));
+    }
+    return aligned;
+  }
+
+  autoAlign.onclick = () => {
+    if (autoAlign.getAttribute("aria-pressed") === "true") {
+      stopAutoAlignment();
+      return;
+    }
+    const source = gridPanes.get(activeSurface.id);
+    const matched = source ? alignFrom(source, true) : 0;
+    if (matched) {
+      autoAlign.setAttribute("aria-pressed", "true");
+      syncScroll.setAttribute("aria-pressed", "false");
+    }
+    alignmentStatus.textContent = matched
+      ? (matched === comparison.columns.length - 1 ? "Aligned by DICOM position." : "Aligned matching series. Other series were skipped.")
+      : "No overlapping CT series with a shared DICOM frame.";
+  };
+
   function syncComparison(source, delta) {
+    if (autoAlign.getAttribute("aria-pressed") === "true") {
+      alignFrom(source);
+      return;
+    }
     if (syncScroll.getAttribute("aria-pressed") !== "true") return;
     const sourceColumn = comparison.byPane.get(source);
     if (!sourceColumn || gridLength(source) < 2) return;
@@ -1463,7 +1547,10 @@ function start() {
 
   syncScroll.addEventListener("click", () => {
     const enabled = syncScroll.getAttribute("aria-pressed") !== "true";
-    if (enabled) resetSyncPositions();
+    if (enabled) {
+      stopAutoAlignment();
+      resetSyncPositions();
+    }
     syncScroll.setAttribute("aria-pressed", String(enabled));
   });
 
@@ -1757,6 +1844,7 @@ function start() {
   }
 
   function updateControls(displayed) {
+    byId("close-study").disabled = !groups.length;
     for (const key of controls) byId(key).disabled = !displayed;
     const image = displayed ? core.getImage(activeSurface) : null;
     byId("ellipse").disabled = !image || !!image.color || !isCtSurface(activeSurface);
@@ -2876,6 +2964,7 @@ function start() {
   byId("zoomIn").onclick = () => changeViewport(v => { v.scale = Math.min(30, v.scale * 1.2); });
   byId("invert").onclick = () => changeViewport(v => { v.invert = !v.invert; });
   byId("reset").onclick = () => {
+    stopAutoAlignment();
     const resetSurfaces = volume ? mprSurfaces : [activeSurface];
     for (const surface of resetSurfaces) setEnhancement(surface, 0);
     if (oblique && volume) resetPlanes();
