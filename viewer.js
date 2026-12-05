@@ -352,11 +352,13 @@ function start() {
   const seriesList = byId("series-list");
   const compareSeries = byId("compare-series");
   const comparisonSelection = new Set();
+  let liveComparison = false;
 
   function updateComparisonSelection() {
     const count = comparisonSelection.size;
     compareSeries.hidden = !groups.some(visibleSeries);
-    compareSeries.disabled = count < 2;
+    compareSeries.disabled = !liveComparison && count < 2;
+    compareSeries.setAttribute("aria-pressed", String(liveComparison));
     compareSeries.querySelector("span").textContent = count ? "Compare (" + count + ")" : "Compare";
     for (const [group, button] of [...seriesList.querySelectorAll("button")].entries()) {
       const picked = comparisonSelection.has(group);
@@ -367,11 +369,38 @@ function start() {
   }
 
   compareSeries.onclick = () => {
+    liveComparison = !liveComparison;
+    updateComparisonSelection();
+    if (liveComparison) applyComparisonSelection();
+    else showSingleSeries(Number(series.value));
+  };
+
+  function showSingleSeries(group) {
+    if (!groups[group]) return;
+    generation++;
+    clearGrid();
+    resetMpr();
+    gridLayout = "";
+    preferMpr = true;
+    activeSurface = viewport;
+    updateLayoutChoice();
+    series.value = String(group);
+    selectSeries();
+  }
+
+  function applyComparisonSelection() {
     const picked = [...comparisonSelection].sort((a, b) => a - b);
-    if (picked.length < 2) return;
+    if (picked.length < 2) {
+      if (gridLayout || (picked.length && Number(series.value) !== picked[0])) {
+        showSingleSeries(picked[0] ?? Number(series.value));
+      }
+      return;
+    }
+    const activeGroup = Number(series.value);
+    const focused = Math.max(0, picked.indexOf(activeGroup));
     generation++;
     if (picked.length <= 4) {
-      startComparison(picked.length, picked);
+      startComparison(picked.length, picked, focused);
     } else {
       clearMprCache();
       clearGrid();
@@ -382,9 +411,16 @@ function start() {
       updateLayoutChoice();
       showGridLayout();
       picked.forEach((group, i) => assignGridSeries(gridPanes.get(gridSurfaces[i].id), group, true));
-      selectSurface(gridSurfaces[0]);
+      selectSurface(gridSurfaces[focused]);
     }
-  };
+  }
+
+  function stopLiveComparison() {
+    liveComparison = false;
+    comparisonSelection.clear();
+    updateComparisonSelection();
+  }
+
   const examSummaryToggle = byId("toggle-exam-summaries");
   const openedLocalStudies = new Map();
   const loading = new Map();
@@ -865,8 +901,7 @@ function start() {
     stack = [];
     stackItems = [];
     groups = [];
-    comparisonSelection.clear();
-    updateComparisonSelection();
+    stopLiveComparison();
     inferredSurviews.clear();
     index = 0;
     series.replaceChildren();
@@ -1063,15 +1098,18 @@ function start() {
       if (!isAlwaysHiddenSeries(items)) previews.push({ canvas: thumb, items, group: number });
       button.onclick = event => {
         if (event.ctrlKey || event.metaKey) {
+          const activeGroup = Number(series.value);
+          if (!liveComparison && !comparisonSelection.size && number !== activeGroup &&
+              series.value !== "" && visibleSeries(groups[activeGroup])) {
+            comparisonSelection.add(activeGroup);
+          }
           if (comparisonSelection.has(number)) comparisonSelection.delete(number);
           else if (comparisonSelection.size < gridSurfaces.length) comparisonSelection.add(number);
           updateComparisonSelection();
+          if (liveComparison) applyComparisonSelection();
           return;
         }
-        if (comparisonSelection.size) {
-          comparisonSelection.clear();
-          updateComparisonSelection();
-        }
+        if (liveComparison || comparisonSelection.size) stopLiveComparison();
         series.value = option.value;
         selectSeries();
       };
@@ -1079,8 +1117,7 @@ function start() {
       seriesList.append(row);
     });
     series.disabled = false;
-    comparisonSelection.clear();
-    updateComparisonSelection();
+    stopLiveComparison();
     const first = groups.findIndex(visibleSeries);
     const best = preferMpr ? groups.findIndex(items =>
       visibleSeries(items) && (first < 0 || rank(items[0]) === rank(groups[first][0])) && ctGeometry(items)) : -1;
@@ -1227,7 +1264,7 @@ function start() {
     }
   }
 
-  function startComparison(count, picked = []) {
+  function startComparison(count, picked = [], focused = 0) {
     clearMprCache();
     clearGrid();
     resetMpr();
@@ -1256,7 +1293,7 @@ function start() {
     columns.forEach((column, i) => {
       if (picked[i] !== undefined) assignComparisonSeries(column, picked[i]);
     });
-    selectSurface(columns[0].states[0].surface);
+    selectSurface(columns[focused].states[0].surface);
     reportTools();
   }
 
@@ -2631,6 +2668,7 @@ function start() {
   for (const button of document.querySelectorAll("[data-compare]")) {
     button.onclick = () => {
       button.closest(".menu").open = false;
+      stopLiveComparison();
       generation++;
       startComparison(Number(button.dataset.compare));
     };
@@ -2662,6 +2700,7 @@ function start() {
     button.onclick = () => {
       byId("layout-menu").open = false;
       byId("layout-menu").querySelector("summary").focus();
+      stopLiveComparison();
       generation++;
       if (button.dataset.layout === "1x1") {
         gridLayout = "";
@@ -2694,6 +2733,7 @@ function start() {
     };
   }
   byId("toggle-mpr").onclick = () => {
+    stopLiveComparison();
     if (gridLayout) {
       const selected = series.value;
       gridLayout = "";
