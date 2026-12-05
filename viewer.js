@@ -1550,7 +1550,7 @@ function start() {
       if (!current()) break;
       const moving = await boneMask(column.states[0], current, regional);
       if (!current()) break;
-      const worker = new Worker(new URL("./registration-worker.js?v=best-overlap", document.baseURI));
+      const worker = new Worker(new URL("./registration-worker.js?v=align-position", document.baseURI));
       job.worker = worker;
       try {
         const transform = await new Promise((resolve, reject) => {
@@ -1667,9 +1667,6 @@ function start() {
     if (matched) {
       autoAlign.setAttribute("aria-pressed", "true");
       syncScroll.setAttribute("aria-pressed", "false");
-    } else if (!syncScroll.disabled) {
-      resetSyncPositions();
-      syncScroll.setAttribute("aria-pressed", "true");
     }
     alignmentStatus.textContent = registered && matched
       ? (session.vertebralAlignment
@@ -1677,8 +1674,8 @@ function start() {
         : "Rigid CT match. Verify matching anatomy across panes.")
       : sameFrame ? "Aligned by DICOM position. Unmatched series were skipped."
       : syncScroll.disabled ? "Select two scrollable series to link their slices."
-      : failed ? "Registration unavailable. Sync is using the current slice positions."
-      : "No usable sagittal overlap. Sync is using the current slice positions.";
+      : failed ? "Align could not process these scans."
+      : "No overlapping spine pattern could be measured.";
   };
 
   function syncComparison(source, delta) {
