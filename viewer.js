@@ -359,7 +359,6 @@ function start() {
     compareSeries.hidden = !groups.some(visibleSeries);
     compareSeries.disabled = !liveComparison && count < 2;
     compareSeries.setAttribute("aria-pressed", String(liveComparison));
-    compareSeries.querySelector("span").textContent = count ? "Compare (" + count + ")" : "Compare";
     for (const [group, button] of [...seriesList.querySelectorAll("button")].entries()) {
       const picked = comparisonSelection.has(group);
       button.classList.toggle("is-compare-selected", picked);
