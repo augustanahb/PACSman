@@ -220,6 +220,69 @@ function makeObliqueMpr(volume, point) {
   };
 }
 
+function estimateCranialFrame(volume, position) {
+  const { cols, rows, spacing, dz } = volume.geometry;
+  const [sy, sx] = spacing;
+  const cuts = [];
+  const stride = Math.max(1, Math.round(Math.min(2 / sx, 2 / sy)));
+  for (let z = 0; z < volume.depth; z += Math.max(1, Math.round(4 / dz))) {
+    const { pixels, slope, intercept } = volume.slices[z];
+    let count = 0, xSum = 0, ySum = 0, xx = 0, yy = 0, xy = 0;
+    for (let y = stride; y < rows - stride; y += stride) {
+      for (let x = stride; x < cols - stride; x += stride) {
+        if (pixels[y * cols + x] * slope + intercept < 450) continue;
+        const u = x * sx, v = y * sy;
+        count++;
+        xSum += u;
+        ySum += v;
+        xx += u * u;
+        yy += v * v;
+        xy += u * v;
+      }
+    }
+    if (count < 40) continue;
+    const x = xSum / count, y = ySum / count;
+    const a = xx / count - x * x, b = yy / count - y * y, c = xy / count - x * y;
+    if (a < 25 ** 2 || b < 28 ** 2 || a > 85 ** 2 || b > 95 ** 2) continue;
+    cuts.push({ x, y, z: z * dz, yaw: b - a > 100 ? Math.atan2(2 * c, b - a) / 2 : null });
+  }
+  if (cuts.length < 6 || cuts.at(-1).z - cuts[0].z < 25) return null;
+
+  // Estimate the vault axis from bone centers across the stack. Limit the estimate
+  // to modest corrections because partial coverage can bias the fitted axis.
+  const median = values => values.slice().sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  const tilt = (axis, limit) => {
+    const slopes = [];
+    for (const [i, a] of cuts.entries()) {
+      for (const b of cuts.slice(i + 1)) {
+        if (b.z - a.z >= 20) slopes.push((b[axis] - a[axis]) / (b.z - a.z));
+      }
+    }
+    return Math.max(-limit, Math.min(limit, median(slopes) ?? 0));
+  };
+  const roll = tilt("x", .35), pitch = tilt("y", .20);
+  const yaw = Math.max(-.35, Math.min(.35, median(cuts.flatMap(cut => cut.yaw === null ? [] : [cut.yaw])) ?? 0));
+  const normalize = vector => {
+    const magnitude = Math.hypot(...vector);
+    return vector.map(value => value / magnitude);
+  };
+  const superior = normalize([roll, pitch, 1]);
+  const right = normalize(mprCross([Math.sin(yaw), Math.cos(yaw), 0], superior));
+  const posterior = mprCross(superior, right);
+  const pivotZ = Math.max(cuts[0].z, Math.min(cuts.at(-1).z, position * dz));
+  const center = (axis, slope, step, length) =>
+    Math.max(0, Math.min(length - 1, median(cuts.map(cut => cut[axis] + slope * (pivotZ - cut.z))) / step));
+  const frame = makeObliqueMpr(volume, { x: center("x", roll, sx, cols), y: center("y", pitch, sy, rows), z: position });
+  const basis = [right, posterior, superior];
+  for (const view of Object.values(frame.views)) {
+    for (const key of ["h", "v", "n"]) {
+      const vector = view[key];
+      view[key] = basis[0].map((_, i) => mprDot(vector, basis.map(axis => axis[i])));
+    }
+  }
+  return frame;
+}
+
 function obliqueMprImage(volume, frame, plane, revision, preview = false) {
   const { slices, min, max, reference, geometry, depth } = volume;
   const { rows, cols, spacing, dz } = geometry;

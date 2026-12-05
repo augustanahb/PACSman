@@ -1679,6 +1679,34 @@ function start() {
   }
 
   autoAlign.onclick = async () => {
+    if (!comparison) {
+      const item = stackItems[0];
+      const head = item && value(item, "00080060") === "CT" &&
+        /\b(head|brain|cranial|cranium|skull)\b/i.test(
+          ["00180015", "00081030", "0008103E", "00181030"].map(tag => value(item, tag)).join(" "));
+      if (!head) {
+        alignmentStatus.textContent = "Single-series Align is available for head CT only.";
+        return;
+      }
+      if (!volume?.complete) {
+        alignmentStatus.textContent = volumeLoading ? "Wait for the head CT to finish loading."
+          : "This head CT needs a reconstructable MPR volume.";
+        return;
+      }
+      const position = oblique ? Math.round(oblique.pivot[2] / volume.geometry.dz) : index;
+      const frame = estimateCranialFrame(volume, position);
+      if (!frame) {
+        alignmentStatus.textContent = "Could not estimate the skull orientation from this series.";
+        return;
+      }
+      oblique = frame;
+      crosshairEnabled = true;
+      byId("crosshair").setAttribute("aria-pressed", "true");
+      byId("reset-planes").disabled = false;
+      renderOblique();
+      alignmentStatus.textContent = "Approximate skull alignment. Verify the crosshair angle.";
+      return;
+    }
     if (registrationJob || autoAlign.getAttribute("aria-pressed") === "true") {
       stopAutoAlignment();
       return;
@@ -2594,6 +2622,7 @@ function start() {
 
   function resetMpr() {
     setLoading("mpr");
+    alignmentStatus.textContent = "";
     volume = null;
     projectionMode = "slice";
     thicknessOverrides.clear();
@@ -2778,6 +2807,7 @@ function start() {
       imageStatus.textContent = "";
       return;
     }
+    autoAlign.disabled = !!gridLayout || !stackItems.length || !viewport.classList.contains("has-image");
     imageStatus.textContent = loading.has("mpr") && !volume ? "" : mprMessage;
   }
 
