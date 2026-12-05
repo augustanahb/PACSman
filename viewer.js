@@ -1318,7 +1318,7 @@ function start() {
       state.index = Math.floor((state.view === "coronal" ? geometry?.rows ??
         0 : state.view === "sagittal" ? geometry?.cols ?? 0 : items.length) / 2);
       const surface = state.surface;
-      surface.closest(".pane").hidden = state.view !== "axial" && !geometry;
+      surface.closest(".pane").hidden = state !== column.states[0] && !geometry;
       core.disable(surface);
       core.enable(surface);
       surface.classList.remove("has-image");
@@ -1330,6 +1330,11 @@ function start() {
       entry.states.length > 1 && entry.states[0].geometry));
     const axial = column.states[0];
     showGridSlice(axial, axial.index, false);
+    if (geometry) {
+      for (const state of column.states.slice(1)) {
+        if (state.view === "axial") showGridSlice(state, state.index, false);
+      }
+    }
     if (geometry && column.states.length > 1) prepareComparisonVolume(column);
     syncScroll.disabled = comparison.columns.filter(entry => entry.states[0].items.length > 1).length < 2;
     resetSyncPositions();
@@ -1430,7 +1435,10 @@ function start() {
     if (!sourceColumn || gridLength(source) < 2) return;
     source.syncPosition = source.index;
     for (const column of comparison.columns) {
-      const target = column.states.find(state => state.view === source.view);
+      const target = source.view === "axial"
+        ? column.states[sourceColumn.states.indexOf(source)]
+        : column.states.find(state => state.view === source.view);
+      if (target?.view !== source.view) continue;
       if (!target || target === source || gridLength(target) < 2) continue;
       let travel = delta / (gridLength(source) - 1) * (gridLength(target) - 1);
       if (sourceColumn.frame && column.frame === sourceColumn.frame && source.geometry && target.geometry) {
@@ -1622,6 +1630,22 @@ function start() {
 
   async function chooseGridView(state, view) {
     if (view === state.view) return;
+    const column = comparison?.byPane.get(state);
+    if (column) {
+      if (!canChangeComparisonView(state) || !state.geometry) return;
+      state.revision++;
+      state.view = view;
+      state.index = Math.floor(gridLength(state) / 2);
+      state.cutIndex = null;
+      state.syncPosition = state.index;
+      core.disable(state.surface);
+      core.enable(state.surface);
+      state.surface.classList.remove("has-image");
+      updateGridLabel(state);
+      scheduleComparisonCuts(column, 0);
+      if (view === "axial") showGridSlice(state, state.index, false);
+      return;
+    }
     const revision = ++state.revision;
     try {
       if (view !== "axial" && !await getGridVolume(state, revision)) return;
@@ -1641,8 +1665,13 @@ function start() {
     gridViewMenu.hidden = true;
   }
 
+  function canChangeComparisonView(state) {
+    const column = comparison?.byPane.get(state);
+    return comparison?.columns.length === 3 && column?.states[1] === state;
+  }
+
   function openGridViewMenu(state, x, y) {
-    if (comparison) return;
+    if (comparison && !canChangeComparisonView(state)) return;
     if (state.group === null) return;
     menuPane = state;
     selectSurface(state.surface);
