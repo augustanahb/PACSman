@@ -1786,13 +1786,25 @@ function start() {
         (state.view !== "axial" && state.cutIndex !== state.index)) return;
     const pixel = imagePoint(event, surface);
     const pointer = nativeToCanvas(surface, pixel);
-    const hits = [];
-    for (const guide of comparisonGuides(state, column)) {
+    const guides = comparisonGuides(state, column);
+    const horizontal = guides.find(guide => guide.horizontal);
+    const vertical = guides.find(guide => !guide.horizontal);
+    if (horizontal && vertical) {
+      const center = nativeToCanvas(surface, { x: vertical.coordinate, y: horizontal.coordinate });
+      if (Math.hypot(center.x - pointer.x, center.y - pointer.y) < 14) return [horizontal, vertical];
+    }
+    let nearest;
+    let distance = 8;
+    for (const guide of guides) {
       const point = nativeToCanvas(surface, guide.horizontal
         ? { x: pixel.x, y: guide.coordinate } : { x: guide.coordinate, y: pixel.y });
-      if (Math.hypot(point.x - pointer.x, point.y - pointer.y) < 8) hits.push(guide);
+      const offset = Math.hypot(point.x - pointer.x, point.y - pointer.y);
+      if (offset < distance) {
+        distance = offset;
+        nearest = guide;
+      }
     }
-    return hits.length ? hits : undefined;
+    return nearest && [nearest];
   }
 
   function dragComparisonGuide(event, surface, guides) {
@@ -3499,7 +3511,12 @@ function start() {
       if (dragging.mode === "comparison-guide") {
         if (!dragging.moved && Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) < 4) return;
         dragging.moved = true;
-        dragComparisonGuide(event, surface, dragging.handle);
+        const gesture = dragging;
+        gesture.latest = event;
+        if (!gesture.frame) gesture.frame = requestAnimationFrame(() => {
+          gesture.frame = null;
+          if (dragging === gesture) dragComparisonGuide(gesture.latest, surface, gesture.handle);
+        });
         return;
       }
       if (dragging.mode === "crosshair") {
@@ -3579,6 +3596,11 @@ function start() {
       }
     }
     function finish(event) {
+      if (dragging.mode === "comparison-guide") {
+        cancelAnimationFrame(dragging.frame);
+        if (dragging.moved) dragComparisonGuide(event, surface, dragging.handle);
+        else selectMeasurementAt(event, surface);
+      }
       if (dragging.mode === "crosshair" &&
           Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) < 4) {
         selectMeasurementAt(event, surface);
