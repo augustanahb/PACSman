@@ -205,10 +205,11 @@ header { position: relative; z-index: 5; }
 .study-details summary { color: var(--muted); font-size: 10px; cursor: pointer; }
 .study-details dl { margin-top: .35rem; font-size: 11px; }
 .series-sidebar-content { flex: 1; min-height: 0; overflow: auto; }
-.series-actions { display: flex; align-items: center; gap: .25rem; margin-bottom: .35rem; }
+.series-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .25rem; margin-bottom: .35rem; }
 .series-actions:has(#compare-series[hidden]) { display: none; }
-.series-actions button { display: flex; align-items: center; gap: .18rem; min-height: 26px; padding: 0 .35rem; font-size: 11px; white-space: nowrap; }
-.series-actions svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+.series-actions button { display: flex; align-items: center; justify-content: center; gap: .18rem; min-width: 0; min-height: 28px; padding: 0 .1rem; font-size: 11px; white-space: nowrap; }
+.series-actions small { font: inherit; }
+.series-actions svg { flex: 0 0 14px; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
 #series-list button.is-compare-selected:not(:disabled) { background: #20352e; border-color: var(--accent); }
 #series-list { display: grid; gap: 3px; margin: 0; }
 #series-list button { display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; background: transparent; }
