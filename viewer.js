@@ -1468,9 +1468,9 @@ function start() {
     const description = ["00180015", "00081030", "0008103E", "00181030"].map(tag => value(item, tag)).join(" ");
     if (/\b(head|brain|cranial|cranium|skull)\b/i.test(description)) return ["head"];
     return [
-      ["chest", /\b(chest|thorax|thoracic|lung|cap)\b/i],
-      ["abdomen", /\b(abd|abdomen|abdominal|lumbar|cap)\b/i],
-      ["pelvis", /\b(pelvis|pelvic|sacrum|cap)\b/i],
+      ["chest", /\b(chest|thorax|thoracic|lung|chestabdomen|chestabdomenpelvis|cap)\b/i],
+      ["abdomen", /\b(abd|abdomen|abdominal|lumbar|abdomenpelvis|chestabdomen|chestabdomenpelvis|cap)\b/i],
+      ["pelvis", /\b(pelvis|pelvic|sacrum|abdomenpelvis|chestabdomenpelvis|cap)\b/i],
     ].filter(([, matches]) => matches.test(description)).map(([region]) => region);
   }
 
@@ -1521,6 +1521,7 @@ function start() {
   }
 
   async function registerFollowups(source, session, job) {
+    session.vertebralAlignment = false;
     const sourceColumn = session.byPane.get(source);
     const fixed = sourceColumn.states[0];
     const regions = registrationRegions(fixed);
@@ -1547,18 +1548,18 @@ function start() {
       if (!current()) break;
       const moving = await boneMask(column.states[0], current, regional);
       if (!current()) break;
-      const worker = new Worker(new URL("./registration-worker.js?v=rigid-ct", document.baseURI));
+      const worker = new Worker(new URL("./registration-worker.js?v=vertebral-align", document.baseURI));
       job.worker = worker;
       try {
         const transform = await new Promise((resolve, reject) => {
           job.cancel = () => resolve(null);
           worker.onmessage = ({ data }) => data.error ? reject(Error(data.error)) : resolve(data.transform);
           worker.onerror = () => reject(Error("The registration worker could not run."));
-          worker.postMessage({ fixed: fixedMask, moving }, [moving.mask.buffer]);
+          worker.postMessage({ fixed: fixedMask, moving, regional }, [moving.mask.buffer]);
         });
         if (current() && transform) {
           session.registrations.set(column, transform);
-          session.regionalAlignment = regional;
+          session.vertebralAlignment ||= !!transform.vertebral;
           registered++;
         }
       } finally {
@@ -1664,7 +1665,7 @@ function start() {
       syncScroll.setAttribute("aria-pressed", "false");
     }
     alignmentStatus.textContent = registered
-      ? (session.regionalAlignment ? "Approximate slice match using bone. Verify the anatomy."
+      ? (session.vertebralAlignment ? "Approximate vertebral match. Verify the level in both panes."
         : "Rigid CT match. Verify matching anatomy across panes.")
       : sameFrame ? "Aligned by DICOM position. Unmatched series were skipped."
       : failed ? "Could not complete follow-up CT registration."

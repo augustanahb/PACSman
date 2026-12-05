@@ -75,9 +75,58 @@ function register(fixed, moving) {
   return { matrix: rotation(params), offset: params.slice(3), fixedCenter: a.center, movingCenter: b.center, score };
 }
 
-self.onmessage = ({ data: { fixed, moving } }) => {
+// Isolate the compact midline posterior bone in the already cropped body volume.
+function vertebralMask(volume) {
+  const { size: [nx, ny, nz], spacing, origin, mask } = volume;
+  const middle = (nx - 1) / 2;
+  const halfWidth = Math.ceil(24 / Math.abs(spacing[0]));
+  const left = Math.max(0, Math.round(middle) - halfWidth);
+  const right = Math.min(nx, Math.round(middle) + halfWidth + 1);
+  // The regional crop starts approximately 25 mm anterior to the FOV center.
+  const anterior = spacing[1] > 0 ? origin[1] : origin[1] + (ny - 1) * spacing[1];
+  const posteriorDistance = y => origin[1] + y * spacing[1] - anterior;
+  const rows = new Float64Array(ny);
+  for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) {
+    let count = 0;
+    for (let x = left; x < right; x++) count += mask[(z * ny + y) * nx + x];
+    rows[y] += count;
+  }
+  let bestRow = -1, bestScore = 0;
+  const radius = Math.max(1, Math.round(7 / Math.abs(spacing[1])));
+  for (let y = radius; y < ny - radius; y++) {
+    const distance = posteriorDistance(y);
+    if (distance < 22 || distance > 93) continue;
+    let score = 0;
+    for (let j = y - radius; j <= y + radius; j++) score += rows[j];
+    const centered = score / (1 + Math.abs(distance - 56) / 120);
+    if (centered > bestScore) {
+      bestScore = centered;
+      bestRow = y;
+    }
+  }
+  if (bestRow < 0) return null;
+  const result = new Uint8Array(mask.length);
+  const halfDepth = Math.ceil(20 / Math.abs(spacing[1]));
+  for (let z = 0; z < nz; z++) {
+    for (let y = Math.max(0, bestRow - halfDepth); y <= Math.min(ny - 1, bestRow + halfDepth); y++) {
+      const start = (z * ny + y) * nx + left;
+      result.set(mask.subarray(start, start + right - left), start);
+    }
+  }
+  return { ...volume, mask: result };
+}
+
+self.onmessage = ({ data: { fixed, moving, regional } }) => {
   try {
-    self.postMessage({ transform: register(fixed, moving) });
+    let transform;
+    if (regional) {
+      const fixedSpine = vertebralMask(fixed), movingSpine = vertebralMask(moving);
+      if (fixedSpine && movingSpine) {
+        transform = register(fixedSpine, movingSpine);
+        if (transform) transform.vertebral = true;
+      }
+    } else transform = register(fixed, moving);
+    self.postMessage({ transform });
   } catch (error) {
     self.postMessage({ error: error.message });
   }
