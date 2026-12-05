@@ -1637,12 +1637,30 @@ function start() {
       // Match primary axial panes separately from the lower view.
       for (const state of allPlanes ? sourceColumn.states : [source]) {
         const target = column.states[sourceColumn.states.indexOf(state)];
-        matched = alignComparisonPane(state, target, column, crossDate) || matched;
+        if (alignComparisonPane(state, target, column, crossDate)) {
+          if (allPlanes) matchComparisonImageScale(state.surface, target.surface);
+          matched = true;
+        }
       }
       if (matched) aligned++;
       column.states.forEach(state => drawMeasurements(state.surface));
     }
     return aligned;
+  }
+
+  function matchComparisonImageScale(source, target) {
+    if (!source.classList.contains("has-image") || !target.classList.contains("has-image")) return;
+    // Cornerstone expands the larger pixel axis, so scale is based on the smaller spacing.
+    const spacing = ({ rowPixelSpacing, columnPixelSpacing }) =>
+      Math.min(rowPixelSpacing, columnPixelSpacing);
+    const sourceSpacing = spacing(core.getImage(source));
+    const targetSpacing = spacing(core.getImage(target));
+    if (!Number.isFinite(sourceSpacing) || !Number.isFinite(targetSpacing) ||
+        sourceSpacing <= 0 || targetSpacing <= 0) return;
+    const scale = core.getViewport(source).scale * targetSpacing / sourceSpacing;
+    cancelAnimationFrame(zoomAnimations.get(target)?.frame);
+    zoomAnimations.delete(target);
+    zoomViewport(target, scale / core.getViewport(target).scale, true, [target]);
   }
 
   autoAlign.onclick = async () => {
@@ -2346,30 +2364,71 @@ function start() {
     return true;
   }
 
-  function changeComparisonTransform(surface, change) {
-    changeViewport(change, surface);
-    if (!comparison || syncScroll.getAttribute("aria-pressed") !== "true") return;
+  function comparisonTransformSurfaces(surface) {
+    const targets = [surface];
+    if (!comparison || syncScroll.getAttribute("aria-pressed") !== "true") return targets;
     const source = gridPanes.get(surface.id);
     const sourceColumn = comparison.byPane.get(source);
-    if (!sourceColumn) return;
+    if (!sourceColumn) return targets;
     const slot = sourceColumn.states.indexOf(source);
     for (const column of comparison.columns) {
       if (column === sourceColumn) continue;
       const target = column.states[slot];
       if (target?.view !== source.view || !target.surface.classList.contains("has-image") ||
           target.surface.closest(".pane").hidden) continue;
-      changeViewport(change, target.surface);
+      targets.push(target.surface);
+    }
+    return targets;
+  }
+
+  function changeComparisonTransform(surface, change) {
+    for (const target of comparisonTransformSurfaces(surface)) changeViewport(change, target);
+  }
+
+  const zoomAnimations = new WeakMap();
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+  function zoomViewport(surface, factor, animate = false, targets = comparisonTransformSurfaces(surface)) {
+    const smooth = animate && !reducedMotion.matches;
+    const layout = comparison;
+    const started = performance.now();
+    for (const target of targets) {
+      const previous = zoomAnimations.get(target);
+      cancelAnimationFrame(previous?.frame);
+      zoomAnimations.delete(target);
+      const image = core.getImage(target);
+      if (!image) continue;
+      const grid = gridPanes.get(target.id);
+      const group = grid?.group;
+      const start = core.getViewport(target).scale;
+      const base = smooth && previous?.image === image ? previous.end : start;
+      const end = Math.max(.05, Math.min(30, base * factor));
+      if (!smooth || start === end) {
+        changeViewport(settings => { settings.scale = end; }, target);
+        continue;
+      }
+      const animation = { image, end, frame: null };
+      function draw(now) {
+        if (comparison !== layout || target.closest(".pane").hidden ||
+            !core.getEnabledElements().some(entry => entry.element === target) ||
+            (grid ? grid.group !== group : core.getImage(target) !== image) ||
+            (target !== surface && syncScroll.getAttribute("aria-pressed") !== "true")) {
+          zoomAnimations.delete(target);
+          return;
+        }
+        const progress = Math.min(1, (now - started) / 160);
+        const eased = 1 - (1 - progress) ** 3;
+        changeViewport(settings => { settings.scale = progress === 1 ? end : start * (end / start) ** eased; }, target);
+        if (progress < 1) animation.frame = requestAnimationFrame(draw);
+        else zoomAnimations.delete(target);
+      }
+      zoomAnimations.set(target, animation);
+      animation.frame = requestAnimationFrame(draw);
     }
   }
 
-  function zoomViewport(surface, factor) {
-    changeComparisonTransform(surface, settings => {
-      settings.scale = Math.max(.05, Math.min(30, settings.scale * factor));
-    });
-  }
-
-  function zoomByDrag(surface, dy) {
-    if (dy) zoomViewport(surface, Math.exp(-dy / 120));
+  function zoomByDrag(surface, dy, animate = false) {
+    if (dy) zoomViewport(surface, Math.exp(-dy / 120), animate);
   }
 
   function queueDragZoom(gesture, dy) {
@@ -3227,10 +3286,14 @@ function start() {
   for (const tool of interactionTools) {
     byId(tool).onclick = () => setTool(activeTool === tool ? "scroll" : tool);
   }
-  byId("zoomOut").onclick = () => zoomViewport(activeSurface, 1 / 1.2);
-  byId("zoomIn").onclick = () => zoomViewport(activeSurface, 1.2);
+  byId("zoomOut").onclick = () => zoomViewport(activeSurface, 1 / 1.2, true);
+  byId("zoomIn").onclick = () => zoomViewport(activeSurface, 1.2, true);
   byId("invert").onclick = () => changeViewport(v => { v.invert = !v.invert; });
   byId("reset").onclick = () => {
+    for (const surface of surfaces) {
+      cancelAnimationFrame(zoomAnimations.get(surface)?.frame);
+      zoomAnimations.delete(surface);
+    }
     stopAutoAlignment();
     const resetSurfaces = volume ? mprSurfaces : [activeSurface];
     for (const surface of resetSurfaces) setEnhancement(surface, 0);
@@ -3533,7 +3596,7 @@ function start() {
             document.elementFromPoint(event.clientX, event.clientY)?.closest(".pane") === pane) {
           const dx = event.clientX - dragging.start.x;
           const dy = event.clientY - dragging.start.y;
-          if (!comparison || Math.abs(dy) >= Math.max(12, Math.abs(dx) * 4)) zoomByDrag(surface, dy);
+          if (!comparison || Math.abs(dy) >= Math.max(12, Math.abs(dx) * 4)) zoomByDrag(surface, dy, Boolean(comparison));
         }
       }
       if (dragging.mode === "zoom") flushDragZoom(dragging);
