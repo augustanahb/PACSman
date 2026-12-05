@@ -1,6 +1,6 @@
 # Bronchopulmonary segments (annotated CT)
 
-The 93 PNG files are unmodified, in the axial stack order numbered 1 through 93.
+The 93 PNG files are unmodified and retain their source filenames' numbering. PACSman displays them in anatomical order, from the lung apices to the bases.
 
 - Author: Peter Jenvey
 - Original case: https://radiopaedia.org/cases/54511/studies/60738

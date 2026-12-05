@@ -9,7 +9,13 @@
   const image = document.getElementById("reference-image");
   const counter = document.getElementById("reference-counter");
   const error = document.getElementById("reference-error");
-  const sliceCount = 93;
+  // The source filenames interleave two paths from the middle of the stack.
+  // Image 93 is the first anatomical slice (Radiopaedia image 31432500).
+  const sliceFiles = [
+    ...Array.from({ length: 47 }, (_, i) => 93 - i * 2),
+    ...Array.from({ length: 46 }, (_, i) => 2 + i * 2),
+  ];
+  const sliceCount = sliceFiles.length;
   let current = 1;
   let displayed = 0;
   let frame;
@@ -22,7 +28,7 @@
     counter.textContent = current + " / " + sliceCount;
     image.alt = "Annotated bronchopulmonary segments CT slice " + current;
     error.hidden = true;
-    image.src = "./bronchopulmonary-" + String(current).padStart(3, "0") + ".png";
+    image.src = "./bronchopulmonary-" + String(sliceFiles[current - 1]).padStart(3, "0") + ".png";
   }
 
   function step(delta) {
