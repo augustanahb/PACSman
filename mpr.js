@@ -246,52 +246,83 @@ function cranialBoneDice(volume, center, normal) {
   return total ? overlap / total : null;
 }
 
-function fitCranialLandmarks(volume, points) {
-  const [planum, occiput, center, petrousRight, petrousLeft, roofRight, roofLeft] = points;
-  const { spacing: [sy, sx], dz, axes, origin } = volume.geometry;
-  const signs = [Math.sign(axes[0]), Math.sign(axes[4]), 1];
-  const subtract = (a, b) => a.map((value, i) => value - b[i]);
-  const unit = vector => {
-    const length = Math.hypot(...vector);
-    return length > 1e-6 ? vector.map(value => value / length) : null;
+function estimateCranialAlignment(volume, position) {
+  const { cols, rows, spacing: [sy, sx], dz, axes, origin } = volume.geometry;
+  const sign = [Math.sign(axes[0]), Math.sign(axes[4]), 1];
+  const cuts = [];
+  // Use broad skull cross-sections. Exclude extreme peripheral pixels where
+  // table or support structures can dominate the bone samples.
+  const stride = Math.max(1, Math.round(1.5 / Math.max(sx, sy)));
+  for (let z = 0; z < volume.depth; z += Math.max(1, Math.round(4 / dz))) {
+    const { pixels, slope, intercept } = volume.slices[z];
+    let count = 0, xSum = 0, ySum = 0, xx = 0, yy = 0, xy = 0;
+    for (let y = Math.ceil(rows * .08); y < rows * .92; y += stride) {
+      for (let x = Math.ceil(cols * .08); x < cols * .92; x += stride) {
+        if (pixels[y * cols + x] * slope + intercept < 300) continue;
+        const u = x * sx, v = y * sy;
+        count++;
+        xSum += u;
+        ySum += v;
+        xx += u * u;
+        yy += v * v;
+        xy += u * v;
+      }
+    }
+    if (count < 40) continue;
+    const x = xSum / count, y = ySum / count;
+    const a = xx / count - x * x, b = yy / count - y * y, c = xy / count - x * y;
+    if (a < 25 ** 2 || b < 28 ** 2 || a > 85 ** 2 || b > 95 ** 2) continue;
+    cuts.push({ x, y, z: z * dz, yaw: b - a > 100 ? Math.atan2(2 * c, b - a) / 2 : null });
+  }
+  if (cuts.length < 8 || cuts.at(-1).z - cuts[0].z < 30) return null;
+  const median = values => values.slice().sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  const trend = (samples, axis) => {
+    const slopes = [];
+    for (const [i, a] of samples.entries()) {
+      for (const b of samples.slice(i + 1)) {
+        if (b.z - a.z >= 12) slopes.push((b[axis] - a[axis]) / (b.z - a.z));
+      }
+    }
+    return median(slopes);
   };
-  const direction = (vector, axis) => vector.map(value => vector[axis] * signs[axis] < 0 ? -value : value);
-  const anteriorPosterior = subtract(occiput, planum);
-  // Three midline points define their least-squares plane exactly.
-  const midlineNormal = mprCross(anteriorPosterior, subtract(center, planum));
-  const pairs = [subtract(petrousLeft, petrousRight), subtract(roofLeft, roofRight)];
-  if (Math.hypot(...anteriorPosterior) < 25 || Math.hypot(...midlineNormal) < 100 ||
-      pairs.some(vector => vector[0] * signs[0] < 20)) return null;
-  const rollEstimates = pairs.map(([x, , z]) => -Math.atan2(z, x * signs[0]) * 180 / Math.PI);
-  const lateral = direction(unit(midlineNormal), 0);
-  const posterior = direction(unit(anteriorPosterior), 1);
-  const bilateralRoll = rollEstimates.reduce((sum, angle) => sum + angle, 0) / 2 * Math.PI / 180;
-  const roll = (-Math.asin(lateral[2]) + bilateralRoll) / 2;
-  const yaw = Math.atan2(lateral[1] * signs[1], lateral[0] * signs[0]);
-  const left = [Math.cos(roll) * Math.cos(yaw) * signs[0], Math.cos(roll) * Math.sin(yaw) * signs[1], -Math.sin(roll)];
-  const ap = unit(posterior.map((value, i) => value - mprDot(posterior, left) * left[i]));
-  if (!ap) return null;
-  const superior = direction(unit(mprCross(left, ap)), 2);
-  const correction = {
-    roll: roll * 180 / Math.PI,
-    pitch: Math.atan2(ap[2], superior[2]) * 180 / Math.PI,
-    yaw: yaw * 180 / Math.PI,
-  };
+  const xSlope = trend(cuts, "x"), ySlope = trend(cuts, "y");
+  const axialAngles = cuts.flatMap(cut => cut.yaw === null ? [] : [cut.yaw]);
+  if (!Number.isFinite(xSlope) || !Number.isFinite(ySlope) || axialAngles.length < 4) return null;
+  const yaw = -median(axialAngles) * sign[0] * sign[1];
+  const pitch = Math.atan2(-ySlope * sign[1], 1);
+  const roll = Math.atan2(xSlope * sign[0], 1);
+  const degrees = radians => radians * 180 / Math.PI;
+  const correction = { roll: degrees(roll), pitch: degrees(pitch), yaw: degrees(yaw) };
+  const cos = Math.cos, sin = Math.sin;
+  const left = [cos(roll) * cos(yaw), cos(roll) * sin(yaw), -sin(roll)];
+  const posterior = [cos(yaw) * sin(roll) * sin(pitch) - sin(yaw) * cos(pitch),
+    sin(yaw) * sin(roll) * sin(pitch) + cos(yaw) * cos(pitch), cos(roll) * sin(pitch)];
+  const superior = mprCross(left, posterior);
+  const basis = [left, posterior, superior].map(axis => axis.map((value, i) => value * sign[i]));
+  const centerZ = Math.max(cuts[0].z, Math.min(cuts.at(-1).z, position * dz));
+  const center = [median(cuts.map(cut => cut.x + xSlope * (centerZ - cut.z))),
+    median(cuts.map(cut => cut.y + ySlope * (centerZ - cut.z))), centerZ];
   const before = cranialBoneDice(volume, center, [1, 0, 0]);
-  const after = cranialBoneDice(volume, center, left);
+  const after = cranialBoneDice(volume, center, basis[0]);
   const issues = [];
-  if (Object.values(correction).some(value => Math.abs(value) > 20)) issues.push("rotation exceeds 20°");
-  if (Math.abs(rollEstimates[0] - rollEstimates[1]) > 2) issues.push("bilateral roll estimates differ by more than 2°");
+  if (Object.values(correction).some(angle => Math.abs(angle) > 20)) issues.push("rotation exceeds 20°");
+  const middle = Math.floor(cuts.length / 2);
+  for (const axis of ["x", "y"]) {
+    const lower = degrees(Math.atan(trend(cuts.slice(0, middle), axis)));
+    const upper = degrees(Math.atan(trend(cuts.slice(middle), axis)));
+    if (!Number.isFinite(lower) || !Number.isFinite(upper) || Math.abs(lower - upper) > 3) {
+      issues.push((axis === "x" ? "roll" : "pitch") + " estimates disagree across skull levels");
+    }
+  }
   if (before === null || after === null || after <= before) issues.push("bone Dice did not improve");
   const frame = makeObliqueMpr(volume, { x: center[0] / sx, y: center[1] / sy, z: center[2] / dz });
-  const basis = [left, ap, superior];
   for (const view of Object.values(frame.views)) {
     for (const key of ["h", "v", "n"]) {
       const vector = view[key];
-      view[key] = basis[0].map((_, i) => basis.reduce((sum, axis, j) => sum + axis[i] * vector[j] * signs[j], 0));
+      view[key] = basis[0].map((_, i) => basis.reduce((sum, axis, j) => sum + axis[i] * vector[j] * sign[j], 0));
     }
   }
-  return { frame, correction, center: center.map((value, i) => origin[i] + value * signs[i]), before, after, issues };
+  return { frame, correction, center: center.map((value, i) => origin[i] + value * sign[i]), before, after, issues };
 }
 function obliqueMprImage(volume, frame, plane, revision, preview = false) {
   const { slices, min, max, reference, geometry, depth } = volume;
