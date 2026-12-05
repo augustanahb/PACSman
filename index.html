@@ -5,23 +5,41 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman</title>
 <link rel="icon" type="image/png" href="./favicon.png">
-<link rel="stylesheet" href="./style.css?v=enhance">
+<link rel="stylesheet" href="./style.css?v=sharpen-drag">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
 <script defer src="./local-import.js?v=series-first"></script>
 <script defer src="./mpr.js"></script>
-<script defer src="./viewer.js?v=enhance"></script>
+<script defer src="./viewer.js?v=sharpen-drag"></script>
 <script defer src="./reference.js?v=anatomical-order"></script>
 </head>
 <body>
 <svg class="enhance-filters" width="0" height="0" aria-hidden="true">
-  <filter id="pacs-sharpen" color-interpolation-filters="sRGB">
-    <feConvolveMatrix order="3" kernelMatrix="0 -.18 0 -.18 1.72 -.18 0 -.18 0" edgeMode="duplicate" preserveAlpha="true"/>
+  <filter id="pacs-enhance-1" color-interpolation-filters="sRGB">
+    <feConvolveMatrix order="3" kernelMatrix="0 -0.06 0 -0.06 1.24 -0.06 0 -0.06 0" edgeMode="duplicate" preserveAlpha="true"/>
   </filter>
-  <filter id="pacs-soften" color-interpolation-filters="sRGB">
-    <feConvolveMatrix order="3" kernelMatrix="1 2 1 2 4 2 1 2 1" divisor="16" edgeMode="duplicate" preserveAlpha="true"/>
+  <filter id="pacs-enhance--1" color-interpolation-filters="sRGB">
+    <feConvolveMatrix order="3" kernelMatrix="0 0.045 0 0.045 0.82 0.045 0 0.045 0" edgeMode="duplicate" preserveAlpha="true"/>
+  </filter>
+  <filter id="pacs-enhance-2" color-interpolation-filters="sRGB">
+    <feConvolveMatrix order="3" kernelMatrix="0 -0.12 0 -0.12 1.48 -0.12 0 -0.12 0" edgeMode="duplicate" preserveAlpha="true"/>
+  </filter>
+  <filter id="pacs-enhance--2" color-interpolation-filters="sRGB">
+    <feConvolveMatrix order="3" kernelMatrix="0 0.09 0 0.09 0.64 0.09 0 0.09 0" edgeMode="duplicate" preserveAlpha="true"/>
+  </filter>
+  <filter id="pacs-enhance-3" color-interpolation-filters="sRGB">
+    <feConvolveMatrix order="3" kernelMatrix="0 -0.18 0 -0.18 1.72 -0.18 0 -0.18 0" edgeMode="duplicate" preserveAlpha="true"/>
+  </filter>
+  <filter id="pacs-enhance--3" color-interpolation-filters="sRGB">
+    <feConvolveMatrix order="3" kernelMatrix="0 0.135 0 0.135 0.46 0.135 0 0.135 0" edgeMode="duplicate" preserveAlpha="true"/>
+  </filter>
+  <filter id="pacs-enhance-4" color-interpolation-filters="sRGB">
+    <feConvolveMatrix order="3" kernelMatrix="0 -0.24 0 -0.24 1.96 -0.24 0 -0.24 0" edgeMode="duplicate" preserveAlpha="true"/>
+  </filter>
+  <filter id="pacs-enhance--4" color-interpolation-filters="sRGB">
+    <feConvolveMatrix order="3" kernelMatrix="0 0.18 0 0.18 0.28 0.18 0 0.18 0" edgeMode="duplicate" preserveAlpha="true"/>
   </filter>
 </svg>
 <header>
@@ -148,6 +166,10 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="6"/></svg>
     <small>Ellipse <kbd>E</kbd></small>
   </button>
+  <button id="enhance" class="shortcut-tool" type="button" disabled aria-label="Sharpen" aria-keyshortcuts="H" aria-pressed="false" title="Sharpen (H). Drag up to sharpen or down to soften.">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 4-4 4 2 4-7 4-3M4 20h16"/></svg>
+    <small>Sharpen <kbd>H</kbd></small>
+  </button>
 </div>
 <div class="tool-group" role="group" aria-label="Display controls">
   <div class="window-preset-control">
@@ -162,17 +184,6 @@
   <button id="zoomIn" type="button" disabled aria-label="Zoom in" title="Zoom in">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10h4m-2-2v4m5 3 5 5m-3-10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></svg>
   </button>
-  <div class="enhance-control">
-    <button id="enhance" class="shortcut-tool" type="button" disabled aria-label="Enhance" aria-keyshortcuts="H" aria-expanded="false" aria-controls="enhance-options" title="Enhance (H)">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 4-4 4 2 4-7 4-3M4 20h16"/></svg>
-      <small>Enhance <kbd>H</kbd></small>
-    </button>
-    <div id="enhance-options" role="group" aria-label="Image enhancement" hidden>
-      <button type="button" data-enhance="original" aria-pressed="true">Original</button>
-      <button type="button" data-enhance="sharpen" aria-pressed="false">Sharpen</button>
-      <button type="button" data-enhance="soften" aria-pressed="false">Soften</button>
-    </div>
-  </div>
   <button id="invert" type="button" disabled aria-label="Invert" title="Invert">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5z"/><path d="M5 19 19 5v14z" fill="currentColor" stroke="none"/></svg>
   </button>
