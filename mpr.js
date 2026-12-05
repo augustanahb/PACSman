@@ -246,7 +246,42 @@ function cranialBoneDice(volume, center, normal) {
   return total ? overlap / total : null;
 }
 
-function estimateCranialAlignment(volume, position) {
+function estimateSellarRoof(volume, anchor, basis) {
+  const { cols, rows, spacing: [sy, sx], dz } = volume.geometry;
+  const toVolume = (lateral, posterior, superior) => anchor.map((value, i) =>
+    value + lateral * basis[0][i] + posterior * basis[1][i] + superior * basis[2][i]);
+  const hu = (lateral, posterior, superior) => {
+    const [x, y, z] = toVolume(lateral, posterior, superior);
+    const col = Math.round(x / sx), row = Math.round(y / sy), cut = Math.round(z / dz);
+    if (col < 0 || col >= cols || row < 0 || row >= rows || cut < 0 || cut >= volume.depth) return NaN;
+    const { pixels, slope, intercept } = volume.slices[cut];
+    return pixels[row * cols + col] * slope + intercept;
+  };
+  let best = [], run = [];
+  for (let ap = -36; ap <= 12; ap += 2) {
+    let roof;
+    for (let z = -10; z >= -78; z -= 1) {
+      // Follow bone over a sustained midline air pocket and require support
+      // at both sides of the midline to avoid isolated bright pixels.
+      const supported = [-4, 0, 4].every(x =>
+        Math.max(hu(x, ap, z), hu(x, ap, z + 1)) >= 300 &&
+        [-2, -5, -8].every(offset => hu(x, ap, z + offset) <= -350));
+      if (supported) {
+        roof = { ap, z };
+        break;
+      }
+    }
+    if (!roof || (run.length && Math.abs(run.at(-1).z - roof.z) > 4)) run = [];
+    if (!roof) continue;
+    run.push(roof);
+    if (run.length > best.length) best = run.slice();
+  }
+  if (best.length < 5 || best.at(-1).ap === 12 || best[0].ap === -36) return null;
+  const { ap, z } = best[Math.floor(best.length * .7)];
+  return toVolume(0, ap, z + 2);
+}
+
+function estimateCranialAlignment(volume) {
   const { cols, rows, spacing: [sy, sx], dz, axes, origin } = volume.geometry;
   const sign = [Math.sign(axes[0]), Math.sign(axes[4]), 1];
   const cuts = [];
@@ -299,12 +334,15 @@ function estimateCranialAlignment(volume, position) {
     sin(yaw) * sin(roll) * sin(pitch) + cos(yaw) * cos(pitch), cos(roll) * sin(pitch)];
   const superior = mprCross(left, posterior);
   const basis = [left, posterior, superior].map(axis => axis.map((value, i) => value * sign[i]));
-  const centerZ = Math.max(cuts[0].z, Math.min(cuts.at(-1).z, position * dz));
-  const center = [median(cuts.map(cut => cut.x + xSlope * (centerZ - cut.z))),
+  const centerZ = median(cuts.map(cut => cut.z));
+  const vaultCenter = [median(cuts.map(cut => cut.x + xSlope * (centerZ - cut.z))),
     median(cuts.map(cut => cut.y + ySlope * (centerZ - cut.z))), centerZ];
-  const before = cranialBoneDice(volume, center, [1, 0, 0]);
-  const after = cranialBoneDice(volume, center, basis[0]);
+  const sellarRoof = estimateSellarRoof(volume, vaultCenter, basis);
+  const center = sellarRoof ?? vaultCenter;
+  const before = cranialBoneDice(volume, vaultCenter, [1, 0, 0]);
+  const after = cranialBoneDice(volume, vaultCenter, basis[0]);
   const issues = [];
+  if (!sellarRoof) issues.push("sellar roof could not be located");
   if (Object.values(correction).some(angle => Math.abs(angle) > 20)) issues.push("rotation exceeds 20°");
   const middle = Math.floor(cuts.length / 2);
   for (const axis of ["x", "y"]) {
@@ -322,7 +360,7 @@ function estimateCranialAlignment(volume, position) {
       view[key] = basis[0].map((_, i) => basis.reduce((sum, axis, j) => sum + axis[i] * vector[j] * sign[j], 0));
     }
   }
-  return { frame, correction, center: center.map((value, i) => origin[i] + value * sign[i]), before, after, issues };
+  return { frame, correction, center: sellarRoof && center.map((value, i) => origin[i] + value * sign[i]), before, after, issues };
 }
 function obliqueMprImage(volume, frame, plane, revision, preview = false) {
   const { slices, min, max, reference, geometry, depth } = volume;

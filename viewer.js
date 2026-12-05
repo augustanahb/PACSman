@@ -1686,7 +1686,9 @@ function start() {
     const { frame, correction, center, before, after, issues } = result;
     const degrees = Object.entries(correction).map(([axis, angle]) => axis + " " + angle.toFixed(1) + "°").join(", ");
     const dice = [before, after].map(score => score?.toFixed(3) ?? "unavailable").join(" → ");
-    const report = degrees + ". Center LPS (" + center.map(value => value.toFixed(1)).join(", ") + ") mm. Bone Dice " + dice + ".";
+    const location = center ? "Estimated sellar center LPS (" + center.map(value => value.toFixed(1)).join(", ") + ") mm."
+      : "Estimated sellar center unavailable.";
+    const report = degrees + ". " + location + " Bone Dice " + dice + ".";
     if (issues.length) {
       alignmentStatus.textContent = "Low confidence. " + report + " Review required (" + issues.join(", ") + ").";
       return;
@@ -1714,7 +1716,7 @@ function start() {
           : "This head CT needs a reconstructable MPR volume.";
         return;
       }
-      applyCranialAlignment(estimateCranialAlignment(volume, index));
+      applyCranialAlignment(estimateCranialAlignment(volume));
       return;
     }
     if (registrationJob || autoAlign.getAttribute("aria-pressed") === "true") {
