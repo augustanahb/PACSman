@@ -114,6 +114,15 @@ header { position: relative; z-index: 5; }
 .viewport-patient { top: .4rem; left: .45rem; max-width: 45%; }
 .viewport-upper-right { position: absolute; top: .4rem; right: .45rem; z-index: 2; max-width: 45%; text-align: right; pointer-events: none; }
 .viewport-upper-right .viewport-study { position: static; }
+.viewport-enhancement {
+  display: none;
+  padding: .1rem .25rem;
+  color: var(--text);
+  font: 11px/1.2 ui-monospace, Consolas, monospace;
+  text-shadow: 0 1px 2px #000, 0 0 3px #000;
+}
+.imaging-surface.has-image ~ .viewport-upper-right .viewport-enhancement { display: block; }
+
 .pane-main .imaging-surface.has-image ~ .viewport-upper-right .viewport-study,
 .grid-pane.compare-axial .imaging-surface.has-image ~ .viewport-upper-right .viewport-study { display: block; }
 .viewport-upper-right label { display: none; color: #9fd8e5; background: #080808db; font: 11px/1.2 ui-monospace, Consolas, monospace; border-radius: .3rem; padding: .12rem .25rem; }

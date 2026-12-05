@@ -207,7 +207,10 @@ function start() {
     thickness.step = "any";
     thickness.setAttribute("aria-label", plane + " thickness in millimeters");
     thicknessLabel.append("Thickness ", thickness, " mm");
-    upperRight.append(study, thicknessLabel);
+    const enhancement = document.createElement("div");
+    enhancement.className = "viewport-enhancement";
+    enhancement.textContent = "IE 0.00";
+    upperRight.append(study, enhancement, thicknessLabel);
     thickness.addEventListener("change", () => setThickness(surface, thickness.valueAsNumber));
     thickness.addEventListener("keydown", event => {
       if (event.key === "Enter") {
@@ -266,7 +269,7 @@ function start() {
     });
     display.prepend(projection);
     pane.append(patient, upperRight, count, display);
-    return { pane, plane, patient, study, count, display, projection, fields, thicknessLabel, thickness };
+    return { pane, plane, patient, study, count, display, projection, fields, thicknessLabel, thickness, enhancement };
   });
   const displayBySurface = new Map(surfaces.map((surface, i) => [surface, overlay[i]]));
   let studyMetadata = null;
@@ -877,7 +880,7 @@ function start() {
 
   function clearViewer() {
     clearMprCache();
-    for (const surface of surfaces) delete surface.dataset.enhance;
+    for (const surface of surfaces) setEnhancement(surface, 0);
     measurements.clear();
     clearVolumeSession();
     selectedMeasurement = undefined;
@@ -1899,6 +1902,13 @@ function start() {
     }, 140);
   }
 
+  function setEnhancement(surface, strength) {
+    if (Number(surface.dataset.enhance ?? 0) === strength) return;
+    if (strength === 0) delete surface.dataset.enhance;
+    else surface.dataset.enhance = String(strength);
+    displayBySurface.get(surface).enhancement.textContent = "IE " + (strength / 4).toFixed(2);
+  }
+
   function changeViewport(change, surface = activeSurface) {
     if (!core.getImage(surface)) return;
     const settings = core.getViewport(surface);
@@ -2819,7 +2829,7 @@ function start() {
   byId("invert").onclick = () => changeViewport(v => { v.invert = !v.invert; });
   byId("reset").onclick = () => {
     const resetSurfaces = volume ? mprSurfaces : [activeSurface];
-    for (const surface of resetSurfaces) delete surface.dataset.enhance;
+    for (const surface of resetSurfaces) setEnhancement(surface, 0);
     if (oblique && volume) resetPlanes();
     if (volume) {
       for (const surface of mprSurfaces) core.reset(surface);
@@ -3028,10 +3038,8 @@ function start() {
         queueDragZoom(dragging, dy);
       } else if (dragging.mode === "enhance") {
         dragging.enhanceStart ??= Number(surface.dataset.enhance ?? 0);
-        const delta = Math.trunc((dragging.start.y - event.clientY) / 14);
-        const strength = Math.max(-4, Math.min(4, dragging.enhanceStart + delta));
-        if (strength === 0) delete surface.dataset.enhance;
-        else if (surface.dataset.enhance !== String(strength)) surface.dataset.enhance = String(strength);
+        const delta = Math.trunc((dragging.start.y - event.clientY) / 6);
+        setEnhancement(surface, Math.max(-4, Math.min(4, dragging.enhanceStart + delta)));
       } else if (dragging.mode === "rotate-image") {
         const center = dragging.rotationCenter;
         const angle = Math.atan2(event.clientY - center.y, event.clientX - center.x);
