@@ -1458,6 +1458,7 @@ function start() {
     registrationJob?.cancel?.();
     registrationJob = undefined;
     comparison?.registrations?.clear();
+    if (autoAlign.getAttribute("aria-pressed") === "true") syncScroll.setAttribute("aria-pressed", "false");
     autoAlign.setAttribute("aria-pressed", "false");
     alignmentStatus.textContent = "";
   }
@@ -1666,7 +1667,7 @@ function start() {
     const matched = registered ? alignFrom(source, true) : sameFrame;
     if (matched) {
       autoAlign.setAttribute("aria-pressed", "true");
-      syncScroll.setAttribute("aria-pressed", "false");
+      syncScroll.setAttribute("aria-pressed", "true");
     }
     alignmentStatus.textContent = registered && matched
       ? (session.vertebralAlignment
@@ -1712,10 +1713,8 @@ function start() {
 
   syncScroll.addEventListener("click", () => {
     const enabled = syncScroll.getAttribute("aria-pressed") !== "true";
-    if (enabled) {
-      stopAutoAlignment();
-      resetSyncPositions();
-    }
+    stopAutoAlignment();
+    if (enabled) resetSyncPositions();
     syncScroll.setAttribute("aria-pressed", String(enabled));
   });
 
