@@ -2,20 +2,21 @@
 
 {
   const menu = document.getElementById("reference-menu");
-  const open = document.getElementById("open-anatomy-reference");
+  const choices = [...menu.querySelectorAll("[data-reference]")];
   const close = document.getElementById("close-reference");
   const pane = document.getElementById("reference-pane");
   const stack = document.getElementById("reference-stack");
   const image = document.getElementById("reference-image");
   const counter = document.getElementById("reference-counter");
   const error = document.getElementById("reference-error");
-  // The source filenames interleave two paths from the middle of the stack.
-  // Image 93 is the first anatomical slice (Radiopaedia image 31432500).
-  const sliceFiles = [
-    ...Array.from({ length: 47 }, (_, i) => 93 - i * 2),
-    ...Array.from({ length: 46 }, (_, i) => 2 + i * 2),
-  ];
-  const sliceCount = sliceFiles.length;
+  const title = document.getElementById("reference-title");
+  const author = document.getElementById("reference-author");
+  const source = document.getElementById("reference-source");
+  const references = {
+    bronchopulmonary: { author: "Peter Jenvey", case: "54511", slices: 93 },
+    liver: { author: "Jeffrey Hocking", case: "45972", slices: 27 },
+  };
+  let active;
   let current = 1;
   let displayed = 0;
   let frame;
@@ -23,23 +24,28 @@
 
   function showSlide() {
     frame = undefined;
-    if (displayed === current) return;
+    if (!active || pane.hidden || displayed === current) return;
     displayed = current;
-    counter.textContent = current + " / " + sliceCount;
-    image.alt = "Annotated bronchopulmonary segments CT slice " + current;
+    counter.textContent = current + " / " + active.slices;
+    image.alt = active.title + " annotated CT slice " + current;
     error.hidden = true;
-    image.src = "./bronchopulmonary-" + String(sliceFiles[current - 1]).padStart(3, "0") + ".png";
+    // NC Commons numbers each of these stacks from the midpoint in alternating directions.
+    const midpoint = (active.slices + 1) / 2;
+    const file = current <= midpoint ? active.slices + 2 - current * 2 : (current - midpoint) * 2;
+    image.src = active.prefix + String(file).padStart(3, "0") + ".png";
   }
 
   function step(delta) {
-    current = Math.max(1, Math.min(sliceCount, current + delta));
+    current = Math.max(1, Math.min(active.slices, current + delta));
     frame ??= requestAnimationFrame(showSlide);
   }
 
   function setOpen(visible) {
     menu.open = false;
     pane.hidden = !visible;
-    open.setAttribute("aria-pressed", String(visible));
+    for (const choice of choices) {
+      choice.setAttribute("aria-pressed", String(visible && choice.dataset.reference === active.key));
+    }
     if (visible) {
       showSlide();
       stack.focus({ preventScroll: true });
@@ -48,7 +54,20 @@
     }
   }
 
-  open.onclick = () => setOpen(pane.hidden);
+  for (const choice of choices) {
+    choice.onclick = () => {
+      const key = choice.dataset.reference;
+      if (active?.key !== key) {
+        active = { ...references[key], key, title: choice.textContent.trim(), prefix: choice.dataset.imagePrefix };
+        title.textContent = active.title;
+        author.textContent = active.author;
+        source.href = "https://radiopaedia.org/cases/" + active.case;
+        current = 1;
+        displayed = 0;
+      }
+      setOpen(true);
+    };
+  }
   close.onclick = () => setOpen(false);
   image.addEventListener("load", () => { error.hidden = true; });
   image.addEventListener("error", () => { error.hidden = false; });
@@ -73,7 +92,7 @@
     if (drag?.id === event.pointerId) drag = undefined;
   });
   stack.addEventListener("keydown", event => {
-    const delta = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10, Home: -sliceCount, End: sliceCount }[event.key];
+    const delta = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10, Home: -active.slices, End: active.slices }[event.key];
     if (!delta && event.key !== "Escape") return;
     event.preventDefault();
     if (delta) step(delta);

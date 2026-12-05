@@ -270,15 +270,17 @@ header { position: relative; z-index: 5; }
 .verify-row { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
 .dialog-actions { position: sticky; bottom: 0; z-index: 2; display: flex; justify-content: flex-end; gap: .5rem; padding: .6rem 0 1rem; background: var(--panel); }
 
-header:has(.reference-menu) .toolbar { padding-right: 5.4rem; }
+header:has(.reference-menu) .toolbar { padding-right: 6.4rem; }
 header .reference-menu { position: absolute; right: .45rem; top: 50%; transform: translateY(-50%); }
-.reference-menu summary { padding-inline: .4rem; }
+.reference-menu summary { display: flex; align-items: center; gap: .25rem; padding-inline: .4rem; }
+.reference-menu summary svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
 @media (max-width: 780px) {
   header:has(.reference-menu) .toolbar { padding-right: .35rem; }
   header .reference-menu { top: .25rem; transform: none; }
 }
 .reference-menu .menu-panel { right: 0; left: auto; width: max-content; padding: .3rem; }
-.toolbar #open-anatomy-reference { width: auto; padding-inline: .5rem; }
+.toolbar #reference-options button { display: block; width: 100%; padding-inline: .5rem; text-align: left; border-color: transparent; }
+.toolbar #reference-options button:hover, .toolbar #reference-options button[aria-pressed="true"] { border-color: var(--accent); }
 #reference-pane { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-column: 2; grid-row: 1; }
 .image-stage:not([data-layout]):has(#reference-pane:not([hidden])) {
   grid-template-columns: minmax(0, 2.15fr) repeat(2, minmax(0, .5fr));
