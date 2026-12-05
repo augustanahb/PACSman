@@ -177,15 +177,21 @@ function findVertebralOffset(fixed, moving) {
     if (Number.isFinite(bestAtLevel)) candidates.push({ level, score: bestAtLevel });
   }
   candidates.sort((first, second) => second.score - first.score);
-  const best = candidates[0];
-  if (!best || best.score < .61) return null;
-  const alternative = candidates.find(candidate => Math.abs(candidate.level - best.level) >= 13);
-  if (alternative && best.score - alternative.score < .085) return null;
+  const peak = candidates[0];
+  if (!peak || peak.score < .22) return null;
+  const alternative = candidates.find(candidate => Math.abs(candidate.level - peak.level) >= 13);
+  const ambiguous = alternative && peak.score - alternative.score < .085;
+  const startingLevel = moving.anchor - moving.origin[2];
+  const best = ambiguous
+    ? candidates.filter(candidate => candidate.score >= Math.max(.22, peak.score - .06))
+      .reduce((nearest, candidate) =>
+        Math.abs(candidate.level - startingLevel) < Math.abs(nearest.level - startingLevel) ? candidate : nearest, peak)
+    : peak;
   return {
     matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 0],
     fixedCenter: [0, 0, fixed.origin[2] + anchor * fixedStep],
     movingCenter: [0, 0, moving.origin[2] + best.level],
-    vertebral: true, score: best.score,
+    vertebral: true, approximate: !!ambiguous || best.score < .61, score: best.score,
   };
 }
 

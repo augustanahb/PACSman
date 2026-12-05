@@ -1523,6 +1523,7 @@ function start() {
 
   async function registerFollowups(source, session, job) {
     session.vertebralAlignment = false;
+    session.approximateAlignment = false;
     const sourceColumn = session.byPane.get(source);
     const fixed = sourceColumn.states[0];
     const regions = registrationRegions(fixed);
@@ -1549,7 +1550,7 @@ function start() {
       if (!current()) break;
       const moving = await boneMask(column.states[0], current, regional);
       if (!current()) break;
-      const worker = new Worker(new URL("./registration-worker.js?v=sagittal-spine", document.baseURI));
+      const worker = new Worker(new URL("./registration-worker.js?v=best-overlap", document.baseURI));
       job.worker = worker;
       try {
         const transform = await new Promise((resolve, reject) => {
@@ -1561,6 +1562,7 @@ function start() {
         if (current() && transform) {
           session.registrations.set(column, transform);
           session.vertebralAlignment ||= !!transform.vertebral;
+          session.approximateAlignment ||= !!transform.approximate;
           registered++;
         }
       } finally {
@@ -1665,13 +1667,18 @@ function start() {
     if (matched) {
       autoAlign.setAttribute("aria-pressed", "true");
       syncScroll.setAttribute("aria-pressed", "false");
+    } else if (!syncScroll.disabled) {
+      resetSyncPositions();
+      syncScroll.setAttribute("aria-pressed", "true");
     }
-    alignmentStatus.textContent = registered
-      ? (session.vertebralAlignment ? "Approximate vertebral match. Verify the level in both panes."
+    alignmentStatus.textContent = registered && matched
+      ? (session.vertebralAlignment
+        ? (session.approximateAlignment ? "Tentative sagittal match. Verify the vertebral level." : "Approximate sagittal match. Verify the vertebral level.")
         : "Rigid CT match. Verify matching anatomy across panes.")
       : sameFrame ? "Aligned by DICOM position. Unmatched series were skipped."
-      : failed ? "Could not complete follow-up CT registration."
-      : "No reliable match. Choose overlapping CT series of the same patient and center both near the same anatomy.";
+      : syncScroll.disabled ? "Select two scrollable series to link their slices."
+      : failed ? "Registration unavailable. Sync is using the current slice positions."
+      : "No usable sagittal overlap. Sync is using the current slice positions.";
   };
 
   function syncComparison(source, delta) {
