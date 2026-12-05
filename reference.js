@@ -15,7 +15,7 @@
   const author = document.getElementById("reference-author");
   const source = document.getElementById("reference-source");
   const references = {
-    bronchopulmonary: { author: "Peter Jenvey", case: "54511", slices: 93 },
+    bronchopulmonary: { author: "Peter Jenvey", case: "54511", slices: 93, reverseNumbering: true },
     liver: { author: "Jeffrey Hocking", case: "45972", slices: 27 },
   };
   const selectedReferences = new Map();
@@ -38,7 +38,10 @@
   function sliceUrl(reference, slice) {
     // NC Commons numbers each of these stacks from the midpoint in alternating directions.
     const midpoint = (reference.slices + 1) / 2;
-    const file = slice <= midpoint ? reference.slices + 2 - slice * 2 : (slice - midpoint) * 2;
+    const topToBottom = reference.reverseNumbering ? reference.slices + 1 - slice : slice;
+    const file = topToBottom <= midpoint
+      ? reference.slices + 2 - topToBottom * 2
+      : (topToBottom - midpoint) * 2;
     return reference.prefix + String(file).padStart(3, "0") + ".png";
   }
 
