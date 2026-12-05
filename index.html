@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman</title>
 <link rel="icon" type="image/png" href="./favicon.png">
-<link rel="stylesheet" href="./style.css?v=compare-selection">
+<link rel="stylesheet" href="./style.css?v=sidebar-controls">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
 <script defer src="./local-import.js?v=series-first"></script>
 <script defer src="./mpr.js"></script>
-<script defer src="./viewer.js?v=compare-selection"></script>
+<script defer src="./viewer.js?v=sidebar-controls"></script>
 <script defer src="./reference.js?v=preload"></script>
 </head>
 <body>
@@ -148,10 +148,6 @@
     </button>
     <div id="window-preset-options" role="group" aria-label="Window presets" hidden></div>
   </div>
-  <button id="sync-scroll" class="shortcut-tool" type="button" disabled aria-pressed="false" title="Sync scrolling across compared series">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 13a4 4 0 0 0 6 .5l4-4a4 4 0 0 0-6-5l-2 2m6 4a4 4 0 0 0-6-.5l-4 4a4 4 0 0 0 6 5l2-2"/></svg>
-    <small>Sync</small>
-  </button>
   <button id="zoomOut" type="button" disabled aria-label="Zoom out" title="Zoom out">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10h4m3 5 5 5m-3-10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></svg>
   </button>
@@ -165,14 +161,10 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v5m0 10v5M2 12h5m10 0h5m-5 0a5 5 0 1 1-10 0 5 5 0 0 1 10 0z"/></svg>
   </button>
 </div>
-<div class="tool-group toolbar-end" role="group" aria-label="Clear and reset">
+<div class="tool-group toolbar-end" role="group" aria-label="Annotations">
   <button id="delete-measurement" class="shortcut-tool" type="button" disabled aria-label="Clear all annotations" aria-keyshortcuts="Shift+Backspace" title="Clear all annotations">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16m-14 0 1 13h10l1-13M9 7V4h6v3m-5 4v5m4-5v5"/></svg>
     <small>Clear</small>
-  </button>
-  <button id="reset" class="shortcut-tool" type="button" disabled aria-label="Reset view" aria-keyshortcuts="Shift+R" title="Reset view">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v5h5M4 9a8 8 0 1 1 .8 8.5"/></svg>
-    <small>Reset</small>
   </button>
   <details class="menu reference-menu" id="reference-menu">
     <summary aria-controls="reference-options">
@@ -189,6 +181,7 @@
 </header>
 <main>
 <section class="worklist" aria-label="Studies and series">
+<div class="series-sidebar-content">
 <p id="study-empty">No studies open</p>
 <section id="patient-summary" class="patient-summary" aria-label="Patient and study details" hidden>
   <h2 id="patient-name"></h2>
@@ -198,10 +191,24 @@
     <dl id="patient-details"></dl>
   </details>
 </section>
-<p id="import-status" role="status"></p>
-<button id="compare-series" type="button" title="Ctrl-click series to select them for comparison" hidden disabled>Compare</button>
+<div class="series-actions" role="group" aria-label="Series controls">
+  <button id="compare-series" type="button" title="Ctrl-click series to select them for comparison" hidden disabled>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/></svg>
+    <span>Compare</span>
+  </button>
+  <button id="sync-scroll" class="shortcut-tool" type="button" disabled aria-pressed="false" title="Sync scrolling across compared series">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 13a4 4 0 0 0 6 .5l4-4a4 4 0 0 0-6-5l-2 2m6 4a4 4 0 0 0-6-.5l-4 4a4 4 0 0 0 6 5l2-2"/></svg>
+    <small>Sync</small>
+  </button>
+  <button id="reset" class="shortcut-tool" type="button" disabled aria-label="Reset view" aria-keyshortcuts="Shift+R" title="Reset view">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v5h5M4 9a8 8 0 1 1 .8 8.5"/></svg>
+    <small>Reset</small>
+  </button>
+</div>
 <ul id="series-list" aria-label="DICOM series"></ul>
 <select id="series" hidden></select>
+</div>
+<p id="import-status" role="status"></p>
 </section>
 <section class="viewer" aria-label="Image viewer">
 <div class="image-stage" id="drop-zone">

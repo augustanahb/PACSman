@@ -26,7 +26,7 @@ h1 { font-size: 13px; font-weight: 680; margin: 0; }
 h2 { margin: 0 0 .55rem; font-size: 12px; font-weight: 650; }
 main { display: grid; flex: 1; grid-template-columns: var(--series-width) minmax(0, 1fr); min-height: 0; }
 .worklist, .viewer { min-width: 0; }
-.worklist { padding: .5rem; overflow: auto; border-right: 1px solid var(--line); background: #121212; }
+.worklist { display: flex; flex-direction: column; min-height: 0; padding: .5rem; border-right: 1px solid var(--line); background: #121212; }
 #import-status:empty, ul:empty { display: none; }
 form, form label { display: grid; gap: .35rem; }
 form { gap: .75rem; }
@@ -204,7 +204,11 @@ header { position: relative; z-index: 5; }
 #study-caption { margin: .2rem 0; font-size: 10px; font-variant-numeric: tabular-nums; }
 .study-details summary { color: var(--muted); font-size: 10px; cursor: pointer; }
 .study-details dl { margin-top: .35rem; font-size: 11px; }
-#compare-series { margin: 0 0 .35rem; min-height: 26px; padding: 0 .55rem; font-size: 11px; }
+.series-sidebar-content { flex: 1; min-height: 0; overflow: auto; }
+.series-actions { display: flex; align-items: center; gap: .25rem; margin-bottom: .35rem; }
+.series-actions:has(#compare-series[hidden]) { display: none; }
+.series-actions button { display: flex; align-items: center; gap: .18rem; min-height: 26px; padding: 0 .35rem; font-size: 11px; white-space: nowrap; }
+.series-actions svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
 #series-list button.is-compare-selected:not(:disabled) { background: #20352e; border-color: var(--accent); }
 #series-list { display: grid; gap: 3px; margin: 0; }
 #series-list button { display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; background: transparent; }
@@ -213,7 +217,7 @@ header { position: relative; z-index: 5; }
 #series-list strong { display: block; overflow-wrap: anywhere; font-size: 11px; font-weight: 580; line-height: 1.2; }
 #series-list span { font-size: 10px; font-variant-numeric: tabular-nums; line-height: 1.2; }
 .series-thumb { width: 55px; height: 55px; border-radius: 3px; background: #050505; }
-#import-status { margin: .25rem .15rem .4rem; font-size: 10px; }
+#import-status { margin: .35rem 0 0; padding-top: .35rem; border-top: 1px solid var(--line); font-size: 10px; }
 #image-status { position: absolute; z-index: 2; left: 50%; bottom: 1rem; transform: translateX(-50%); max-width: 78%; width: max-content; margin: 0; padding: .25rem .5rem; border-radius: .3rem; background: var(--panel); color: var(--text); font-size: 11px; pointer-events: none; }
 .image-stage { min-height: 260px; }
 @media (max-width: 780px) {

@@ -357,7 +357,7 @@ function start() {
     const count = comparisonSelection.size;
     compareSeries.hidden = !groups.some(visibleSeries);
     compareSeries.disabled = count < 2;
-    compareSeries.textContent = count ? "Compare (" + count + ")" : "Compare";
+    compareSeries.querySelector("span").textContent = count ? "Compare (" + count + ")" : "Compare";
     for (const [group, button] of [...seriesList.querySelectorAll("button")].entries()) {
       const picked = comparisonSelection.has(group);
       button.classList.toggle("is-compare-selected", picked);
