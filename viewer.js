@@ -1918,7 +1918,20 @@ function start() {
     kernel.setAttribute("edgeMode", "duplicate");
     kernel.setAttribute("preserveAlpha", "true");
     filter.append(kernel);
-    if (step < 0 && extra > 0) {
+    if (step > 0) {
+      // Deepen shadows and lift upper midtones while preserving the black and white endpoints.
+      const mix = magnitude / 5;
+      const curve = [0, .13, .43, .79, 1]
+        .map((target, index) => (index / 4 + (target - index / 4) * mix).toFixed(4)).join(" ");
+      const transfer = document.createElementNS(svg, "feComponentTransfer");
+      for (const channel of ["R", "G", "B"]) {
+        const component = document.createElementNS(svg, "feFunc" + channel);
+        component.setAttribute("type", "table");
+        component.setAttribute("tableValues", curve);
+        transfer.append(component);
+      }
+      filter.append(transfer);
+    } else if (extra > 0) {
       const blur = document.createElementNS(svg, "feGaussianBlur");
       blur.setAttribute("stdDeviation", String(extra * .45));
       blur.setAttribute("edgeMode", "duplicate");
