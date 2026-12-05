@@ -1485,7 +1485,7 @@ function start() {
       const centerX = (geometry.cols - 1) / 2, centerY = (geometry.rows - 1) / 2;
       const extent = [[centerX - 65 / Math.abs(native[0]), centerX + 65 / Math.abs(native[0])],
         [centerY - 25 / native[1], centerY + 100 / native[1]],
-        [state.index - 65 / native[2], state.index + 65 / native[2]]];
+        [0, dimensions[2] - 1]];
       extent.forEach((bounds, axis) => {
         lower[axis] = Math.max(0, Math.floor(Math.min(...bounds)));
         upper[axis] = Math.min(dimensions[axis], Math.ceil(Math.max(...bounds)) + 1);
@@ -1497,6 +1497,7 @@ function start() {
     const origin = geometry.origin.map((coordinate, axis) => coordinate + native[axis] * lower[axis]);
     const [nx, ny, nz] = size;
     if (nx * ny * nz > 8000000) throw Error("CT is too large for browser registration.");
+    const anchor = geometry.origin[2] + state.index * geometry.dz;
     const mask = new Uint8Array(nx * ny * nz);
     for (let z = 0; z < nz; z++) {
       if (!current()) return null;
@@ -1517,7 +1518,7 @@ function start() {
       }
       if (z % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
-    return { size, spacing, origin, mask };
+    return { size, spacing, origin, mask, anchor };
   }
 
   async function registerFollowups(source, session, job) {
@@ -1538,7 +1539,7 @@ function start() {
     });
     if (!candidates.length) return 0;
     const current = () => registrationJob === job && comparison === session;
-    alignmentStatus.textContent = regional ? "Matching regional bone landmarks…" : "Registering follow-up head CT…";
+    alignmentStatus.textContent = regional ? "Searching vertebral levels across the scans…" : "Registering follow-up head CT…";
     const fixedMask = await boneMask(fixed, current, regional);
     if (!current()) return 0;
     let registered = 0;
@@ -1548,7 +1549,7 @@ function start() {
       if (!current()) break;
       const moving = await boneMask(column.states[0], current, regional);
       if (!current()) break;
-      const worker = new Worker(new URL("./registration-worker.js?v=vertebral-align", document.baseURI));
+      const worker = new Worker(new URL("./registration-worker.js?v=vertebral-search", document.baseURI));
       job.worker = worker;
       try {
         const transform = await new Promise((resolve, reject) => {
@@ -1603,6 +1604,7 @@ function start() {
       point[axis] = coordinate;
       const from = comparison.registrations?.get(sourceColumn);
       const to = comparison.registrations?.get(column);
+      if ((from?.vertebral || to?.vertebral) && axis !== 2) return false;
       const reference = comparison.registrationReference;
       if ((!from && sourceColumn !== reference) || (!to && column !== reference)) return false;
       const fixed = from ? mapRegistration(point, from, true) : point;

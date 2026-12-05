@@ -116,14 +116,67 @@ function vertebralMask(volume) {
   return { ...volume, mask: result };
 }
 
+function vertebralProfile({ size: [nx, ny, nz], spacing, mask }) {
+  const area = Array.from({ length: nz }, (_, z) => {
+    let count = 0;
+    const start = z * nx * ny;
+    for (let i = start; i < start + nx * ny; i++) count += mask[i];
+    return Math.sqrt(count);
+  });
+  const radius = Math.max(2, Math.round(17 / spacing[2]));
+  return area.map((value, z) => {
+    const lo = Math.max(0, z - radius), hi = Math.min(nz - 1, z + radius);
+    let total = 0;
+    for (let i = lo; i <= hi; i++) total += area[i];
+    return value - total / (hi - lo + 1);
+  });
+}
+
+function findVertebralOffset(fixed, moving) {
+  const a = vertebralProfile(fixed), b = vertebralProfile(moving);
+  const fixedStep = fixed.spacing[2], movingStep = moving.spacing[2];
+  const anchor = Math.max(0, Math.min(a.length - 1, (fixed.anchor - fixed.origin[2]) / fixedStep));
+  const radius = Math.ceil(85 / fixedStep);
+  const start = Math.max(0, Math.round(anchor) - radius);
+  const end = Math.min(a.length - 1, Math.round(anchor) + radius);
+  const required = Math.max(Math.ceil(60 / fixedStep), Math.ceil((end - start + 1) * .72));
+  const candidates = [];
+  // Search every sampled level in the other scan, including starting positions well outside the visible pane.
+  for (let level = 0; level < (b.length - 1) * movingStep; level += 1) {
+    let x = 0, y = 0, xx = 0, yy = 0, xy = 0, count = 0;
+    for (let z = start; z <= end; z++) {
+      const index = (level + (z - anchor) * fixedStep) / movingStep;
+      const low = Math.floor(index);
+      if (low < 0 || low + 1 >= b.length) continue;
+      const u = a[z], v = b[low] + (b[low + 1] - b[low]) * (index - low);
+      x += u; y += v; xx += u * u; yy += v * v; xy += u * v; count++;
+    }
+    if (count < required) continue;
+    const varianceX = xx - x * x / count, varianceY = yy - y * y / count;
+    if (Math.min(varianceX, varianceY) < count * .08) continue;
+    const correlation = (xy - x * y / count) / Math.sqrt(varianceX * varianceY);
+    candidates.push({ level, score: correlation * Math.sqrt(count / (end - start + 1)) });
+  }
+  candidates.sort((first, second) => second.score - first.score);
+  const best = candidates[0];
+  if (!best || best.score < .61) return null;
+  const alternative = candidates.find(candidate => Math.abs(candidate.level - best.level) >= 13);
+  if (alternative && best.score - alternative.score < .085) return null;
+  return {
+    matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 0],
+    fixedCenter: [0, 0, fixed.origin[2] + anchor * fixedStep],
+    movingCenter: [0, 0, moving.origin[2] + best.level],
+    vertebral: true, score: best.score,
+  };
+}
+
 self.onmessage = ({ data: { fixed, moving, regional } }) => {
   try {
     let transform;
     if (regional) {
       const fixedSpine = vertebralMask(fixed), movingSpine = vertebralMask(moving);
       if (fixedSpine && movingSpine) {
-        transform = register(fixedSpine, movingSpine);
-        if (transform) transform.vertebral = true;
+        transform = findVertebralOffset(fixedSpine, movingSpine);
       }
     } else transform = register(fixed, moving);
     self.postMessage({ transform });
