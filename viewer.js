@@ -1406,7 +1406,7 @@ function start() {
       .map(state => ({ state, plane: state.view, index: state.index }));
     const current = () => comparison?.columns.includes(column) && column.revision === revision;
     const displayCut = (state, index, image) => {
-      const settings = core.getImage(state.surface) ? core.getViewport(state.surface) : undefined;
+      const settings = comparisonSliceViewport(state.surface, image);
       state.cutIndex = index;
       core.displayImage(state.surface, image, settings);
       if (!settings) core.reset(state.surface);
@@ -1634,12 +1634,14 @@ function start() {
       if (column === sourceColumn) continue;
       const crossDate = !sourceColumn.frame || column.frame !== sourceColumn.frame;
       let matched = false;
-      // Match primary axial panes separately from the lower view.
       for (const state of allPlanes ? sourceColumn.states : [source]) {
         const target = column.states[sourceColumn.states.indexOf(state)];
-        if (alignComparisonPane(state, target, column, crossDate)) {
-          if (allPlanes) matchComparisonImageScale(state.surface, target.surface);
-          matched = true;
+        matched = alignComparisonPane(state, target, column, crossDate) || matched;
+      }
+      if (allPlanes) {
+        for (const [slot, state] of sourceColumn.states.entries()) {
+          const target = column.states[slot];
+          if (target?.view === state.view) matchComparisonImageScale(state.surface, target.surface);
         }
       }
       if (matched) aligned++;
@@ -1648,19 +1650,31 @@ function start() {
     return aligned;
   }
 
+  function imageScaleSpacing(image) {
+    // Cornerstone expands the larger pixel axis, so scale is based on the smaller spacing.
+    const spacing = Math.min(image.rowPixelSpacing, image.columnPixelSpacing);
+    return Number.isFinite(spacing) && spacing > 0 ? spacing : undefined;
+  }
+
+  function comparisonSliceViewport(surface, image) {
+    const previous = core.getImage(surface);
+    if (!previous) return undefined;
+    const settings = core.getViewport(surface);
+    const before = imageScaleSpacing(previous);
+    const after = imageScaleSpacing(image);
+    if (before && after) settings.scale *= after / before;
+    return settings;
+  }
+
   function matchComparisonImageScale(source, target) {
     if (!source.classList.contains("has-image") || !target.classList.contains("has-image")) return;
-    // Cornerstone expands the larger pixel axis, so scale is based on the smaller spacing.
-    const spacing = ({ rowPixelSpacing, columnPixelSpacing }) =>
-      Math.min(rowPixelSpacing, columnPixelSpacing);
-    const sourceSpacing = spacing(core.getImage(source));
-    const targetSpacing = spacing(core.getImage(target));
-    if (!Number.isFinite(sourceSpacing) || !Number.isFinite(targetSpacing) ||
-        sourceSpacing <= 0 || targetSpacing <= 0) return;
+    const sourceSpacing = imageScaleSpacing(core.getImage(source));
+    const targetSpacing = imageScaleSpacing(core.getImage(target));
+    if (!sourceSpacing || !targetSpacing) return;
     const scale = core.getViewport(source).scale * targetSpacing / sourceSpacing;
     cancelAnimationFrame(zoomAnimations.get(target)?.frame);
     zoomAnimations.delete(target);
-    zoomViewport(target, scale / core.getViewport(target).scale, true, [target]);
+    changeViewport(settings => { settings.scale = scale; }, target);
   }
 
   autoAlign.onclick = async () => {
@@ -1891,7 +1905,9 @@ function start() {
         image = mprImage(ready, state.view, position);
       }
       if (revision !== state.revision) return;
-      const settings = preserve && core.getImage(state.surface) ? core.getViewport(state.surface) : undefined;
+      const settings = preserve && (comparison?.byPane.has(state)
+        ? comparisonSliceViewport(state.surface, image)
+        : core.getImage(state.surface) && core.getViewport(state.surface)) || undefined;
       core.displayImage(state.surface, image, settings);
       if (!settings) core.reset(state.surface);
       state.surface.classList.add("has-image");
@@ -2388,11 +2404,11 @@ function start() {
   const zoomAnimations = new WeakMap();
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-  function zoomViewport(surface, factor, animate = false, targets = comparisonTransformSurfaces(surface)) {
+  function zoomViewport(surface, factor, animate = false) {
     const smooth = animate && !reducedMotion.matches;
     const layout = comparison;
     const started = performance.now();
-    for (const target of targets) {
+    for (const target of comparisonTransformSurfaces(surface)) {
       const previous = zoomAnimations.get(target);
       cancelAnimationFrame(previous?.frame);
       zoomAnimations.delete(target);
