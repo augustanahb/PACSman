@@ -7,7 +7,7 @@ const status = byId("status");
 const imageStatus = byId("image-status");
 const studies = byId("studies");
 const interactionTools = ["scroll", "level", "zoom", "pan", "measure", "ellipse"];
-const controls = [...interactionTools, "zoomOut", "zoomIn", "invert", "reset"];
+const controls = [...interactionTools, "zoomOut", "zoomIn", "invert", "enhance", "reset"];
 const windowPresets = new Map([
   ["1", { name: "Default" }],
   ["2", { name: "Brain", center: 35, width: 70 }],
@@ -150,6 +150,50 @@ function start() {
   windowPresetMenu.parentElement.addEventListener("focusout", event => {
     if (!windowPresetMenu.parentElement.contains(event.relatedTarget)) setPresetMenuOpen(false);
   });
+  const enhanceButton = byId("enhance");
+  const enhanceOptions = byId("enhance-options");
+  const enhanceChoices = [...enhanceOptions.querySelectorAll("button")];
+
+  function updateEnhanceChoices() {
+    const mode = activeSurface.dataset.enhance ?? "original";
+    enhanceButton.classList.toggle("is-enhanced", mode !== "original");
+    for (const choice of enhanceChoices) {
+      choice.setAttribute("aria-pressed", String(choice.dataset.enhance === mode));
+    }
+  }
+
+  function setEnhanceOpen(open) {
+    enhanceOptions.hidden = !open;
+    enhanceButton.setAttribute("aria-expanded", String(open));
+    if (open) enhanceChoices.find(choice => choice.getAttribute("aria-pressed") === "true").focus();
+  }
+
+  enhanceButton.onclick = () => setEnhanceOpen(enhanceOptions.hidden);
+  for (const choice of enhanceChoices) {
+    choice.onclick = () => {
+      const mode = choice.dataset.enhance;
+      if (mode === "original") delete activeSurface.dataset.enhance;
+      else activeSurface.dataset.enhance = mode;
+      updateEnhanceChoices();
+      setEnhanceOpen(false);
+      activeSurface.focus({ preventScroll: true });
+    };
+  }
+  enhanceButton.parentElement.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !enhanceOptions.hidden) {
+      event.preventDefault();
+      setEnhanceOpen(false);
+      enhanceButton.focus();
+    } else if (["ArrowUp", "ArrowDown"].includes(event.key) && !enhanceOptions.hidden) {
+      event.preventDefault();
+      const next = enhanceChoices.indexOf(document.activeElement) + (event.key === "ArrowDown" ? 1 : -1);
+      enhanceChoices[(next + enhanceChoices.length) % enhanceChoices.length].focus();
+    }
+  });
+  enhanceButton.parentElement.addEventListener("focusout", event => {
+    if (!enhanceButton.parentElement.contains(event.relatedTarget)) setEnhanceOpen(false);
+  });
+
   const gridSurfaces = Array.from({ length: maxRows * maxColumns }, (_, i) => {
     const pane = document.createElement("section");
     const surface = document.createElement("div");
@@ -877,6 +921,7 @@ function start() {
 
   function clearViewer() {
     clearMprCache();
+    for (const surface of surfaces) delete surface.dataset.enhance;
     measurements.clear();
     clearVolumeSession();
     selectedMeasurement = undefined;
@@ -1758,6 +1803,7 @@ function start() {
     byId("ellipse").disabled = !image || !!image.color || !isCtSurface(activeSurface);
     windowPresetMenu.disabled = !image || !!image.color;
     updateWindowPresetLabel();
+    updateEnhanceChoices();
     byId("crosshair").disabled = !displayed || !volume;
     byId("delete-measurement").disabled = !measurements.size;
     updateViewportOverlays();
@@ -2817,6 +2863,9 @@ function start() {
   byId("zoomIn").onclick = () => changeViewport(v => { v.scale = Math.min(30, v.scale * 1.2); });
   byId("invert").onclick = () => changeViewport(v => { v.invert = !v.invert; });
   byId("reset").onclick = () => {
+    const resetSurfaces = volume ? mprSurfaces : [activeSurface];
+    for (const surface of resetSurfaces) delete surface.dataset.enhance;
+    updateEnhanceChoices();
     if (oblique && volume) resetPlanes();
     if (volume) {
       for (const surface of mprSurfaces) core.reset(surface);
@@ -2832,10 +2881,10 @@ function start() {
       return;
     }
     const tool = event.shiftKey ? ({ r: "reset", backspace: "delete-measurement" })[key]
-      : { m: "pan", d: "measure", e: "ellipse", b: "scroll", x: "level", z: "zoom", f3: "crosshair" }[key];
+      : { m: "pan", d: "measure", e: "ellipse", b: "scroll", x: "level", z: "zoom", h: "enhance", f3: "crosshair" }[key];
     if (!tool || byId(tool).disabled) return;
     event.preventDefault();
-    if (tool === "reset" || tool === "crosshair" || tool === "delete-measurement") byId(tool).click();
+    if (tool === "reset" || tool === "crosshair" || tool === "enhance" || tool === "delete-measurement") byId(tool).click();
     else setTool(tool);
   });
 
