@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman</title>
 <link rel="icon" type="image/png" href="./favicon.png">
-<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./style.css?v=ruler-volume">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
 <script defer src="./local-import.js"></script>
 <script defer src="./mpr.js"></script>
-<script defer src="./viewer.js"></script>
+<script defer src="./viewer.js?v=ruler-volume"></script>
 <script defer src="./reference.js"></script>
 </head>
 <body>
@@ -136,10 +136,16 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M9 6l3-3 3 3m-6 12 3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3"/></svg>
     <small>Pan <kbd>M</kbd></small>
   </button>
-  <button id="measure" class="shortcut-tool" type="button" disabled aria-label="Ruler" aria-keyshortcuts="D" title="Ruler (D)" aria-pressed="false">
+  <div class="ruler-control">
+  <button aria-controls="ruler-options" id="measure" class="shortcut-tool" type="button" disabled aria-label="Ruler" aria-keyshortcuts="D" title="Ruler (D)" aria-pressed="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 15 11-11 5 5L9 20zM8 11l2 2m1-5 2 2m1-5 2 2"/></svg>
     <small>Ruler <kbd>D</kbd></small>
   </button>
+  <div id="ruler-options" hidden>
+    <label for="calculate-volume"><input id="calculate-volume" type="checkbox"> Calculate Volume</label>
+    <span id="volume-count" aria-live="polite" hidden></span>
+  </div>
+  </div>
   <button id="ellipse" class="shortcut-tool" type="button" disabled aria-label="Ellipse" aria-keyshortcuts="E" title="Ellipse ROI (E)" aria-pressed="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="6"/></svg>
     <small>Ellipse <kbd>E</kbd></small>

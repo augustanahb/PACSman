@@ -273,6 +273,32 @@ function start() {
   const positions = { coronal: 0, sagittal: 0 };
   const measurements = new Map();
   let selectedMeasurement;
+  const calculateVolume = byId("calculate-volume");
+  const volumeCount = byId("volume-count");
+  let volumeRulers = [];
+  let volumeStudy;
+
+  function updateVolumeCount() {
+    volumeCount.hidden = !calculateVolume.checked;
+    volumeCount.textContent = volumeRulers.length + " / 3 measurements";
+  }
+
+  function clearVolumeSession() {
+    calculateVolume.checked = false;
+    volumeRulers = [];
+    volumeStudy = undefined;
+    updateVolumeCount();
+  }
+
+  function rulerLengthCm({ start, end, spacing }) {
+    return Math.hypot((end.x - start.x) * spacing[1], (end.y - start.y) * spacing[0]) / 10;
+  }
+
+  calculateVolume.onchange = () => {
+    if (calculateVolume.checked) updateVolumeCount();
+    else clearVolumeSession();
+    byId("measure").focus();
+  };
   const obliqueScrollJobs = new Map();
   let prefetchTimer;
   let prefetching = false;
@@ -787,6 +813,7 @@ function start() {
   function clearViewer() {
     clearMprCache();
     measurements.clear();
+    clearVolumeSession();
     selectedMeasurement = undefined;
     thumbnailGeneration++;
     studyMetadata = null;
@@ -2437,7 +2464,14 @@ function start() {
     if (!lines?.length) return;
     const selected = lines.indexOf(selectedMeasurement);
     if (selected < 0) return;
+    const removed = lines[selected];
     lines.splice(selected, 1);
+    volumeRulers = volumeRulers.filter(line => line !== removed);
+    updateVolumeCount();
+    if (removed.volumeGroup) {
+      for (const line of removed.volumeGroup) delete line.volumeGroup;
+      surfaces.filter(surface => !surface.closest(".pane").hidden).forEach(drawMeasurements);
+    }
     if (!lines.length) measurements.delete(key);
     selectedMeasurement = undefined;
     drawMeasurements(activeSurface);
@@ -2445,6 +2479,7 @@ function start() {
   }
   byId("delete-measurement").onclick = () => {
     measurements.clear();
+    clearVolumeSession();
     selectedMeasurement = undefined;
     surfaces.filter(surface => !surface.closest(".pane").hidden).forEach(drawMeasurements);
     updateControls(!!core.getImage(activeSurface));
@@ -2485,8 +2520,7 @@ function start() {
       } else {
         context.moveTo(a.x, a.y);
         context.lineTo(b.x, b.y);
-        const cm = Math.hypot((line.end.x - line.start.x) * line.spacing[1],
-          (line.end.y - line.start.y) * line.spacing[0]) / 10;
+        const cm = rulerLengthCm(line);
         text = cm.toFixed(2) + " cm";
       }
       context.stroke();
@@ -2502,6 +2536,17 @@ function start() {
       context.fillRect(labelX, labelY, labelWidth, 18);
       context.fillStyle = selected ? "#17120a" : green;
       context.fillText(text, labelX + 4, labelY + 13);
+      if (line.volumeGroup?.[2] === line) {
+        const cc = line.volumeGroup.reduce((product, ruler) => product * rulerLengthCm(ruler), 0.52);
+        const volumeText = "Volume: " + cc.toFixed(1) + " cc";
+        const volumeWidth = context.measureText(volumeText).width + 8;
+        const volumeX = Math.max(0, Math.min(labelX, width - volumeWidth));
+        const volumeY = labelY + 38 <= height ? labelY + 20 : Math.max(0, labelY - 20);
+        context.fillStyle = "#111720";
+        context.fillRect(volumeX, volumeY, volumeWidth, 18);
+        context.fillStyle = green;
+        context.fillText(volumeText, volumeX + 4, volumeY + 13);
+      }
     }
   }
 
@@ -2639,6 +2684,9 @@ function start() {
   };
   function setTool(tool) {
     activeTool = tool;
+    byId("ruler-options").hidden = tool !== "measure";
+    byId("measure").setAttribute("aria-expanded", tool === "measure");
+    if (tool !== "measure") clearVolumeSession();
     for (const name of interactionTools) byId(name).setAttribute("aria-pressed", name === tool);
     reportTools();
   }
@@ -2926,8 +2974,22 @@ function start() {
           const key = measureKey(surface);
           measurements.set(key, [...(measurements.get(key) || []), dragging.measure]);
           selectedMeasurement = dragging.measure;
+          if (kind === "measure" && activeTool === "measure" && calculateVolume.checked) {
+            const items = gridPanes.get(surface.id)?.items ?? stackItems;
+            const study = value(items[0] ?? {}, "0020000D");
+            if (volumeStudy !== study) volumeRulers = [];
+            volumeStudy = study;
+            volumeRulers.push(dragging.measure);
+            if (volumeRulers.length === 3) {
+              for (const ruler of volumeRulers) ruler.volumeGroup = volumeRulers;
+              setTool("scroll");
+            } else updateVolumeCount();
+          }
         }
-        if (!dragging.resizeEnd || activeTool === "measure") setTool("scroll");
+        if (!calculateVolume.checked && (!dragging.resizeEnd || activeTool === "measure")) setTool("scroll");
+        if (dragging.resizeEnd && dragging.measure.volumeGroup) {
+          surfaces.filter(item => item !== surface && !item.closest(".pane").hidden).forEach(drawMeasurements);
+        }
         updateControls(true);
       }
       dragging = undefined;
