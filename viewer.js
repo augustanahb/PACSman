@@ -2304,6 +2304,26 @@ function start() {
     for (const button of presetOptions.children) button.setAttribute("aria-pressed", String(button.dataset.preset === selected));
   }
 
+  function dragWindowLevel(source, dx, dy) {
+    if (!dx && !dy) return;
+    const image = core.getImage(source);
+    if (!image) return;
+    const { voi } = core.getViewport(source);
+    const windowWidth = Math.max(1, voi.windowWidth + dx * 3);
+    const windowCenter = voi.windowCenter + dy * 3;
+    const visibleSurfaces = gridPanes.has(source.id) ? gridSurfaces : mprSurfaces;
+    for (const surface of visibleSurfaces) {
+      if (surface !== source && (image.color || surface.closest(".pane").hidden ||
+          !surface.classList.contains("has-image") || core.getImage(surface)?.color)) continue;
+      changeViewport(settings => {
+        settings.voi.windowWidth = windowWidth;
+        settings.voi.windowCenter = windowCenter;
+        settings.voiLUT = undefined;
+      }, surface);
+    }
+    updateWindowPresetLabel();
+  }
+
   function applyWindowPreset(key) {
     const preset = windowPresets.get(key);
     if (!preset || windowPresetMenu.disabled) return false;
@@ -3411,6 +3431,7 @@ function start() {
           target?.classList.add("is-drop-target");
           dragging.swapTarget = target;
         }
+        if (comparison && grid) return;
         const horizontal = Math.abs(event.clientX - dragging.start.x);
         const vertical = event.clientY - dragging.start.y;
         if (!dragging.dragIntent && Math.hypot(horizontal, vertical) >= 12) {
@@ -3450,17 +3471,13 @@ function start() {
       } else if (dragging.measure) {
         dragging.measure[dragging.resizeEnd || "end"] = imagePoint(event, surface);
         drawMeasurements(surface);
-      } else {
+      } else if (dragging.mode === "level") {
+        dragWindowLevel(surface, dx, dy);
+      } else if (dragging.mode === "pan") {
         changeViewport(v => {
-          if (dragging.mode === "pan") {
-            v.translation.x += dx / v.scale;
-            v.translation.y += dy / v.scale;
-          } else {
-            v.voi.windowWidth = Math.max(1, v.voi.windowWidth + dx * 3);
-            v.voi.windowCenter += dy * 3;
-          }
+          v.translation.x += dx / v.scale;
+          v.translation.y += dy / v.scale;
         }, surface);
-        if (dragging.mode === "level") updateWindowPresetLabel();
       }
     }
     function finish(event) {
@@ -3495,7 +3512,9 @@ function start() {
           flushDragZoom(dragging);
         } else if (dragging.moved && !dragging.zoomStart &&
             document.elementFromPoint(event.clientX, event.clientY)?.closest(".pane") === pane) {
-          zoomByDrag(surface, event.clientY - dragging.start.y);
+          const dx = event.clientX - dragging.start.x;
+          const dy = event.clientY - dragging.start.y;
+          if (!comparison || Math.abs(dy) >= Math.max(12, Math.abs(dx) * 4)) zoomByDrag(surface, dy);
         }
       }
       if (dragging.mode === "zoom") flushDragZoom(dragging);
