@@ -1678,8 +1678,65 @@ function start() {
     changeViewport(settings => { settings.scale = scale; }, target);
   }
 
+  const cranialLandmarks = [
+    "midline planum sphenoidale", "internal occipital protuberance", "midline dorsum sellae",
+    "right petrous apex", "left petrous apex", "right orbital roof", "left orbital roof",
+  ];
+  let cranialPicks = null;
+
+  function collectCranialLandmark(event, surface) {
+    const plane = surface.closest(".pane").dataset.plane;
+    const { x, y } = imagePoint(event, surface);
+    const geometry = volume.geometry;
+    const [sy, sx] = geometry.spacing;
+    const { dz, axes, cols, rows } = geometry;
+    const view = oblique?.views[plane];
+    const point = view ? oblique.pivot.map((value, i) =>
+      value + (x - view.x) * view.sx * view.h[i] + (y - view.y) * view.sy * view.v[i])
+      : plane === "axial" ? [x * sx, y * sy, index * dz]
+      : plane === "coronal" ? [(axes[0] > 0 ? x : cols - 1 - x) * sx, positions.coronal * sy, (volume.depth - 1 - y) * dz]
+      : [positions.sagittal * sx, (axes[4] > 0 ? x : rows - 1 - x) * sy, (volume.depth - 1 - y) * dz];
+    const limits = [(cols - 1) * sx, (rows - 1) * sy, (volume.depth - 1) * dz];
+    if (point.some((value, i) => !Number.isFinite(value) || value < 0 || value > limits[i])) return;
+    cranialPicks.push(point);
+    if (cranialPicks.length < cranialLandmarks.length) {
+      showCranialPrompt();
+      return;
+    }
+    const result = fitCranialLandmarks(volume, cranialPicks);
+    cranialPicks = null;
+    if (!result) {
+      alignmentStatus.textContent = "Low confidence. The landmarks could not define a cranial frame. Review the points and try again.";
+      return;
+    }
+    const { frame, correction, center, before, after, issues } = result;
+    const degrees = Object.entries(correction).map(([axis, angle]) => axis + " " + angle.toFixed(1) + "°").join(", ");
+    const dice = [before, after].map(score => score?.toFixed(3) ?? "unavailable").join(" → ");
+    const report = degrees + ". Center LPS (" + center.map(value => value.toFixed(1)).join(", ") + ") mm. Bone Dice " + dice + ".";
+    if (issues.length) {
+      alignmentStatus.textContent = "Low confidence. " + report + " Review required (" + issues.join(", ") + ").";
+      return;
+    }
+    oblique = frame;
+    crosshairEnabled = true;
+    byId("crosshair").setAttribute("aria-pressed", "true");
+    byId("reset-planes").disabled = false;
+    renderOblique();
+    alignmentStatus.textContent = "Quality checks passed. " + report;
+  }
+
+  function showCranialPrompt() {
+    alignmentStatus.textContent = "Landmark " + (cranialPicks.length + 1) + " of " + cranialLandmarks.length + ". Click the "
+      + cranialLandmarks[cranialPicks.length] + " in any MPR pane. Scroll to find it. Click Align again to cancel.";
+  }
+
   autoAlign.onclick = async () => {
     if (!comparison) {
+      if (cranialPicks) {
+        cranialPicks = null;
+        alignmentStatus.textContent = "";
+        return;
+      }
       const item = stackItems[0];
       const head = item && value(item, "00080060") === "CT" &&
         /\b(head|brain|cranial|cranium|skull)\b/i.test(
@@ -1693,18 +1750,9 @@ function start() {
           : "This head CT needs a reconstructable MPR volume.";
         return;
       }
-      const position = oblique ? Math.round(oblique.pivot[2] / volume.geometry.dz) : index;
-      const frame = estimateCranialFrame(volume, position);
-      if (!frame) {
-        alignmentStatus.textContent = "Could not estimate the skull orientation from this series.";
-        return;
-      }
-      oblique = frame;
-      crosshairEnabled = true;
-      byId("crosshair").setAttribute("aria-pressed", "true");
-      byId("reset-planes").disabled = false;
-      renderOblique();
-      alignmentStatus.textContent = "Approximate skull alignment. Verify the crosshair angle.";
+      cranialPicks = [];
+      setTool("scroll");
+      showCranialPrompt();
       return;
     }
     if (registrationJob || autoAlign.getAttribute("aria-pressed") === "true") {
@@ -2622,6 +2670,7 @@ function start() {
 
   function resetMpr() {
     setLoading("mpr");
+    cranialPicks = null;
     alignmentStatus.textContent = "";
     volume = null;
     projectionMode = "slice";
@@ -3468,6 +3517,7 @@ function start() {
   byId("zoomIn").onclick = () => zoomViewport(activeSurface, 1.2, true);
   byId("invert").onclick = () => changeViewport(v => { v.invert = !v.invert; });
   byId("reset").onclick = () => {
+    cranialPicks = null;
     for (const surface of surfaces) {
       cancelAnimationFrame(zoomAnimations.get(surface)?.frame);
       zoomAnimations.delete(surface);
@@ -3620,6 +3670,11 @@ function start() {
         selectSurface(surface);
       }
       if (!core.getImage(surface) || dragging) return;
+      if (cranialPicks && volume && !grid && event.button === 0 && activeTool === "scroll") {
+        event.preventDefault();
+        collectCranialLandmark(event, surface);
+        return;
+      }
       const resize = event.button === 0 ? rulerHandleAt(event, surface, activeTool !== "measure") : null;
       const handle = !resize && event.button === 0 && activeTool === "scroll"
         ? (grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface)) : null;
