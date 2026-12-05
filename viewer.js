@@ -1279,6 +1279,7 @@ function start() {
       pane.hidden = true;
       pane.classList.remove("is-selected");
       pane.classList.remove("compare-axial");
+      pane.style.removeProperty("grid-area");
       pane.querySelector(".plane-label").textContent = "Drop a series here";
     }
   }
@@ -3228,10 +3229,33 @@ function start() {
   window.addEventListener("pointermove", event => dragging?.move(event));
   window.addEventListener("pointerup", event => dragging?.finish(event));
 
-  function mprDropTarget(event, source) {
+  function viewDropTarget(event, source) {
     const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".pane");
-    return volume && target && target !== source &&
-      mprSurfaces.some(surface => surface.closest(".pane") === target) ? target : null;
+    if (!target || target === source) return null;
+    if (comparison) {
+      const first = comparisonViewSlot(source), second = comparisonViewSlot(target);
+      return first >= 0 && second >= 0 && first !== second ? target : null;
+    }
+    return volume && mprSurfaces.some(surface => surface.closest(".pane") === target) ? target : null;
+  }
+
+  function comparisonViewSlot(pane) {
+    const state = gridPanes.get(pane.querySelector(".imaging-surface")?.id);
+    const column = comparison?.byPane.get(state);
+    return column?.states.length > 1 && column.states[0].geometry ? column.states.indexOf(state) : -1;
+  }
+
+  function swapComparisonViews(source, target) {
+    const first = comparisonViewSlot(source), second = comparisonViewSlot(target);
+    for (const { states } of comparison.columns) {
+      const a = states[first]?.surface.closest(".pane");
+      const b = states[second]?.surface.closest(".pane");
+      if (!a || !b || a.hidden || b.hidden) continue;
+      const area = getComputedStyle(a).gridArea;
+      a.style.gridArea = getComputedStyle(b).gridArea;
+      b.style.gridArea = area;
+    }
+    requestAnimationFrame(() => core.getEnabledElements().forEach(({ element }) => core.resize(element, true)));
   }
 
   function startChord(event, gesture) {
@@ -3318,7 +3342,7 @@ function start() {
       const resize = event.button === 0 ? rulerHandleAt(event, surface, activeTool !== "measure") : null;
       const handle = !resize && event.button === 0 && activeTool === "scroll"
         ? (grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface)) : null;
-      const rightDrag = volume && !grid ? "swap-view" : "zoom";
+      const rightDrag = (volume && !grid) || comparisonViewSlot(pane) >= 0 ? "swap-view" : "zoom";
       const mode = resize ? "measure" : handle ? (grid ? "comparison-guide" : "crosshair") : [activeTool, "level", rightDrag, "pan", "measure"][event.button];
       if (!mode || (mode === "ellipse" && byId("ellipse").disabled)) return;
       event.preventDefault();
@@ -3381,7 +3405,7 @@ function start() {
       dragging.point = { x: event.clientX, y: event.clientY };
       if (Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) >= 4) dragging.moved = true;
       if (dragging.mode === "swap-view") {
-        const target = mprDropTarget(event, pane);
+        const target = viewDropTarget(event, pane);
         if (target !== dragging.swapTarget) {
           dragging.swapTarget?.classList.remove("is-drop-target");
           target?.classList.add("is-drop-target");
@@ -3446,7 +3470,8 @@ function start() {
         dragging = undefined;
         return;
       }
-      if (grid && event.button === 2 && dragging.mode === "zoom" && !dragging.moved && !dragging.chord) openGridViewMenu(grid, event.clientX, event.clientY);
+      if (grid && event.button === 2 && ["zoom", "swap-view"].includes(dragging.mode) &&
+          !dragging.moved && !dragging.chord) openGridViewMenu(grid, event.clientX, event.clientY);
       if (dragging.mode === "crosshair" && dragging.handle === "rotate") {
         if (dragging.rotation) rotateCrosshair(event, dragging, true);
         else if (Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) > 4) {
@@ -3460,11 +3485,12 @@ function start() {
       if (dragging.mode === "scroll" && !dragging.moved) selectMeasurementAt(event, surface);
       if (dragging.mode === "swap-view") {
         dragging.swapTarget?.classList.remove("is-drop-target");
-        const target = mprDropTarget(event, pane);
+        const target = viewDropTarget(event, pane);
         if (dragging.moved && target) {
           cancelAnimationFrame(dragging.zoomFrame);
           if (dragging.dragIntent === "zoom" && dragging.zoomStart) core.setViewport(surface, dragging.zoomStart);
-          swapPanes(pane, target);
+          if (comparison) swapComparisonViews(pane, target);
+          else swapPanes(pane, target);
         } else if (dragging.dragIntent === "zoom") {
           flushDragZoom(dragging);
         } else if (dragging.moved && !dragging.zoomStart &&
