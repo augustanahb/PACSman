@@ -1638,7 +1638,7 @@ function start() {
         matched = alignComparisonPane(state, target, column, crossDate) || matched;
       }
       if (matched) aligned++;
-      column.states.slice(1).forEach(state => drawMeasurements(state.surface));
+      column.states.forEach(state => drawMeasurements(state.surface));
     }
     return aligned;
   }
@@ -1728,26 +1728,73 @@ function start() {
     if (state.view === "axial") {
       showGridSlice(state, position);
       syncComparison(state, position - previous);
-      for (const group of comparison.columns) group.states.slice(1).forEach(entry => drawMeasurements(entry.surface));
     } else {
       state.index = position;
       scheduleComparisonCuts(column);
       syncComparison(state, position - previous);
     }
+    for (const group of comparison.columns) group.states.forEach(entry => drawMeasurements(entry.surface));
   }
 
-  function drawComparisonReference(context, surface, width) {
+  function comparisonGuides(state, column) {
+    const { axes, cols, rows } = state.geometry;
+    return column.states.filter(peer => peer.view !== state.view && !peer.surface.closest(".pane").hidden).map(peer => {
+      const horizontal = state.view === "axial" ? peer.view === "coronal" : peer.view === "axial";
+      const flipped = peer.view === "axial" || (!horizontal && state.view !== "axial" &&
+        (state.view === "coronal" ? axes[0] < 0 : axes[4] < 0));
+      const last = peer.view === "axial" ? state.items.length - 1 : state.view === "coronal" ? cols - 1 : rows - 1;
+      return { peer, horizontal, flipped, last, coordinate: flipped ? last - peer.index : peer.index };
+    });
+  }
+
+  function hitComparisonGuide(event, surface) {
     const state = gridPanes.get(surface.id);
     const column = comparison?.byPane.get(state);
-    if (!column || state.view === "axial" || !state.geometry ||
-        state.cutIndex !== state.index || !core.getImage(surface)) return;
-    const pt = core.pixelToCanvas(surface, { x: 0, y: state.items.length - 1 - column.states[0].index });
+    if (!crosshairEnabled || !state?.geometry || !column ||
+        (state.view !== "axial" && state.cutIndex !== state.index)) return;
+    const pixel = imagePoint(event, surface);
+    const pointer = nativeToCanvas(surface, pixel);
+    let nearest = 8, handle;
+    for (const guide of comparisonGuides(state, column)) {
+      const point = nativeToCanvas(surface, guide.horizontal
+        ? { x: pixel.x, y: guide.coordinate } : { x: guide.coordinate, y: pixel.y });
+      const distance = Math.hypot(point.x - pointer.x, point.y - pointer.y);
+      if (distance < nearest) {
+        nearest = distance;
+        handle = guide;
+      }
+    }
+    return handle;
+  }
+
+  function dragComparisonGuide(event, surface, guide) {
+    if (!comparison?.byPane.has(guide.peer)) return;
+    const pixel = imagePoint(event, surface);
+    const coordinate = Math.round(guide.horizontal ? pixel.y : pixel.x);
+    const index = guide.flipped ? guide.last - coordinate : coordinate;
+    stepComparison(guide.peer, index - guide.peer.index);
+  }
+
+  function drawComparisonReference(context, surface, width, height) {
+    const state = gridPanes.get(surface.id);
+    const column = comparison?.byPane.get(state);
+    if (!crosshairEnabled || !column || !state.geometry || !core.getImage(surface) ||
+        (state.view !== "axial" && state.cutIndex !== state.index)) return;
+    const colors = { axial: "#df7586", coronal: "#71c993", sagittal: "#76ade7" };
+    const reach = Math.hypot(width, height);
     context.save();
-    context.strokeStyle = "#df7586";
-    context.beginPath();
-    context.moveTo(0, pt.y);
-    context.lineTo(width, pt.y);
-    context.stroke();
+    context.lineWidth = 1;
+    for (const { peer, horizontal, coordinate } of comparisonGuides(state, column)) {
+      const first = core.pixelToCanvas(surface, horizontal ? { x: 0, y: coordinate } : { x: coordinate, y: 0 });
+      const next = core.pixelToCanvas(surface, horizontal ? { x: 1, y: coordinate } : { x: coordinate, y: 1 });
+      const scale = reach / (Math.hypot(next.x - first.x, next.y - first.y) || 1);
+      const dx = (next.x - first.x) * scale, dy = (next.y - first.y) * scale;
+      context.strokeStyle = colors[peer.view];
+      context.beginPath();
+      context.moveTo(first.x - dx, first.y - dy);
+      context.lineTo(first.x + dx, first.y + dy);
+      context.stroke();
+    }
     context.restore();
   }
 
@@ -1889,17 +1936,23 @@ function start() {
     const column = comparison?.byPane.get(state);
     if (column) {
       if (!canChangeComparisonView(state) || !state.geometry) return;
-      state.revision++;
-      state.view = view;
-      state.index = Math.floor(gridLength(state) / 2);
-      state.cutIndex = null;
-      state.syncPosition = state.index;
-      core.disable(state.surface);
-      core.enable(state.surface);
-      state.surface.classList.remove("has-image");
-      updateGridLabel(state);
-      scheduleComparisonCuts(column, 0);
-      if (view === "axial") showGridSlice(state, state.index, false);
+      const slot = column.states.indexOf(state);
+      for (const entry of comparison.columns) {
+        const target = entry.states[slot];
+        if (!target?.geometry || target.view === view) continue;
+        target.revision++;
+        target.view = view;
+        target.index = Math.floor(gridLength(target) / 2);
+        target.cutIndex = null;
+        target.syncPosition = target.index;
+        core.disable(target.surface);
+        core.enable(target.surface);
+        target.surface.classList.remove("has-image");
+        updateGridLabel(target);
+        scheduleComparisonCuts(entry, 0);
+        if (view === "axial") showGridSlice(target, target.index, false);
+        entry.states.forEach(peer => drawMeasurements(peer.surface));
+      }
       return;
     }
     const revision = ++state.revision;
@@ -2015,7 +2068,9 @@ function start() {
     byId("ellipse").disabled = !image || !!image.color || !isCtSurface(activeSurface);
     windowPresetMenu.disabled = !image || !!image.color;
     updateWindowPresetLabel();
-    byId("crosshair").disabled = !displayed || !volume;
+    const comparisonGuides = comparison?.columns.some(({ states }) =>
+      states[0].geometry && states.some(state => state.view !== "axial"));
+    byId("crosshair").disabled = !displayed || (!volume && !comparisonGuides);
     byId("delete-measurement").disabled = !measurements.size;
     updateViewportOverlays();
   }
@@ -2922,7 +2977,7 @@ function start() {
     const context = overlay.getContext("2d");
     context.clearRect(0, 0, width, height);
     drawCrosshair(context, surface, width, height);
-    drawComparisonReference(context, surface, width);
+    drawComparisonReference(context, surface, width, height);
     const lines = measurements.get(measureKey(surface)) || [];
     const draft = dragging?.surface === surface && dragging.measure;
     if (!draft && !lines.length) return;
@@ -3254,9 +3309,10 @@ function start() {
       }
       if (!core.getImage(surface) || dragging) return;
       const resize = event.button === 0 ? rulerHandleAt(event, surface, activeTool !== "measure") : null;
-      const handle = !resize && event.button === 0 && activeTool === "scroll" ? hitCrosshair(event, surface) : null;
+      const handle = !resize && event.button === 0 && activeTool === "scroll"
+        ? (grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface)) : null;
       const rightDrag = volume && !grid ? "swap-view" : "zoom";
-      const mode = resize ? "measure" : handle ? "crosshair" : [activeTool, "level", rightDrag, "pan", "measure"][event.button];
+      const mode = resize ? "measure" : handle ? (grid ? "comparison-guide" : "crosshair") : [activeTool, "level", rightDrag, "pan", "measure"][event.button];
       if (!mode || (mode === "ellipse" && byId("ellipse").disabled)) return;
       event.preventDefault();
       surface.focus({ preventScroll: true });
@@ -3285,12 +3341,18 @@ function start() {
     surface.addEventListener("pointermove", event => {
       if (!dragging && core.getImage(surface)) {
         const resize = rulerHandleAt(event, surface, activeTool !== "measure");
-        surface.classList.toggle("crosshair-handle", !!resize || (activeTool === "scroll" && !!hitCrosshair(event, surface)));
+        surface.classList.toggle("crosshair-handle", !!resize || (activeTool === "scroll" && !!(grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface))));
       }
     });
     function move(event) {
       startChord(event, dragging);
       if (dragging.chord && event.cancelable) event.preventDefault();
+      if (dragging.mode === "comparison-guide") {
+        if (!dragging.moved && Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) < 4) return;
+        dragging.moved = true;
+        dragComparisonGuide(event, surface, dragging.handle);
+        return;
+      }
       if (dragging.mode === "crosshair") {
         if (!dragging.moved && Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) < 4) return;
         dragging.moved = true;
