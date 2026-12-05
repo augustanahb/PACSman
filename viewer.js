@@ -1539,7 +1539,7 @@ function start() {
     });
     if (!candidates.length) return 0;
     const current = () => registrationJob === job && comparison === session;
-    alignmentStatus.textContent = regional ? "Searching vertebral levels across the scans…" : "Registering follow-up head CT…";
+    alignmentStatus.textContent = regional ? "Matching sagittal spine landmarks…" : "Registering follow-up head CT…";
     const fixedMask = await boneMask(fixed, current, regional);
     if (!current()) return 0;
     let registered = 0;
@@ -1549,7 +1549,7 @@ function start() {
       if (!current()) break;
       const moving = await boneMask(column.states[0], current, regional);
       if (!current()) break;
-      const worker = new Worker(new URL("./registration-worker.js?v=vertebral-search", document.baseURI));
+      const worker = new Worker(new URL("./registration-worker.js?v=sagittal-spine", document.baseURI));
       job.worker = worker;
       try {
         const transform = await new Promise((resolve, reject) => {

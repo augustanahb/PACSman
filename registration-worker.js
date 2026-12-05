@@ -113,27 +113,37 @@ function vertebralMask(volume) {
       result.set(mask.subarray(start, start + right - left), start);
     }
   }
-  return { ...volume, mask: result };
+  return { ...volume, mask: result, spineRow: bestRow };
 }
 
-function vertebralProfile({ size: [nx, ny, nz], spacing, mask }) {
-  const area = Array.from({ length: nz }, (_, z) => {
-    let count = 0;
-    const start = z * nx * ny;
-    for (let i = start; i < start + nx * ny; i++) count += mask[i];
-    return Math.sqrt(count);
-  });
+const sagittalWidth = 19;
+
+function sagittalSpineStrip({ size: [nx, ny, nz], spacing, mask, spineRow }) {
+  const strip = Array.from({ length: nz }, () => new Float32Array(sagittalWidth));
+  for (let z = 0; z < nz; z++) for (let column = 0; column < sagittalWidth; column++) {
+    // Sample the same anterior-posterior distance in mm, including reversed row orientation.
+    const y = spineRow + (column - (sagittalWidth - 1) / 2) * 2 / spacing[1];
+    const row = Math.floor(y);
+    if (row < 0 || row + 1 >= ny) continue;
+    const start = (z * ny + row) * nx;
+    let first = 0, second = 0;
+    for (let x = 0; x < nx; x++) {
+      first += mask[start + x];
+      second += mask[start + nx + x];
+    }
+    strip[z][column] = Math.sqrt(first + (second - first) * (y - row));
+  }
   const radius = Math.max(2, Math.round(17 / spacing[2]));
-  return area.map((value, z) => {
+  return strip.map((line, z) => line.map((value, column) => {
     const lo = Math.max(0, z - radius), hi = Math.min(nz - 1, z + radius);
     let total = 0;
-    for (let i = lo; i <= hi; i++) total += area[i];
+    for (let i = lo; i <= hi; i++) total += strip[i][column];
     return value - total / (hi - lo + 1);
-  });
+  }));
 }
 
 function findVertebralOffset(fixed, moving) {
-  const a = vertebralProfile(fixed), b = vertebralProfile(moving);
+  const a = sagittalSpineStrip(fixed), b = sagittalSpineStrip(moving);
   const fixedStep = fixed.spacing[2], movingStep = moving.spacing[2];
   const anchor = Math.max(0, Math.min(a.length - 1, (fixed.anchor - fixed.origin[2]) / fixedStep));
   const radius = Math.ceil(85 / fixedStep);
@@ -143,19 +153,28 @@ function findVertebralOffset(fixed, moving) {
   const candidates = [];
   // Search every sampled level in the other scan, including starting positions well outside the visible pane.
   for (let level = 0; level < (b.length - 1) * movingStep; level += 1) {
-    let x = 0, y = 0, xx = 0, yy = 0, xy = 0, count = 0;
-    for (let z = start; z <= end; z++) {
-      const index = (level + (z - anchor) * fixedStep) / movingStep;
-      const low = Math.floor(index);
-      if (low < 0 || low + 1 >= b.length) continue;
-      const u = a[z], v = b[low] + (b[low + 1] - b[low]) * (index - low);
-      x += u; y += v; xx += u * u; yy += v * v; xy += u * v; count++;
+    let bestAtLevel = -Infinity;
+    for (let shift = -2; shift <= 2; shift++) {
+      let x = 0, y = 0, xx = 0, yy = 0, xy = 0, count = 0;
+      for (let z = start; z <= end; z++) {
+        const index = (level + (z - anchor) * fixedStep) / movingStep;
+        const low = Math.floor(index);
+        if (low < 0 || low + 1 >= b.length) continue;
+        for (let column = 2; column < sagittalWidth - 2; column++) {
+          const u = a[z][column];
+          const v = b[low][column + shift] + (b[low + 1][column + shift] - b[low][column + shift]) * (index - low);
+          x += u; y += v; xx += u * u; yy += v * v; xy += u * v;
+        }
+        count++;
+      }
+      if (count < required) continue;
+      const samples = count * (sagittalWidth - 4);
+      const varianceX = xx - x * x / samples, varianceY = yy - y * y / samples;
+      if (Math.min(varianceX, varianceY) < samples * .035) continue;
+      const correlation = (xy - x * y / samples) / Math.sqrt(varianceX * varianceY);
+      bestAtLevel = Math.max(bestAtLevel, correlation * Math.sqrt(count / (end - start + 1)));
     }
-    if (count < required) continue;
-    const varianceX = xx - x * x / count, varianceY = yy - y * y / count;
-    if (Math.min(varianceX, varianceY) < count * .08) continue;
-    const correlation = (xy - x * y / count) / Math.sqrt(varianceX * varianceY);
-    candidates.push({ level, score: correlation * Math.sqrt(count / (end - start + 1)) });
+    if (Number.isFinite(bestAtLevel)) candidates.push({ level, score: bestAtLevel });
   }
   candidates.sort((first, second) => second.score - first.score);
   const best = candidates[0];
