@@ -1910,32 +1910,35 @@ function start() {
     filter.id = id;
     filter.setAttribute("color-interpolation-filters", "sRGB");
     const magnitude = Math.abs(step) / 4;
-    const extra = Math.max(0, magnitude - 1);
-    const weight = step > 0 ? -(.42 * Math.min(magnitude, 1) + .145 * extra) : .22 * Math.min(magnitude, 1);
-    const kernel = document.createElementNS(svg, "feConvolveMatrix");
-    kernel.setAttribute("order", "3");
-    kernel.setAttribute("kernelMatrix", [0, weight, 0, weight, 1 - 4 * weight, weight, 0, weight, 0].join(" "));
-    kernel.setAttribute("edgeMode", "duplicate");
-    kernel.setAttribute("preserveAlpha", "true");
-    filter.append(kernel);
     if (step > 0) {
-      // Deepen shadows and lift upper midtones while preserving the black and white endpoints.
-      const mix = magnitude / 5;
-      const curve = [0, .13, .43, .79, 1]
-        .map((target, index) => (index / 4 + (target - index / 4) * mix).toFixed(4)).join(" ");
-      const transfer = document.createElementNS(svg, "feComponentTransfer");
-      for (const channel of ["R", "G", "B"]) {
-        const component = document.createElementNS(svg, "feFunc" + channel);
-        component.setAttribute("type", "table");
-        component.setAttribute("tableValues", curve);
-        transfer.append(component);
-      }
-      filter.append(transfer);
-    } else if (extra > 0) {
+      // Boost local detail while leaving uniform regions at their original brightness.
       const blur = document.createElementNS(svg, "feGaussianBlur");
-      blur.setAttribute("stdDeviation", String(extra * .45));
+      blur.setAttribute("in", "SourceGraphic");
+      blur.setAttribute("stdDeviation", "1.35");
       blur.setAttribute("edgeMode", "duplicate");
-      filter.append(blur);
+      blur.setAttribute("result", "local-average");
+      const gain = magnitude * .68;
+      const detail = document.createElementNS(svg, "feComposite");
+      detail.setAttribute("in", "SourceGraphic");
+      detail.setAttribute("in2", "local-average");
+      detail.setAttribute("operator", "arithmetic");
+      detail.setAttribute("k2", String(1 + gain));
+      detail.setAttribute("k3", String(-gain));
+      filter.append(blur, detail);
+    } else {
+      const weight = .22 * Math.min(magnitude, 1);
+      const kernel = document.createElementNS(svg, "feConvolveMatrix");
+      kernel.setAttribute("order", "3");
+      kernel.setAttribute("kernelMatrix", [0, weight, 0, weight, 1 - 4 * weight, weight, 0, weight, 0].join(" "));
+      kernel.setAttribute("edgeMode", "duplicate");
+      kernel.setAttribute("preserveAlpha", "true");
+      filter.append(kernel);
+      if (magnitude > 1) {
+        const blur = document.createElementNS(svg, "feGaussianBlur");
+        blur.setAttribute("stdDeviation", String((magnitude - 1) * .45));
+        blur.setAttribute("edgeMode", "duplicate");
+        filter.append(blur);
+      }
     }
     byId("enhance-filters").append(filter);
     return id;
