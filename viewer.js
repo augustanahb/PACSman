@@ -1678,47 +1678,8 @@ function start() {
     changeViewport(settings => { settings.scale = scale; }, target);
   }
 
-  function applyCranialAlignment(result) {
-    if (!result) {
-      alignmentStatus.textContent = "Low confidence. Could not automatically estimate the cranial orientation. Review the scan manually.";
-      return;
-    }
-    const { frame, correction, center, before, after, issues } = result;
-    const degrees = Object.entries(correction).map(([axis, angle]) => axis + " " + angle.toFixed(1) + "°").join(", ");
-    const dice = [before, after].map(score => score?.toFixed(3) ?? "unavailable").join(" → ");
-    const location = center ? "Estimated sellar center LPS (" + center.map(value => value.toFixed(1)).join(", ") + ") mm."
-      : "Estimated sellar center unavailable.";
-    const report = degrees + ". " + location + " Bone Dice " + dice + ".";
-    if (issues.length) {
-      alignmentStatus.textContent = "Low confidence. " + report + " Review required (" + issues.join(", ") + ").";
-      return;
-    }
-    oblique = frame;
-    crosshairEnabled = true;
-    byId("crosshair").setAttribute("aria-pressed", "true");
-    byId("reset-planes").disabled = false;
-    renderOblique();
-    alignmentStatus.textContent = "Quality checks passed. " + report;
-  }
-
   autoAlign.onclick = async () => {
-    if (!comparison) {
-      const item = stackItems[0];
-      const head = item && value(item, "00080060") === "CT" &&
-        /\b(head|brain|cranial|cranium|skull)\b/i.test(
-          ["00180015", "00081030", "0008103E", "00181030"].map(tag => value(item, tag)).join(" "));
-      if (!head) {
-        alignmentStatus.textContent = "Single-series Align is available for head CT only.";
-        return;
-      }
-      if (!volume?.complete) {
-        alignmentStatus.textContent = volumeLoading ? "Wait for the head CT to finish loading."
-          : "This head CT needs a reconstructable MPR volume.";
-        return;
-      }
-      applyCranialAlignment(estimateCranialAlignment(volume));
-      return;
-    }
+    if (!comparison) return;
     if (registrationJob || autoAlign.getAttribute("aria-pressed") === "true") {
       stopAutoAlignment();
       return;
@@ -2819,7 +2780,6 @@ function start() {
       imageStatus.textContent = "";
       return;
     }
-    autoAlign.disabled = !!gridLayout || !stackItems.length || !viewport.classList.contains("has-image");
     imageStatus.textContent = loading.has("mpr") && !volume ? "" : mprMessage;
   }
 
