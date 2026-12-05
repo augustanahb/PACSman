@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman</title>
 <link rel="icon" type="image/png" href="./favicon.png">
-<link rel="stylesheet" href="./style.css?v=reference-preload">
+<link rel="stylesheet" href="./style.css?v=hosted-open">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
@@ -29,20 +29,6 @@
   <input id="local-folder" type="file" webkitdirectory multiple hidden>
   <input id="local-zip" type="file" accept=".zip,application/zip" multiple hidden>
 </div>
-</details>
-<details class="menu hosted-gateway">
-  <summary class="open-trigger">Downloads</summary>
-  <div class="menu-panel downloads-panel">
-    <p>Downloaded studies are stored in your local PACSman cache.</p>
-    <a href="http://127.0.0.1:8080/#downloads-menu" target="_blank" rel="noopener noreferrer">Open local Downloads</a>
-  </div>
-</details>
-<details class="menu hosted-gateway">
-  <summary class="open-trigger">Search</summary>
-  <div class="menu-panel downloads-panel">
-    <p>PACS search uses the gateway on this computer. Start local PACSman before opening it.</p>
-    <a href="http://127.0.0.1:8080/#pacs-menu" target="_blank" rel="noopener noreferrer">Open local Search</a>
-  </div>
 </details>
 <details class="menu" id="downloads-menu" hidden>
   <summary class="open-trigger" aria-controls="downloads-panel">
