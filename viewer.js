@@ -1299,6 +1299,8 @@ function start() {
       state.revision++;
       cancelAnimationFrame(state.wheelFrame);
       state.wheelFrame = null;
+      state.pendingAxial = null;
+      state.displayedAxial = null;
       state.axialWarmup = null;
       setGridLoading(state);
       for (const url of state.urls.values()) URL.revokeObjectURL(url);
@@ -1373,6 +1375,8 @@ function start() {
       state.revision++;
       cancelAnimationFrame(state.wheelFrame);
       state.wheelFrame = null;
+      state.pendingAxial = null;
+      state.displayedAxial = null;
       state.axialWarmup = null;
       setGridLoading(state);
       state.urls.forEach(url => URL.revokeObjectURL(url));
@@ -2107,25 +2111,28 @@ function start() {
   async function showGridSlice(state, position, preserve = true) {
     if (!state.items.length) return;
     state.index = position;
-    const revision = ++state.revision;
     const column = comparison?.byPane.get(state);
     if (column && state.view === "axial" && !column.volume) {
+      const paced = comparison.columns.length >= 3;
       if (performanceLogging && state.pendingAxial) recordPerformance("slice-queue-replaced", { pane: state.surface.id });
-      state.pendingAxial = { position, preserve, revision };
+      state.pendingAxial = { position, preserve, revision: paced ? state.revision : ++state.revision, paced };
       if (state.loadingAxial) return;
       state.loadingAxial = true;
       try {
         while (state.pendingAxial) {
           const request = state.pendingAxial;
           state.pendingAxial = null;
-          await renderGridSlice(state, request.position, request.preserve, request.revision);
+          await renderGridSlice(state, request.position, request.preserve, request.revision, request.paced);
+          if (request.paced && state.pendingAxial) {
+            await new Promise(resolve => requestAnimationFrame(resolve));
+          }
         }
       } finally {
         state.loadingAxial = false;
       }
       return;
     }
-    await renderGridSlice(state, position, preserve, revision);
+    await renderGridSlice(state, position, preserve, ++state.revision);
   }
 
   function gridAxialImageId(state, position) {
@@ -2199,10 +2206,10 @@ function start() {
     }
   }
 
-  async function renderGridSlice(state, position, preserve, revision) {
+  async function renderGridSlice(state, position, preserve, revision, paced = false) {
     const profile = performanceLogging && comparison?.byPane.has(state);
     const scheduled = profile ? performance.now() : 0;
-    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (!paced) await new Promise(resolve => requestAnimationFrame(resolve));
     if (revision !== state.revision) return;
     if (!core.getImage(state.surface)) setGridLoading(state, "Loading image…");
     try {
@@ -2227,6 +2234,7 @@ function start() {
         source: comparisonVolume ? "volume" : cacheLookup === undefined ? "reformat" : cacheLookup ? "cache" : "decode",
         frameWaitMs: ms(started - scheduled), loadMs: ms(decoded - started), superseded: revision !== state.revision });
       if (revision !== state.revision) return;
+      state.displayedAxial = paced ? position : null;
       const settings = preserve && (comparison?.byPane.has(state)
         ? comparisonSliceViewport(state.surface, image)
         : core.getImage(state.surface) && core.getViewport(state.surface)) || undefined;
@@ -2309,6 +2317,10 @@ function start() {
       if (!canChangeComparisonView(state) || !state.geometry) return;
       state.revision++;
       state.axialWarmup = null;
+      state.pendingAxial = null;
+      state.displayedAxial = null;
+      cancelAnimationFrame(state.wheelFrame);
+      state.wheelFrame = null;
       state.view = view;
       state.index = Math.floor(gridLength(state) / 2);
       state.cutIndex = null;
@@ -2455,7 +2467,7 @@ function start() {
     for (const { plane, patient, study, count } of overlay) {
       const grid = gridPanes.get(plane);
       if (grid && grid.surface.closest(".pane").hidden) continue;
-      const position = grid ? grid.index : plane === "axial" ? index : positions[plane];
+      const position = grid ? grid.displayedAxial ?? grid.index : plane === "axial" ? index : positions[plane];
       const length = grid ? gridLength(grid) : plane === "axial" ? stack.length : planeLength(plane);
       const seriesItem = grid ? grid.items[grid.view === "axial" ? position : 0] : stackItems[index];
       const metadata = grid ? seriesItem : studyMetadata;
@@ -2490,7 +2502,7 @@ function start() {
     const { plane } = displayBySurface.get(surface);
     const grid = gridPanes.get(surface.id);
     const sourcePlane = grid?.view ?? plane;
-    const item = grid?.items[grid.index] ?? stackItems[index];
+    const item = grid?.items[grid.displayedAxial ?? grid.index] ?? stackItems[index];
     const geometry = grid?.geometry ?? (!grid && !oblique ? currentGeometry : null);
     const spacing = geometry ? normalSpacing(geometry, sourcePlane) : null;
     const nominal = sourcePlane === "axial" && (grid || !oblique) ? Number(value(item ?? {}, "00180050")) : 0;
@@ -3294,7 +3306,7 @@ function start() {
     const grid = gridPanes.get(surface.id);
     if (grid?.view === "coronal") return [grid.geometry.dz, grid.geometry.spacing[1]];
     if (grid?.view === "sagittal") return [grid.geometry.dz, grid.geometry.spacing[0]];
-    if (grid) return grid.items[grid.index]?.["00280030"]?.Value?.map(Number);
+    if (grid) return grid.items[grid.displayedAxial ?? grid.index]?.["00280030"]?.Value?.map(Number);
     const plane = surface.closest(".pane").dataset.plane;
     if (plane === "axial") return stackItems[index]?.["00280030"]?.Value?.map(Number);
     return volume ? [volume.geometry.dz, volume.geometry.spacing[plane === "coronal" ? 1 : 0]] : null;
@@ -3317,7 +3329,7 @@ function start() {
       return [group, plane, "oblique", ...view.h, ...view.v, mprDot(frame.pivot, view.n), view.x, view.y]
         .map(value => typeof value === "number" ? value.toFixed(4) : value).join(":");
     }
-    return group + ":" + plane + ":" + (grid ? grid.index : plane === "axial" ? index : positions[plane]);
+    return group + ":" + plane + ":" + (grid ? grid.displayedAxial ?? grid.index : plane === "axial" ? index : positions[plane]);
   }
 
   function selectMeasurementAt(event, surface) {
