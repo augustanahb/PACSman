@@ -1297,6 +1297,8 @@ function start() {
     dropZone.classList.remove("has-comparison-reformats");
     for (const state of gridPanes.values()) {
       state.revision++;
+      cancelAnimationFrame(state.wheelFrame);
+      state.wheelFrame = null;
       state.axialWarmup = null;
       setGridLoading(state);
       for (const url of state.urls.values()) URL.revokeObjectURL(url);
@@ -1369,6 +1371,8 @@ function start() {
     column.frame = value(items[0], "00200052");
     for (const state of column.states) {
       state.revision++;
+      cancelAnimationFrame(state.wheelFrame);
+      state.wheelFrame = null;
       state.axialWarmup = null;
       setGridLoading(state);
       state.urls.forEach(url => URL.revokeObjectURL(url));
@@ -3773,6 +3777,15 @@ function start() {
     surface.addEventListener("wheel", event => {
       if (!core.getImage(surface) || !event.deltaY) return;
       event.preventDefault();
+      if (grid && comparison?.columns.length >= 3 && comparison.byPane.has(grid)) {
+        grid.wheelDirection = -Math.sign(event.deltaY);
+        if (!grid.wheelFrame) grid.wheelFrame = requestAnimationFrame(() => {
+          grid.wheelFrame = null;
+          if (surface !== activeSurface) selectSurface(surface);
+          step(surface, grid.wheelDirection);
+        });
+        return;
+      }
       if (surface !== activeSurface) selectSurface(surface);
       step(surface, -Math.sign(event.deltaY));
     }, { passive: false });
