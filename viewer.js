@@ -1305,7 +1305,7 @@ function start() {
         core.enable(state.surface);
         return state;
       });
-      const column = { states, revision: 0, timer: null };
+      const column = { states, revision: 0, timer: null, cuts: new Map() };
       states.forEach(state => byPane.set(state, column));
       return column;
     });
@@ -1322,6 +1322,7 @@ function start() {
     column.revision++;
     clearTimeout(column.timer);
     column.volume = null;
+    column.cuts.clear();
     column.oblique = null;
     column.building = false;
     const geometry = ctGeometry(groups[group]);
@@ -1368,10 +1369,9 @@ function start() {
   async function prepareComparisonVolume(column) {
     const axial = column.states[0];
     const geometry = axial.geometry;
-    const budget = 384 * 1024 * 1024;
+    const budget = Math.floor(384 * 1024 * 1024 / (comparison.columns.length === 3 ? 3 : 1));
     const bits = Number(value(axial.items[0], "00280100")) || 16;
-    if (comparison.columns.length !== 2 ||
-        geometry.rows * geometry.cols * axial.items.length * Math.ceil(bits / 8) > budget) {
+    if (geometry.rows * geometry.cols * axial.items.length * Math.max(2, Math.ceil(bits / 8)) > budget) {
       scheduleComparisonCuts(column, 0);
       return;
     }
@@ -1402,7 +1402,7 @@ function start() {
     clearTimeout(column.timer);
     const revision = ++column.revision;
     const axial = column.states[0];
-    const requested = column.states.filter(state => state.view !== "axial" &&
+    let requested = column.states.filter(state => state.view !== "axial" &&
       state.geometry && state.cutIndex !== state.index)
       .map(state => ({ state, plane: state.view, index: state.index }));
     const current = () => comparison?.columns.includes(column) && column.revision === revision;
@@ -1421,9 +1421,28 @@ function start() {
       column.timer = setTimeout(() => {
         if (!current()) return;
         for (const { state, plane, index } of requested) displayCut(state, index, mprImage(column.volume, plane, index));
-        updateControls(!!core.getImage(activeSurface));
+        refreshComparisonDisplay();
       }, 0);
       return;
+    }
+    const key = ({ plane, index }) => plane + ":" + index;
+    requested = requested.filter(cut => {
+      const cached = column.cuts.get(key(cut));
+      if (!cached) return true;
+      displayCut(cut.state, cut.index, cached);
+      refreshComparisonDisplay();
+      return false;
+    });
+    if (!requested.length) return;
+    // Extract nearby cuts in the same pass through the source stack.
+    const batch = new Map();
+    for (const cut of requested) {
+      for (let offset = -6; offset <= 6; offset++) {
+        const index = cut.index + offset;
+        if (index < 0 || index >= gridLength(cut.state)) continue;
+        const neighbor = { plane: cut.plane, index };
+        if (!column.cuts.has(key(neighbor))) batch.set(key(neighbor), neighbor);
+      }
     }
     const waiting = requested.filter(({ state }) => !core.getImage(state.surface));
     waiting.forEach(({ state }) => setGridLoading(state, "Preparing reformat…", 0, axial.items.length));
@@ -1432,11 +1451,18 @@ function start() {
       const resources = axial.items.map(openImage);
       try {
         const cuts = await readComparisonCuts(loader.wadouri.loadImage, axial.geometry, resources.map(item => item.id),
-          requested, current, (done, total) => waiting.forEach(({ state }) =>
+          [...batch.values()], current, (done, total) => waiting.forEach(({ state }) =>
             setGridLoading(state, "Preparing reformat…", done, total)));
         if (!cuts || !current()) return;
-        cuts.forEach(({ image, index }, i) => displayCut(requested[i].state, index, image));
-        updateControls(!!core.getImage(activeSurface));
+        for (const cut of cuts) column.cuts.set(key(cut), cut.image);
+        for (const cut of requested) displayCut(cut.state, cut.index, column.cuts.get(key(cut)));
+        let bytes = [...column.cuts.values()].reduce((sum, image) => sum + image.sizeInBytes, 0);
+        for (const [id, image] of column.cuts) {
+          if (bytes <= 24 * 1024 * 1024) break;
+          column.cuts.delete(id);
+          bytes -= image.sizeInBytes;
+        }
+        refreshComparisonDisplay();
         reportTools();
       } catch (error) {
         if (current()) imageStatus.textContent = error.message || "Could not reconstruct this comparison series.";
@@ -1774,7 +1800,27 @@ function start() {
       scheduleComparisonCuts(column);
       syncComparison(state, position - previous);
     }
-    for (const group of comparison.columns) group.states.forEach(entry => drawMeasurements(entry.surface));
+    refreshComparisonDisplay(true);
+  }
+
+  let comparisonDisplayFrame = 0;
+  let comparisonGuidesDirty = false;
+
+  function refreshComparisonDisplay(guides = false) {
+    comparisonGuidesDirty ||= guides;
+    if (comparisonDisplayFrame) return;
+    comparisonDisplayFrame = requestAnimationFrame(() => {
+      comparisonDisplayFrame = 0;
+      const redraw = comparisonGuidesDirty;
+      comparisonGuidesDirty = false;
+      if (!comparison) return;
+      updateControls(!!core.getImage(activeSurface));
+      if (redraw) for (const group of comparison.columns) {
+        for (const state of group.states) {
+          if (state.surface.classList.contains("has-image")) drawMeasurements(state.surface);
+        }
+      }
+    });
   }
 
   function comparisonGuides(state, column) {
@@ -2017,6 +2063,26 @@ function start() {
     if (!state.items.length) return;
     state.index = position;
     const revision = ++state.revision;
+    const column = comparison?.byPane.get(state);
+    if (column && state.view === "axial" && !column.volume) {
+      state.pendingAxial = { position, preserve, revision };
+      if (state.loadingAxial) return;
+      state.loadingAxial = true;
+      try {
+        while (state.pendingAxial) {
+          const request = state.pendingAxial;
+          state.pendingAxial = null;
+          await renderGridSlice(state, request.position, request.preserve, request.revision);
+        }
+      } finally {
+        state.loadingAxial = false;
+      }
+      return;
+    }
+    await renderGridSlice(state, position, preserve, revision);
+  }
+
+  async function renderGridSlice(state, position, preserve, revision) {
     await new Promise(resolve => requestAnimationFrame(resolve));
     if (revision !== state.revision) return;
     if (!core.getImage(state.surface)) setGridLoading(state, "Loading image…");
@@ -2043,8 +2109,11 @@ function start() {
       core.displayImage(state.surface, image, settings);
       if (!settings) core.reset(state.surface);
       state.surface.classList.add("has-image");
-      updateControls(!!core.getImage(activeSurface));
-      reportTools();
+      if (comparison?.byPane.has(state)) refreshComparisonDisplay();
+      else {
+        updateControls(!!core.getImage(activeSurface));
+        reportTools();
+      }
     } catch {
       if (revision === state.revision) {
         core.disable(state.surface);
@@ -3571,7 +3640,7 @@ function start() {
     surface.addEventListener("wheel", event => {
       if (!core.getImage(surface) || !event.deltaY) return;
       event.preventDefault();
-      selectSurface(surface);
+      if (surface !== activeSurface) selectSurface(surface);
       step(surface, -Math.sign(event.deltaY));
     }, { passive: false });
     surface.addEventListener("keydown", event => {
