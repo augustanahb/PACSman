@@ -14,7 +14,7 @@ precision highp sampler3D;
 in vec2 screen;
 out vec4 color;
 uniform sampler3D voxels;
-uniform vec3 extent, signs, camera, right, up, voxelStep;
+uniform vec3 extent, signs, camera, right, up, normalStep;
 uniform vec2 viewportScale, pan;
 uniform int preset;
 uniform float opacity, cut, thresholdShift, stepSize;
@@ -48,22 +48,25 @@ void main() {
   enter = max(enter, 2.0 + (cut - .5) * dot(abs(camera), extent));
   vec4 accum = vec4(0.0);
   if (leave > enter) {
-    for (int i = 0; i < 1024; ++i) {
-      float t = enter + (float(i) + .5) * stepSize;
+    // Offset neighbouring rays within one sample so they do not all
+    // cross the bone surface on the same set of depth planes.
+    float phase = fract(dot(gl_FragCoord.xy, vec2(.754877666, .569840296)));
+    for (int i = 0; i < 2048; ++i) {
+      float t = enter + (float(i) + phase) * stepSize;
       if (t >= leave || accum.a > .985) break;
       vec3 p = origin + ray * t;
       vec4 m = material(sampleHu(p));
       m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
       if (m.a < .002) continue;
-      vec3 dx = vec3(voxelStep.x,0.,0.), dy = vec3(0.,voxelStep.y,0.), dz = vec3(0.,0.,voxelStep.z);
+      vec3 dx = vec3(normalStep.x,0.,0.), dy = vec3(0.,normalStep.y,0.), dz = vec3(0.,0.,normalStep.z);
       vec3 gradient = vec3(sampleHu(p+dx)-sampleHu(p-dx),
-        sampleHu(p+dy)-sampleHu(p-dy),sampleHu(p+dz)-sampleHu(p-dz)) / voxelStep;
+        sampleHu(p+dy)-sampleHu(p-dy),sampleHu(p+dz)-sampleHu(p-dz)) / normalStep;
       vec3 normal = normalize(-gradient + vec3(.001));
       if (dot(normal, camera) < 0.) normal = -normal;
       vec3 lamp = normalize(camera + right * .27 + up * .4);
       float diffuse = max(0.0, dot(normal, lamp));
-      float shine = pow(max(0.0, dot(normal, normalize(camera + lamp))), 23.0);
-      vec3 lit = m.rgb * (.30 + .72 * diffuse) + vec3(.22 * shine);
+      float shine = pow(max(0.0, dot(normal, normalize(camera + lamp))), 16.0);
+      vec3 lit = m.rgb * (.34 + .66 * diffuse) + vec3(.15 * shine);
       accum.rgb += (1. - accum.a) * lit * m.a;
       accum.a += (1. - accum.a) * m.a;
     }
@@ -138,22 +141,34 @@ function createVolumeRenderer(panel, volume) {
   let program, texture;
   try {
     program = volumeProgram(gl);
-    texture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_3D, texture);
-    for (const key of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, key, gl.LINEAR);
-    for (const key of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) {
-      gl.texParameteri(gl.TEXTURE_3D, key, gl.CLAMP_TO_EDGE);
-    }
     const { cols, rows, spacing, dz, axes } = volume.geometry;
     const limit = Math.min(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE), 512);
     const dimensions = [cols, rows, volume.depth];
     const capped = dimensions.map(count => Math.min(count, limit));
-    const shrink = Math.min(1, Math.cbrt(128 * 1024 * 1024 / (2 * capped.reduce((a, b) => a * b, 1))));
-    const size = capped.map(count => Math.max(1, Math.floor(count * shrink)));
+    const textureBytes = 2 * capped.reduce((a, b) => a * b, 1);
+    const preferredMiB = (navigator.deviceMemory ?? 4) >= 8 ? 256 : 128;
+    let size;
+    for (const budget of [preferredMiB, 96]) {
+      const shrink = Math.min(1, Math.cbrt(budget * 1024 * 1024 / textureBytes));
+      const dimensions = capped.map(count => Math.max(1, Math.floor(count * shrink)));
+      texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_3D, texture);
+      gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R16F, ...dimensions);
+      if (gl.getError() === gl.NO_ERROR) {
+        size = dimensions;
+        break;
+      }
+      gl.deleteTexture(texture);
+      if (textureBytes <= budget * 1024 * 1024 && textureBytes <= 96 * 1024 * 1024) break;
+    }
+    if (!size) throw Error("The graphics device could not allocate a 3D texture for this CT.");
+    for (const key of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, key, gl.LINEAR);
+    for (const key of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) {
+      gl.texParameteri(gl.TEXTURE_3D, key, gl.CLAMP_TO_EDGE);
+    }
     const physical = [cols * spacing[1], rows * spacing[0], volume.depth * dz];
     const extent = physical.map(length => length / Math.max(...physical));
     const [nx, ny, nz] = size;
-    gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R16F, nx, ny, nz);
     const slab = new Float32Array(nx * ny);
     for (let z = 0; z < nz; z++) {
       const source = volume.slices[Math.min(volume.depth - 1, Math.floor((z + .5) * volume.depth / nz))];
@@ -168,12 +183,15 @@ function createVolumeRenderer(panel, volume) {
     }
     if (gl.getError() !== gl.NO_ERROR) throw Error("The graphics device could not load this CT volume.");
     gl.useProgram(program);
-    const uniform = Object.fromEntries(["extent","signs","camera","right","up","viewportScale","pan","voxelStep","preset",
+    const uniform = Object.fromEntries(["extent","signs","camera","right","up","viewportScale","pan","normalStep","preset",
       "opacity","cut","thresholdShift","stepSize"]
       .map(name => [name, gl.getUniformLocation(program, name)]));
     gl.uniform3fv(uniform.extent, extent);
     gl.uniform3f(uniform.signs, Math.sign(axes[0]), Math.sign(axes[4]), 1);
-    gl.uniform3fv(uniform.voxelStep, extent.map((length, axis) => length / size[axis]));
+    const voxel = extent.map((length, axis) => length / size[axis]);
+    const radius = 1.35 * voxel.slice().sort((a, b) => a - b)[1];
+    gl.uniform3fv(uniform.normalStep, voxel.map(value => Math.max(radius, value)));
+    const fineStep = Math.max(Math.hypot(...extent) / 2048, Math.min(...voxel) * .5);
     const orientation = panel.querySelector(".volume-orientation");
     let azimuth = -Math.PI / 2, elevation = 0, zoom = 1, panX = 0, panY = 0, frame = 0, pointer;
     let thresholdShift = 0;
@@ -208,7 +226,7 @@ function createVolumeRenderer(panel, volume) {
       gl.uniform1f(uniform.opacity, Number(opacity.value));
       gl.uniform1f(uniform.cut, Number(cut.value));
       gl.uniform1f(uniform.thresholdShift, thresholdShift);
-      gl.uniform1f(uniform.stepSize, pointer ? .005 : .002);
+      gl.uniform1f(uniform.stepSize, pointer ? Math.max(.0035, fineStep * 2) : fineStep);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       drawOrientationCube(orientation, horizontal, upward, camera);
     }
