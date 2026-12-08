@@ -1261,6 +1261,7 @@ function start() {
     dropZone.classList.remove("has-comparison-reformats");
     for (const state of gridPanes.values()) {
       state.revision++;
+      state.axialWarmup = null;
       setGridLoading(state);
       for (const url of state.urls.values()) URL.revokeObjectURL(url);
       state.urls.clear();
@@ -1331,6 +1332,7 @@ function start() {
     column.frame = value(items[0], "00200052");
     for (const state of column.states) {
       state.revision++;
+      state.axialWarmup = null;
       setGridLoading(state);
       state.urls.forEach(url => URL.revokeObjectURL(url));
       state.urls.clear();
@@ -2082,21 +2084,64 @@ function start() {
     await renderGridSlice(state, position, preserve, revision);
   }
 
+  function gridAxialImageId(state, position) {
+    const url = state.urls.get(position);
+    if (url) return "wadouri:" + url;
+    const resource = openImage(state.items[position]);
+    if (resource.url) state.urls.set(position, resource.url);
+    return resource.id;
+  }
+
+  async function warmComparisonAxial(state, column, initialImage) {
+    const capacity = Math.min(16, Math.floor(8 * 1024 * 1024 / (initialImage.rows * initialImage.columns * 4)));
+    const total = Math.min(capacity, state.items.length - 1);
+    const job = { done: false };
+    state.axialWarmup = job;
+    if (!total) {
+      job.done = true;
+      return;
+    }
+    const current = () => state.axialWarmup === job && state.view === "axial" && comparison?.byPane.get(state) === column;
+    const seen = new Set([state.index]);
+    let completed = 0;
+    setGridLoading(state, "Preloading nearby slices…", completed, total);
+    try {
+      while (completed < total) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (!current()) return;
+        if (state.loadingAxial) continue;
+        let next;
+        for (let distance = 1; distance <= total && next === undefined; distance++) {
+          next = [state.index + distance, state.index - distance]
+            .find(position => position >= 0 && position < state.items.length && !seen.has(position));
+        }
+        if (next === undefined) break;
+        seen.add(next);
+        try {
+          await core.loadAndCacheImage(gridAxialImageId(state, next));
+        } catch {
+          // The foreground loader can retry a slice when requested.
+        }
+        if (current()) setGridLoading(state, "Preloading nearby slices…", ++completed, total);
+      }
+    } finally {
+      job.done = true;
+      if (current()) setGridLoading(state);
+    }
+  }
+
   async function renderGridSlice(state, position, preserve, revision) {
     await new Promise(resolve => requestAnimationFrame(resolve));
     if (revision !== state.revision) return;
     if (!core.getImage(state.surface)) setGridLoading(state, "Loading image…");
     try {
       let image;
-      const comparisonVolume = comparison?.byPane.get(state)?.volume;
+      const column = comparison?.byPane.get(state);
+      const comparisonVolume = column?.volume;
       if (state.view === "axial" && comparisonVolume) {
         image = mprAxialImage(comparisonVolume, position, "compare:" + state.group + ":axial:" + position);
       } else if (state.view === "axial") {
-        const item = state.items[position];
-        const url = state.urls.get(position);
-        const resource = url ? { id: "wadouri:" + url } : openImage(item);
-        if (resource.url) state.urls.set(position, resource.url);
-        image = await core.loadAndCacheImage(resource.id);
+        image = await core.loadAndCacheImage(gridAxialImageId(state, position));
       } else {
         const ready = await getGridVolume(state, revision);
         if (!ready || revision !== state.revision) return;
@@ -2109,6 +2154,8 @@ function start() {
       core.displayImage(state.surface, image, settings);
       if (!settings) core.reset(state.surface);
       state.surface.classList.add("has-image");
+      if (column && comparison.columns.length >= 3 && state.view === "axial" &&
+          state.items.length > 1 && !state.axialWarmup) void warmComparisonAxial(state, column, image);
       if (comparison?.byPane.has(state)) refreshComparisonDisplay();
       else {
         updateControls(!!core.getImage(activeSurface));
@@ -2123,7 +2170,7 @@ function start() {
         imageStatus.textContent = "This slice could not be decoded.";
       }
     } finally {
-      if (revision === state.revision) setGridLoading(state);
+      if (revision === state.revision && (!state.axialWarmup || state.axialWarmup.done)) setGridLoading(state);
     }
   }
 
@@ -2180,6 +2227,7 @@ function start() {
     if (column) {
       if (!canChangeComparisonView(state) || !state.geometry) return;
       state.revision++;
+      state.axialWarmup = null;
       state.view = view;
       state.index = Math.floor(gridLength(state) / 2);
       state.cutIndex = null;
