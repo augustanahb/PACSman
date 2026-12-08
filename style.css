@@ -102,13 +102,13 @@ header { position: relative; z-index: 5; }
 .volume-canvas:not(.is-rendered) { visibility: hidden; }
 .volume-canvas:active { cursor: grabbing; }
 .volume-controls { position: absolute; top: .5rem; left: .5rem; right: .5rem; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: .4rem; pointer-events: none; }
-.volume-toolbar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; width: min(100%, 49rem); gap: .4rem; pointer-events: auto; }
-.volume-exclusions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; pointer-events: auto; }
+.volume-toolbar, .volume-exclusions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) 7.5rem; width: min(100%, 49rem); gap: .4rem; pointer-events: auto; }
+.volume-cutout-actions { grid-column: 2 / -1; display: flex; gap: .4rem; }
 .volume-exclusions button { min-height: 29px; display: inline-flex; align-items: center; gap: .3rem; }
 .volume-exclusions svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 .volume-mask-tools { display: flex; }
-.volume-mask-tools > button, .volume-exclusions > button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; }
-.volume-mask-tools > button { border-radius: .35rem 0 0 .35rem; }
+.volume-mask-tools > button, .volume-cutout-actions > button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; }
+.volume-mask-tools > button { flex: 1; min-width: 0; border-radius: .35rem 0 0 .35rem; }
 .volume-mask-menu summary { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid #474747; border-left: 0; border-radius: 0 .35rem .35rem 0; background: var(--control); }
 .volume-outline { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .volume-canvas.is-excluding { cursor: crosshair; }
@@ -399,8 +399,8 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
 #toggle-annotations[aria-pressed="true"] .annotation-slash { display: none; }
 #toggle-annotations .annotation-slash path:first-child { stroke: var(--control); stroke-width: 4.5; }
 
-@media (max-width: 850px) { .volume-toolbar { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 480px) { .volume-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 850px) { .volume-toolbar, .volume-exclusions { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .volume-toolbar, .volume-exclusions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 .volume-control-guide {
   position: absolute;
@@ -423,5 +423,4 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
 }
 .volume-control-guide dd { margin: 0; color: var(--muted); }
 
-#volume-opacity-value { min-width: 3ch; font-variant-numeric: tabular-nums; text-align: right; }
 .volume-toolbar #volume-opacity { flex: 1 1 78px; min-width: 20px; }

@@ -358,7 +358,7 @@ function createVolumeRenderer(panel, volume, log) {
     gl.uniform3f(uniform.signs, Math.sign(axes[0]), Math.sign(axes[4]), 1);
     const voxel = extent.map((length, axis) => length / size[axis]);
     const radius = 1.35 * voxel.slice().sort((a, b) => a - b)[1];
-    gl.uniform3fv(uniform.normalStep, voxel.map(value => Math.max(radius, value)));
+    const smoothNormalStep = voxel.map(value => Math.max(radius, value));
     const referenceStep = Math.min(...voxel);
     const fineStep = Math.max(Math.hypot(...extent) / 4000, referenceStep * .5, .15 / Math.max(...physical));
     const orientation = panel.querySelector(".volume-orientation");
@@ -522,6 +522,7 @@ function createVolumeRenderer(panel, volume, log) {
       const presetId = Number(preset.value);
       if (presetId === 3 || presetId === 5) updateVascularTransfer(presetId, Number(opacity.value), thresholdShift);
       gl.uniform1i(uniform.preset, presetId);
+      gl.uniform3fv(uniform.normalStep, presetId === 3 ? voxel : smoothNormalStep);
       gl.uniform1f(uniform.opacity, Number(opacity.value));
       gl.uniform1f(uniform.thresholdShift, thresholdShift);
       gl.uniform1f(uniform.stepSize, fineStep * level.step);
@@ -567,13 +568,7 @@ function createVolumeRenderer(panel, volume, log) {
       panel.querySelector(".volume-status").textContent = "3D graphics context lost. Close and reopen 3D to retry.";
     }, options);
     preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
-    const opacityValue = panel.querySelector("#volume-opacity-value");
-    function updateOpacity() {
-      opacityValue.value = Number(opacity.value).toFixed(2);
-      schedule();
-    }
-    opacity.addEventListener("input", updateOpacity, options);
-    updateOpacity();
+    opacity.addEventListener("input", schedule, options);
     quality.addEventListener("change", () => {
       autoLevel = 1;
       lastFrame = slowFrames = fastFrames = 0;
@@ -663,7 +658,7 @@ function createVolumeRenderer(panel, volume, log) {
         if (pointer.middleAxis === "x") {
           pointer.opacity = Math.max(Number(opacity.min), Math.min(Number(opacity.max), pointer.opacity + dx * .01));
           opacity.value = pointer.opacity;
-          updateOpacity();
+
         } else {
           thresholdShift += dy * 2;
         }
