@@ -43,6 +43,8 @@ precision highp sampler2DArray;
 in vec2 screen;
 out vec4 color;
 uniform sampler3D voxels;
+uniform sampler2D vascularTransfer;
+uniform vec2 vascularHuRange;
 uniform sampler2DArray exclusions;
 uniform vec4 exclusionX[${maxVolumeExclusions}], exclusionY[${maxVolumeExclusions}];
 uniform int exclusionCount;
@@ -68,22 +70,10 @@ vec4 boneMaterial(float hu) {
   return mix(denseBone, corticalBone, clamp((hu - 500.0) / 1000.0, 0.0, 1.0)) / 255.0;
 }
 
-// SYNChrotron's Vessels + bone transfer points, interpolated directly in HU.
-vec4 vascularMaterial(float hu) {
-  if (hu <= 160.0) return vec4(0.0);
-  const vec4 onset = vec4(150.0, 25.0, 20.0, 0.0);
-  const vec4 vessel = vec4(215.0, 60.0, 45.0, 102.0);
-  const vec4 dense = vec4(245.0, 215.0, 195.0, 191.25);
-  const vec4 cortical = vec4(255.0, 255.0, 250.0, 229.5);
-  if (hu < 260.0) return mix(onset, vessel, (hu - 160.0) / 100.0) / 255.0;
-  if (hu < 450.0) return mix(vessel, dense, (hu - 260.0) / 190.0) / 255.0;
-  return mix(dense, cortical, clamp((hu - 450.0) / 1050.0, 0.0, 1.0)) / 255.0;
-}
-
 vec4 material(float hu) {
+  if (preset == 3) return texture(vascularTransfer, vec2((hu - vascularHuRange.x) / vascularHuRange.y, .5));
   hu -= preset == 4 ? max(0.0, thresholdShift) : thresholdShift;
   if (preset == 4) return boneMaterial(hu);
-  if (preset == 3) return vascularMaterial(hu);
   if (preset == 0) {
     float skinReveal = hasCutaway ? 0.0 : smoothstep(1.1, 3.0, opacity);
     return boneMaterial(hu + mix(65.0, 310.0, skinReveal));
@@ -125,16 +115,18 @@ void main() {
     vec3 halfway = normalize(camera + lamp);
     for (int i = 0; i < 4000; ++i) {
       float t = enter + (float(i) + phase) * stepSize;
-      if (t >= leave || accum.a > .985) break;
+      if (t >= leave || accum.a > (preset == 3 ? .97 : .985)) break;
       vec3 p = origin + ray * t;
       vec4 m = material(sampleHu(p));
-      if (m.a <= 0.0) continue;
-      if (preset == 0 || preset == 3 || preset == 4) {
+      if (m.a <= (preset == 3 ? .002 : 0.0)) continue;
+      if (preset == 3) {
+        m.a = 1.0 - pow(1.0 - m.a, stepSize / boneReferenceStep);
+      } else if (preset == 0 || preset == 4) {
         m.a = 1.0 - pow(1.0 - min(1.0, m.a * opacity), stepSize / boneReferenceStep);
       } else {
         m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
       }
-      if (m.a < .002) continue;
+      if (preset != 3 && m.a < .002) continue;
       if (isExcluded(p)) continue;
       vec3 dx = vec3(normalStep.x,0.,0.), dy = vec3(0.,normalStep.y,0.), dz = vec3(0.,0.,normalStep.z);
       vec3 gradient = vec3(sampleHu(p+dx)-sampleHu(p-dx),
@@ -227,7 +219,7 @@ function createVolumeRenderer(panel, volume, log) {
     log("webgl-unavailable");
     throw Error("3D mode requires WebGL 2.");
   }
-  let program, texture, exclusionTexture;
+  let program, texture, exclusionTexture, vascularTexture;
   try {
     log("webgl-ready", { maxTexture3D: gl.getParameter(gl.MAX_3D_TEXTURE_SIZE) });
     program = volumeProgram(gl);
@@ -274,6 +266,7 @@ function createVolumeRenderer(panel, volume, log) {
     const half = typeof Float16Array === "function";
     const slab = half ? new Float16Array(nx * ny) : new Float32Array(nx * ny);
     const upload = half ? new Uint16Array(slab.buffer) : slab;
+    let minHu = Infinity, maxHu = -Infinity;
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     for (let z = 0; z < nz; z++) {
       const source = volume.slices[Math.min(volume.depth - 1, Math.floor((z + .5) * volume.depth / nz))];
@@ -284,7 +277,10 @@ function createVolumeRenderer(panel, volume, log) {
           const { lo, hi, fraction } = xs[x];
           const top = pixels[row + lo] + (pixels[row + hi] - pixels[row + lo]) * fraction;
           const bottom = pixels[nextRow + lo] + (pixels[nextRow + hi] - pixels[nextRow + lo]) * fraction;
-          slab[y * nx + x] = (top + (bottom - top) * fy) * slope + intercept;
+          const hu = (top + (bottom - top) * fy) * slope + intercept;
+          slab[y * nx + x] = hu;
+          if (hu < minHu) minHu = hu;
+          if (hu > maxHu) maxHu = hu;
         }
       }
       gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, z, nx, ny, 1, gl.RED, half ? gl.HALF_FLOAT : gl.FLOAT, upload);
@@ -308,11 +304,49 @@ function createVolumeRenderer(panel, volume, log) {
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.useProgram(program);
-    const uniform = Object.fromEntries(["extent","signs","camera","right","up","viewportScale","pan","normalStep","preset",
+    // SYNChrotron's Vessels + bone RGBA transfer points.
+    const vascularPoints = [
+      [90, 0, 0, 0, 0], [160, 150, 25, 20, 0], [260, 215, 60, 45, .4],
+      [450, 245, 215, 195, .75], [1500, 255, 255, 250, .9],
+    ];
+    const huRange = maxHu - minHu || 1;
+    const vascularLut = new Uint8Array(1024 * 4);
+    vascularTexture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, vascularTexture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1024, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.activeTexture(gl.TEXTURE1);
+    let lastVascularOpacity, lastVascularShift;
+    function updateVascularTransfer(opacity, shift) {
+      if (lastVascularOpacity === opacity && lastVascularShift === shift) return;
+      lastVascularOpacity = opacity;
+      lastVascularShift = shift;
+      let segment = 0;
+      for (let i = 0; i < 1024; i++) {
+        const hu = minHu + i * huRange / 1023 - shift;
+        while (segment < vascularPoints.length - 2 && hu > vascularPoints[segment + 1][0]) segment++;
+        const left = vascularPoints[segment], right = vascularPoints[segment + 1];
+        const t = Math.max(0, Math.min(1, (hu - left[0]) / (right[0] - left[0])));
+        for (let channel = 1; channel <= 4; channel++) {
+          const value = left[channel] + t * (right[channel] - left[channel]);
+          vascularLut[i * 4 + channel - 1] = channel === 4 ? Math.min(1, opacity * value) * 255 : value;
+        }
+      }
+      gl.activeTexture(gl.TEXTURE2);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1024, 1, gl.RGBA, gl.UNSIGNED_BYTE, vascularLut);
+      gl.activeTexture(gl.TEXTURE1);
+    }
+    const uniform = Object.fromEntries(["extent","signs","camera","right","up","viewportScale","pan","normalStep","preset","vascularTransfer","vascularHuRange",
       "opacity","thresholdShift","stepSize","boneReferenceStep","exclusions","exclusionCount","hasCutaway","includeMasks[0]","exclusionX[0]","exclusionY[0]"]
       .map(name => [name, gl.getUniformLocation(program, name)]));
     gl.uniform3fv(uniform.extent, extent);
     gl.uniform1i(uniform.exclusions, 1);
+    gl.uniform1i(uniform.vascularTransfer, 2);
+    gl.uniform2f(uniform.vascularHuRange, minHu, huRange);
     gl.uniform3f(uniform.signs, Math.sign(axes[0]), Math.sign(axes[4]), 1);
     const voxel = extent.map((length, axis) => length / size[axis]);
     const radius = 1.35 * voxel.slice().sort((a, b) => a - b)[1];
@@ -477,7 +511,9 @@ function createVolumeRenderer(panel, volume, log) {
       gl.uniform3fv(uniform.up, upward);
       gl.uniform2f(uniform.viewportScale, view.xScale, view.yScale);
       gl.uniform2f(uniform.pan, panX, panY);
-      gl.uniform1i(uniform.preset, Number(preset.value));
+      const presetId = Number(preset.value);
+      if (presetId === 3) updateVascularTransfer(Number(opacity.value), thresholdShift);
+      gl.uniform1i(uniform.preset, presetId);
       gl.uniform1f(uniform.opacity, Number(opacity.value));
       gl.uniform1f(uniform.thresholdShift, thresholdShift);
       gl.uniform1f(uniform.stepSize, fineStep * level.step);
@@ -663,12 +699,14 @@ function createVolumeRenderer(panel, volume, log) {
       cancelAnimationFrame(frame);
       gl.deleteTexture(texture);
       gl.deleteTexture(exclusionTexture);
+      gl.deleteTexture(vascularTexture);
       gl.deleteProgram(program);
       gl.getExtension("WEBGL_lose_context")?.loseContext();
     };
   } catch (error) {
     gl.deleteTexture(texture);
     gl.deleteTexture(exclusionTexture);
+    gl.deleteTexture(vascularTexture);
     gl.deleteProgram(program);
     gl.getExtension("WEBGL_lose_context")?.loseContext();
     throw error;
