@@ -1817,7 +1817,7 @@ function start() {
       comparisonGuidesDirty = false;
       if (!comparison) return;
       updateControls(!!core.getImage(activeSurface));
-      if (redraw) for (const group of comparison.columns) {
+      if (redraw && comparison.columns.length === 2) for (const group of comparison.columns) {
         for (const state of group.states) {
           if (state.surface.classList.contains("has-image")) drawMeasurements(state.surface);
         }
@@ -2092,41 +2092,66 @@ function start() {
     return resource.id;
   }
 
-  async function warmComparisonAxial(state, column, initialImage) {
-    const capacity = Math.min(16, Math.floor(8 * 1024 * 1024 / (initialImage.rows * initialImage.columns * 4)));
-    const total = Math.min(capacity, state.items.length - 1);
-    const job = { done: false };
+  async function warmComparisonAxial(state, column, image, position) {
+    const existing = state.axialWarmup;
+    const direction = Math.sign(position - (existing?.position ?? position)) || existing?.direction || 0;
+    const job = existing ?? { done: false, running: false };
+    Object.assign(job, { position, direction });
     state.axialWarmup = job;
-    if (!total) {
-      job.done = true;
-      return;
-    }
+    if (job.running) return;
+    const capacity = Math.min(24, Math.floor(12 * 1024 * 1024 /
+      (image.rows * image.columns * (image.color ? 4 : 2))));
+    const total = Math.min(capacity, state.items.length - 1);
+    if (!total) { job.done = true; return; }
     const current = () => state.axialWarmup === job && state.view === "axial" && comparison?.byPane.get(state) === column;
-    const seen = new Set([state.index]);
+    const initial = !job.done;
+    job.running = true;
+    const attempted = new Set();
     let completed = 0;
-    setGridLoading(state, "Preloading nearby slices…", completed, total);
+    if (initial) setGridLoading(state, "Preloading nearby slices…", completed, total);
     try {
+      await new Promise(resolve => requestAnimationFrame(resolve));
       while (completed < total) {
-        await new Promise(resolve => requestAnimationFrame(resolve));
         if (!current()) return;
-        if (state.loadingAxial) continue;
-        let next;
-        for (let distance = 1; distance <= total && next === undefined; distance++) {
-          next = [state.index + distance, state.index - distance]
-            .find(position => position >= 0 && position < state.items.length && !seen.has(position));
+        if (state.loadingAxial) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          continue;
         }
-        if (next === undefined) break;
-        seen.add(next);
+        const center = state.index;
+        const offsets = [];
+        const forward = job.direction || 1;
+        for (let distance = 1; distance <= total; distance++) {
+          offsets.push(forward * distance);
+          if (initial || distance <= 3) offsets.push(-forward * distance);
+        }
+        let imageId;
+        let ready = 0;
+        for (const offset of offsets) {
+          const index = center + offset;
+          if (index < 0 || index >= state.items.length) continue;
+          const id = gridAxialImageId(state, index);
+          if (attempted.has(id) || core.imageCache.getImageLoadObject(id)) {
+            if (++ready === total) break;
+          } else {
+            imageId = id;
+            break;
+          }
+        }
+        if (!imageId) break;
+        attempted.add(imageId);
         try {
-          await core.loadAndCacheImage(gridAxialImageId(state, next));
+          await core.loadAndCacheImage(imageId);
         } catch {
           // The foreground loader can retry a slice when requested.
         }
-        if (current()) setGridLoading(state, "Preloading nearby slices…", ++completed, total);
+        completed++;
+        if (initial && current()) setGridLoading(state, "Preloading nearby slices…", completed, total);
+        await new Promise(resolve => setTimeout(resolve, 0));
       }
     } finally {
+      job.running = false;
       job.done = true;
-      if (current()) setGridLoading(state);
+      if (initial && current()) setGridLoading(state);
     }
   }
 
@@ -2154,8 +2179,9 @@ function start() {
       core.displayImage(state.surface, image, settings);
       if (!settings) core.reset(state.surface);
       state.surface.classList.add("has-image");
-      if (column && comparison.columns.length >= 3 && state.view === "axial" &&
-          state.items.length > 1 && !state.axialWarmup) void warmComparisonAxial(state, column, image);
+      if (column && comparison.columns.length >= 3 && state.view === "axial" && state.items.length > 1) {
+        void warmComparisonAxial(state, column, image, position);
+      }
       if (comparison?.byPane.has(state)) refreshComparisonDisplay();
       else {
         updateControls(!!core.getImage(activeSurface));
@@ -2373,6 +2399,7 @@ function start() {
     const formatTime = (time) => /^\d{4}/.test(time) ? time.slice(0, 2) + ":" + time.slice(2, 4) : "";
     for (const { plane, patient, study, count } of overlay) {
       const grid = gridPanes.get(plane);
+      if (grid && grid.surface.closest(".pane").hidden) continue;
       const position = grid ? grid.index : plane === "axial" ? index : positions[plane];
       const length = grid ? gridLength(grid) : plane === "axial" ? stack.length : planeLength(plane);
       const seriesItem = grid ? grid.items[grid.view === "axial" ? position : 0] : stackItems[index];
