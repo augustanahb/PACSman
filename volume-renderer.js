@@ -212,7 +212,7 @@ function createVolumeRenderer(panel, volume, log) {
   canvas.className = "volume-canvas";
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", "3D CT volume");
-  canvas.title = "Left-drag to rotate. Middle + left-drag to pan. Middle + right-drag or scroll to zoom. Middle-drag or Ctrl-drag left to reveal lower-density tissue, right to hide it.";
+  canvas.title = "Left-drag to rotate. Middle + left-drag to pan. Middle + right-drag or scroll to zoom. Middle-drag up to reveal lower-density tissue, down to hide it. Middle-drag right to increase opacity. Ctrl-drag left or right to adjust threshold.";
   panel.querySelector(".volume-canvas").replaceWith(canvas);
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false });
   if (!gl) {
@@ -632,7 +632,7 @@ function createVolumeRenderer(panel, volume, log) {
     }, options);
     canvas.addEventListener("pointermove", event => {
       if (!pointer || pointer.id !== event.pointerId) return;
-      const mode = { 5: "pan", 6: "zoom", 2: "zoom", 4: "threshold" }[event.buttons] ??
+      const mode = { 5: "pan", 6: "zoom", 2: "zoom", 4: "middle" }[event.buttons] ??
         (event.buttons === 1 ? (event.ctrlKey ? "threshold" : event.shiftKey ? "pan" : "rotate") : null);
       if (pointer.points && (event.buttons === 5 || event.buttons === 6)) {
         pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
@@ -648,6 +648,18 @@ function createVolumeRenderer(panel, volume, log) {
       if (!mode) return;
       if (mode === "zoom") {
         zoom = Math.max(.4, Math.min(5, zoom * Math.exp(-dy * .01)));
+      } else if (mode === "middle") {
+        if (pointer.mode !== mode) {
+          if (Math.hypot(dx, dy) < 3) return;
+          pointer.middleAxis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+          pointer.opacity = Number(opacity.value);
+        }
+        if (pointer.middleAxis === "x") {
+          pointer.opacity = Math.max(Number(opacity.min), Math.min(Number(opacity.max), pointer.opacity + dx * .01));
+          opacity.value = pointer.opacity;
+        } else {
+          thresholdShift += dy * 2;
+        }
       } else if (mode === "threshold") {
         thresholdShift += dx * 2;
       } else if (mode === "pan") {
