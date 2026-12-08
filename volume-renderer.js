@@ -155,7 +155,7 @@ function createVolumeRenderer(panel, volume) {
   canvas.className = "volume-canvas";
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", "3D CT volume");
-  canvas.title = "Drag to rotate. Shift-drag to pan. Right-drag or scroll to zoom. Ctrl-drag or middle-drag to adjust threshold.";
+  canvas.title = "Left-drag to rotate. Middle + left-drag to pan. Middle + right-drag or scroll to zoom. Middle-drag up to increase opacity. Ctrl-drag to adjust threshold.";
   panel.querySelector(".volume-canvas").replaceWith(canvas);
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false });
   if (!gl) throw Error("3D mode requires WebGL 2.");
@@ -250,6 +250,12 @@ function createVolumeRenderer(panel, volume) {
     const maskTrigger = maskMenu.querySelector("summary");
     const maskButtons = [...maskMenu.querySelectorAll("[data-mask]")];
     let maskTool = maskButtons[0];
+    const autoLevels = ["low", "balanced"];
+    let frameRequested = 0;
+    let autoLevel = 1;
+    let lastFrame = 0;
+    let slowFrames = 0;
+    let fastFrames = 0;
     let excluding = false;
     maskMenu.open = false;
     const viewMenu = panel.querySelector(".volume-view-menu");
@@ -341,11 +347,25 @@ function createVolumeRenderer(panel, volume) {
       exclusions.push(layer);
       updateExclusions();
     }
-    function render() {
+    function render(now) {
       frame = 0;
       const width = canvas.clientWidth, height = canvas.clientHeight;
       if (!width || !height) return;
-      const level = qualityLevels[quality.value];
+      if (quality.value === "auto") {
+        const elapsed = now - lastFrame;
+        const continuous = lastFrame > 0 && elapsed < 250;
+        slowFrames = continuous && elapsed > 34 && performance.now() - frameRequested > 18 ? slowFrames + 1 : 0;
+        fastFrames = continuous && elapsed < 22 ? fastFrames + 1 : 0;
+        if (slowFrames >= 3 && autoLevel > 0) {
+          autoLevel--;
+          slowFrames = 0;
+        } else if (fastFrames >= 90 && autoLevel < 1) {
+          autoLevel++;
+          fastFrames = 0;
+        }
+        lastFrame = now;
+      }
+      const level = qualityLevels[quality.value === "auto" ? autoLevels[autoLevel] : quality.value];
       const resolution = Math.min(1, level.pixels / Math.max(width, height));
       const targetWidth = Math.max(1, Math.round(width * resolution));
       const targetHeight = Math.max(1, Math.round(height * resolution));
@@ -377,14 +397,20 @@ function createVolumeRenderer(panel, volume) {
       drawOrientationCube(orientation, horizontal, upward, camera);
     }
     function schedule() {
-      if (!frame) frame = requestAnimationFrame(render);
+      if (frame) return;
+      frameRequested = performance.now();
+      frame = requestAnimationFrame(render);
     }
     const observer = new ResizeObserver(schedule);
     observer.observe(canvas);
     canvas.addEventListener("webglcontextlost", () => canvas.classList.remove("is-rendered"), options);
     preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
     opacity.addEventListener("input", schedule, options);
-    quality.addEventListener("change", schedule, options);
+    quality.addEventListener("change", () => {
+      autoLevel = 1;
+      lastFrame = slowFrames = fastFrames = 0;
+      schedule();
+    }, options);
     excludeButton.addEventListener("click", () => { excluding = !excluding; updateExclusions(); }, options);
     const selectMaskTool = button => {
       maskTool = button;
@@ -440,12 +466,16 @@ function createVolumeRenderer(panel, volume) {
           points: [start, start], aspect: canvas.clientWidth / canvas.clientHeight, view: projectedView() };
         return;
       }
-      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY,
-        mode: event.button === 2 ? "zoom" : event.button === 1 || event.ctrlKey ? "threshold" :
-          event.shiftKey ? "pan" : "rotate" };
+      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
     }, options);
     canvas.addEventListener("pointermove", event => {
       if (!pointer || pointer.id !== event.pointerId) return;
+      const mode = { 5: "pan", 6: "zoom", 2: "zoom", 4: "opacity" }[event.buttons] ??
+        (event.buttons === 1 ? (event.ctrlKey ? "threshold" : event.shiftKey ? "pan" : "rotate") : null);
+      if (pointer.points && (event.buttons === 5 || event.buttons === 6)) {
+        pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        drawOutline();
+      }
       if (pointer.points) {
         if (pointer.shape === "freehand") pointer.points.push(outlinePoint(event));
         else pointer.points[1] = outlinePoint(event);
@@ -453,11 +483,16 @@ function createVolumeRenderer(panel, volume) {
         return;
       }
       const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y;
-      if (pointer.mode === "zoom") {
+      if (!mode) return;
+      if (mode === "zoom") {
         zoom = Math.max(.4, Math.min(5, zoom * Math.exp(-dy * .01)));
-      } else if (pointer.mode === "threshold") {
+      } else if (mode === "opacity") {
+        pointer.opacity = (pointer.mode === mode ? pointer.opacity : Number(opacity.value)) - dy * .01;
+        pointer.opacity = Math.max(Number(opacity.min), Math.min(Number(opacity.max), pointer.opacity));
+        opacity.value = pointer.opacity;
+      } else if (mode === "threshold") {
         thresholdShift = Math.max(-600, Math.min(600, thresholdShift - dy * 3));
-      } else if (pointer.mode === "pan") {
+      } else if (mode === "pan") {
         panX += dx * 2 / canvas.clientWidth;
         panY -= dy * 2 / canvas.clientHeight;
       } else {
@@ -465,6 +500,7 @@ function createVolumeRenderer(panel, volume) {
         elevation = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, elevation + dy * .009));
         if (dx || dy) selectViewButton(null);
       }
+      pointer.mode = mode;
       pointer.x = event.clientX;
       pointer.y = event.clientY;
       schedule();
