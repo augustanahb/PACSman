@@ -57,8 +57,10 @@ float sampleHu(vec3 p) {
 }
 
 vec4 material(float hu) {
-  hu -= thresholdShift;
-  if (preset == 0) {
+  hu -= preset == 4 ? max(0.0, thresholdShift) : thresholdShift;
+  if (preset == 0 || preset == 4) {
+    // Fade in lower-attenuation tissue as opacity rises above its default.
+    if (preset == 0) hu += 310.0 * smoothstep(1.1, 3.0, opacity);
     if (hu <= 180.0) return vec4(0.0);
     const vec4 onset = vec4(190.0, 130.0, 90.0, 0.0);
     const vec4 lightBone = vec4(225.0, 195.0, 150.0, 76.5);
@@ -111,7 +113,7 @@ void main() {
       vec3 p = origin + ray * t;
       vec4 m = material(sampleHu(p));
       if (m.a <= 0.0) continue;
-      if (preset == 0) {
+      if (preset == 0 || preset == 4) {
         m.a = 1.0 - pow(1.0 - min(1.0, m.a * opacity), stepSize / boneReferenceStep);
       } else {
         m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
@@ -122,7 +124,7 @@ void main() {
       vec3 gradient = vec3(sampleHu(p+dx)-sampleHu(p-dx),
         sampleHu(p+dy)-sampleHu(p-dy),sampleHu(p+dz)-sampleHu(p-dz)) / normalStep;
       vec3 lit = m.rgb;
-      if (preset == 0) {
+      if (preset == 0 || preset == 4) {
         if (length(gradient) > .00001) {
           float facing = abs(dot(normalize(gradient), camera));
           lit = m.rgb * (.28 + .72 * facing) + vec3(.3 * pow(facing, 40.0));

@@ -12,7 +12,7 @@
 <script defer src="./zip.js"></script>
 <script defer src="./local-import.js?v=rigid-ct"></script>
 <script defer src="./mpr.js?v=compare-only-align"></script>
-<script defer src="./volume-renderer.js?v=volume-sampling"></script>
+<script defer src="./volume-renderer.js?v=bone-skin-opacity"></script>
 <script defer src="./viewer.js?v=diagnostics-opt-in"></script>
 <script defer src="./reference.js?v=hounsfield-scale"></script>
 </head>
@@ -243,7 +243,7 @@
     <canvas class="volume-outline" aria-hidden="true"></canvas>
     <div class="volume-controls">
     <div class="volume-toolbar">
-      <label>Preset <select id="volume-preset"><option value="0">Bone</option><option value="3">Vessels + bone</option><option value="1">Soft tissue</option><option value="2">Lungs</option></select></label>
+      <label>Preset <select id="volume-preset"><option value="0">Bone + skin</option><option value="4">Bone Only</option><option value="3">Vessels + bone</option><option value="1">Soft tissue</option><option value="2">Lungs</option></select></label>
       <details class="menu volume-view-menu">
         <summary>Views <span aria-hidden="true">⌄</span></summary>
         <div class="volume-views" role="group" aria-label="3D preset views">
