@@ -27,12 +27,12 @@ vec4 material(float hu) {
   hu -= thresholdShift;
   if (preset == 4) {
     float mineral = smoothstep(280., 660., hu);
-    vec3 amber = mix(vec3(.50,.23,.08), vec3(.90,.54,.27), smoothstep(-400.,230.,hu));
-    vec3 tissue = mix(amber, vec3(1.,.92,.80), mineral);
-    float support = smoothstep(-850.,-290.,hu) * .010;
-    float soft = smoothstep(-110.,90.,hu) * .019;
+    float gray = mix(.40, .73, smoothstep(-500.,230.,hu));
+    vec3 tissue = vec3(mix(gray, .98, mineral));
+    float support = smoothstep(-940.,-300.,hu) * .015;
+    float soft = smoothstep(-110.,90.,hu) * .025;
     float enhanced = smoothstep(95.,260.,hu) * .065;
-    float bone = smoothstep(255.,670.,hu) * .52;
+    float bone = smoothstep(255.,620.,hu) * .64;
     return vec4(tissue, mix(support + soft + enhanced, bone, mineral));
   }
   if (preset == 0) return vec4(mix(vec3(.77,.70,.58),vec3(1.,.97,.88),
