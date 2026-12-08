@@ -142,6 +142,11 @@ function start() {
     volumeButton.disabled = true;
   }
 
+  byId("exit-volume-rendering").onclick = () => {
+    exitVolumeRendering();
+    updateControls(!!core.getImage(activeSurface));
+    volumeButton.focus();
+  };
   volumeButton.onclick = async () => {
     if (volumeRenderJob) {
       exitVolumeRendering();

@@ -102,7 +102,7 @@ header { position: relative; z-index: 5; }
 .volume-canvas:not(.is-rendered) { visibility: hidden; }
 .volume-canvas:active { cursor: grabbing; }
 .volume-controls { position: absolute; top: .5rem; left: .5rem; right: .5rem; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: .4rem; pointer-events: none; }
-.volume-toolbar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: min(100%, 41.2rem); gap: .4rem; pointer-events: auto; }
+.volume-toolbar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; width: min(100%, 49rem); gap: .4rem; pointer-events: auto; }
 .volume-exclusions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; pointer-events: auto; }
 .volume-exclusions button { min-height: 29px; display: inline-flex; align-items: center; gap: .3rem; }
 .volume-exclusions svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
@@ -117,6 +117,7 @@ header { position: relative; z-index: 5; }
 .volume-toolbar > label, .volume-view-menu summary { height: 42px; justify-content: space-between; }
 .volume-toolbar label > :is(select, input) { min-width: 0; }
 .volume-toolbar select { color: var(--text); background: var(--control); border: 1px solid var(--line); border-radius: .25rem; padding: .2rem; }
+#exit-volume-rendering { height: 42px; white-space: nowrap; }
 .volume-toolbar input[type="range"] { width: 78px; margin: 0 .15rem; accent-color: var(--accent); }
 .volume-views { position: absolute; top: calc(100% + 4px); left: 0; z-index: 1; width: max-content; min-width: 100%; padding: .25rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--panel); box-shadow: 0 .35rem .9rem #0009; }
 .volume-views button { display: flex; align-items: center; gap: .4rem; min-height: 28px; width: 100%; padding: 0 .4rem; border: 0; background: transparent; text-align: left; }
@@ -398,4 +399,5 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
 #toggle-annotations[aria-pressed="true"] .annotation-slash { display: none; }
 #toggle-annotations .annotation-slash path:first-child { stroke: var(--control); stroke-width: 4.5; }
 
-@media (max-width: 620px) { .volume-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 850px) { .volume-toolbar { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .volume-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

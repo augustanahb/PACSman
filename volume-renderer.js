@@ -46,6 +46,7 @@ uniform sampler3D voxels;
 uniform sampler2DArray exclusions;
 uniform vec4 exclusionX[${maxVolumeExclusions}], exclusionY[${maxVolumeExclusions}];
 uniform int exclusionCount;
+uniform bool hasCutaway;
 uniform int includeMasks[${maxVolumeExclusions}];
 uniform vec3 extent, signs, camera, right, up, normalStep;
 uniform vec2 viewportScale, pan;
@@ -73,14 +74,15 @@ vec4 material(float hu) {
   if (preset == 0 || preset == 3) {
     // Contrast enhancement occupies a separate HU band from dense bone.
     vec4 bone = boneMaterial(hu);
-    float vesselStrength = mix(.10, .28, smoothstep(1.0, 2.25, opacity));
-    float vessel = smoothstep(105.0, 185.0, hu) *
+    float vesselStrength = mix(.13, .46, smoothstep(1.0, 2.2, opacity));
+    float vesselThreshold = mix(100.0, 73.0, smoothstep(1.0, 2.2, opacity));
+    float vessel = smoothstep(vesselThreshold, 165.0, hu) *
       (1.0 - smoothstep(310.0, 480.0, hu)) * vesselStrength;
-    float boneShare = smoothstep(235.0, 440.0, hu);
+    float boneShare = smoothstep(260.0, 460.0, hu);
     bone.a *= boneShare;
     vec3 vesselColor = mix(vec3(.75,.07,.035), vec3(1.,.33,.12), smoothstep(150.0, 300.0, hu));
     float skin = 0.0;
-    if (preset == 0) {
+    if (preset == 0 && !hasCutaway) {
       float reveal = smoothstep(2.1, 3.0, opacity);
       skin = smoothstep(-100.0, 40.0, hu) *
         (1.0 - smoothstep(95.0, 150.0, hu)) * reveal * .022;
@@ -144,7 +146,9 @@ void main() {
       if (preset == 0 || preset == 3 || preset == 4) {
         if (length(gradient) > .00001) {
           float facing = abs(dot(normalize(gradient), camera));
-          lit = m.rgb * (.28 + .72 * facing) + vec3(.3 * pow(facing, 40.0));
+          float vesselTint = smoothstep(.28, .60, m.r - m.g);
+          lit = m.rgb * mix(.28 + .72 * facing, .65 + .35 * facing, vesselTint) +
+            vec3(.3 * (1.0 - vesselTint) * pow(facing, 40.0));
         }
       } else {
         vec3 normal = normalize(-gradient + vec3(.001));
@@ -310,7 +314,7 @@ function createVolumeRenderer(panel, volume, log) {
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.useProgram(program);
     const uniform = Object.fromEntries(["extent","signs","camera","right","up","viewportScale","pan","normalStep","preset",
-      "opacity","thresholdShift","stepSize","boneReferenceStep","exclusions","exclusionCount","includeMasks[0]","exclusionX[0]","exclusionY[0]"]
+      "opacity","thresholdShift","stepSize","boneReferenceStep","exclusions","exclusionCount","hasCutaway","includeMasks[0]","exclusionX[0]","exclusionY[0]"]
       .map(name => [name, gl.getUniformLocation(program, name)]));
     gl.uniform3fv(uniform.extent, extent);
     gl.uniform1i(uniform.exclusions, 1);
@@ -484,6 +488,7 @@ function createVolumeRenderer(panel, volume, log) {
       gl.uniform1f(uniform.stepSize, fineStep * level.step);
       gl.uniform1f(uniform.boneReferenceStep, referenceStep);
       gl.uniform1i(uniform.exclusionCount, exclusions.length);
+      gl.uniform1i(uniform.hasCutaway, exclusions.some(layer => !includeMasks[layer]));
       if (exclusions.length) {
         gl.uniform1iv(uniform["includeMasks[0]"], includeMasks);
         gl.uniform4fv(uniform["exclusionX[0]"], exclusionX);
