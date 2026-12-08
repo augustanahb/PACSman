@@ -439,7 +439,7 @@ function createVolumeRenderer(panel, volume, log) {
     canvas.addEventListener("webglcontextlost", () => {
       canvas.classList.remove("is-rendered");
       log("webgl-context-lost");
-      panel.querySelector(".volume-status").textContent = "3D graphics context lost. Download the 3D log from the sidebar.";
+      panel.querySelector(".volume-status").textContent = "3D graphics context lost. Close and reopen 3D to retry.";
     }, options);
     preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
     opacity.addEventListener("input", schedule, options);

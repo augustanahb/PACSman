@@ -106,6 +106,7 @@ function start() {
   const volumeButton = byId("toggle-volume-rendering");
   const volumePanel = byId("volume-rendering");
   let volumeRenderJob;
+  const performanceLogging = new URLSearchParams(location.search).get("perf") === "1";
   const volumeLogKey = "pacsman-3d-diagnostics-v1";
   const volumeLogButton = byId("download-3d-log");
   let volumeLog = [];
@@ -115,12 +116,12 @@ function start() {
   } catch {
     // The current session can still capture a log if storage is unavailable.
   }
-  volumeLogButton.hidden = !volumeLog.length;
+  volumeLogButton.hidden = !performanceLogging || !volumeLog.length;
   function recordVolumeEvent(event, details = {}) {
     volumeLog.push({ time: new Date().toISOString(), event, ...details });
     if (volumeLog.length > 150) volumeLog.shift();
     try { localStorage.setItem(volumeLogKey, JSON.stringify(volumeLog)); } catch {}
-    volumeLogButton.hidden = false;
+    volumeLogButton.hidden = !performanceLogging;
   }
   volumeLogButton.onclick = () => {
     const url = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, events: volumeLog }, null, 2)],
@@ -167,7 +168,6 @@ function start() {
       status.textContent = error.message || "Could not open the 3D volume.";
     }
   };
-  const performanceLogging = new URLSearchParams(location.search).get("perf") === "1";
   const performanceLog = [];
   const performanceLogLimit = 5000;
   let performanceEventCount = 0;
