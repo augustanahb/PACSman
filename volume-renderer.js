@@ -25,6 +25,14 @@ float sampleHu(vec3 p) {
 
 vec4 material(float hu) {
   hu -= thresholdShift;
+  if (preset == 4) {
+    float mineral = smoothstep(260., 630., hu);
+    vec3 amber = mix(vec3(.45,.19,.06), vec3(.84,.49,.23), smoothstep(-180.,260.,hu));
+    vec3 tissue = mix(amber, vec3(1.,.92,.80), mineral);
+    float lowDensity = smoothstep(-350.,180.,hu) * .018;
+    float bone = smoothstep(240.,670.,hu) * .56;
+    return vec4(tissue, lowDensity + bone);
+  }
   if (preset == 0) return vec4(mix(vec3(.77,.70,.58),vec3(1.,.97,.88),
     smoothstep(350.,900.,hu)), smoothstep(230.,480.,hu) * .49);
   if (preset == 1) return vec4(mix(vec3(.65,.32,.23),vec3(.98,.78,.60),
@@ -209,9 +217,11 @@ function createVolumeRenderer(panel, volume) {
       frame = 0;
       const width = canvas.clientWidth, height = canvas.clientHeight;
       if (!width || !height) return;
-      const quality = Math.min(1, (pointer ? 420 : 1120) / Math.max(width, height));
-      canvas.width = Math.max(1, Math.round(width * quality));
-      canvas.height = Math.max(1, Math.round(height * quality));
+      const quality = Math.min(1, 1440 / Math.max(width, height));
+      const targetWidth = Math.max(1, Math.round(width * quality));
+      const targetHeight = Math.max(1, Math.round(height * quality));
+      if (canvas.width !== targetWidth) canvas.width = targetWidth;
+      if (canvas.height !== targetHeight) canvas.height = targetHeight;
       const horizontal = [-Math.sin(azimuth), Math.cos(azimuth), 0];
       const camera = [Math.cos(azimuth) * Math.cos(elevation), Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation)];
       const upward = mprCross(camera, horizontal);
@@ -226,7 +236,7 @@ function createVolumeRenderer(panel, volume) {
       gl.uniform1f(uniform.opacity, Number(opacity.value));
       gl.uniform1f(uniform.cut, Number(cut.value));
       gl.uniform1f(uniform.thresholdShift, thresholdShift);
-      gl.uniform1f(uniform.stepSize, pointer ? Math.max(.0035, fineStep * 2) : fineStep);
+      gl.uniform1f(uniform.stepSize, fineStep);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       drawOrientationCube(orientation, horizontal, upward, camera);
     }
