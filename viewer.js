@@ -3394,7 +3394,24 @@ function start() {
     return group + ":" + plane + ":" + (grid ? grid.displayedAxial ?? grid.index : plane === "axial" ? index : positions[plane]);
   }
 
+  const measurementLabels = new WeakMap();
+
+  function measurementLabelAt(event, surface) {
+    const layout = measurementLabels.get(surface);
+    if (!layout || layout.key !== measureKey(surface)) return;
+    const rect = surface.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    return layout.labels.findLast(label =>
+      x >= label.x && x <= label.x + label.width && y >= label.y && y <= label.y + 18);
+  }
+
   function selectMeasurementAt(event, surface) {
+    const label = measurementLabelAt(event, surface);
+    if (label) {
+      selectedMeasurement = label.line;
+      drawMeasurements(surface);
+      return true;
+    }
     const key = measureKey(surface);
     const lines = measurements.get(key) || [];
     const box = surface.getBoundingClientRect();
@@ -3408,15 +3425,13 @@ function start() {
         const pt = imagePoint(event, surface);
         const { x: cx, y: cy, rx, ry } = ellipseBounds(line);
         const inside = Math.hypot((pt.x - cx) / rx, (pt.y - cy) / ry) <= 1.12;
-        const label = x >= b.x + 4 && x <= b.x + 190 && y >= b.y - 18 && y <= b.y + 2;
-        if (inside || label) hits.push({ line, distance: 5 });
+        if (inside) hits.push({ line, distance: 5 });
         continue;
       }
       const dx = b.x - a.x, dy = b.y - a.y;
       const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1)));
       const distance = Math.hypot(x - a.x - dx * t, y - a.y - dy * t);
-      const label = x >= b.x + 4 && x <= b.x + 92 && y >= b.y - 18 && y <= b.y + 2;
-      if (distance <= 8 || label) hits.push({ line, distance: label ? Math.min(distance, 5) : distance });
+      if (distance <= 8) hits.push({ line, distance });
     }
     hits.sort((a, b) => a.distance - b.distance);
     const closest = hits[0];
@@ -3511,7 +3526,10 @@ function start() {
     context.clearRect(0, 0, width, height);
     drawCrosshair(context, surface, width, height);
     drawComparisonReference(context, surface, width, height);
-    const lines = measurements.get(measureKey(surface)) || [];
+    const key = measureKey(surface);
+    const lines = measurements.get(key) || [];
+    const labels = [];
+    measurementLabels.set(surface, { key, labels });
     const draft = dragging?.surface === surface && dragging.measure;
     if (!draft && !lines.length) return;
     const green = "#64d971";
@@ -3548,8 +3566,10 @@ function start() {
       if (line === draft) imageStatus.textContent = text;
       context.fillStyle = selected ? "#f4c662" : "#111720";
       const labelWidth = context.measureText(text).width + 8;
-      const labelX = Math.max(0, Math.min(b.x + 4, width - labelWidth));
-      const labelY = Math.max(0, b.y - 17);
+      const baseX = b.x + 4, baseY = b.y - 17;
+      const labelX = Math.max(0, Math.min(baseX + (line.labelOffset?.x ?? 0), width - labelWidth));
+      const labelY = Math.max(0, Math.min(baseY + (line.labelOffset?.y ?? 0), height - 18));
+      if (line !== draft) labels.push({ line, field: "labelOffset", x: labelX, y: labelY, width: labelWidth, baseX, baseY });
       context.fillRect(labelX, labelY, labelWidth, 18);
       context.fillStyle = selected ? "#17120a" : green;
       context.fillText(text, labelX + 4, labelY + 13);
@@ -3557,8 +3577,11 @@ function start() {
         const cc = line.volumeGroup.reduce((product, ruler) => product * rulerLengthCm(ruler), 0.52);
         const volumeText = "Volume: " + cc.toFixed(1) + " cc";
         const volumeWidth = context.measureText(volumeText).width + 8;
-        const volumeX = Math.max(0, Math.min(labelX, width - volumeWidth));
-        const volumeY = labelY + 38 <= height ? labelY + 20 : Math.max(0, labelY - 20);
+        const volumeBaseY = labelY + 38 <= height ? labelY + 20 : labelY - 20;
+        const volumeX = Math.max(0, Math.min(labelX + (line.volumeOffset?.x ?? 0), width - volumeWidth));
+        const volumeY = Math.max(0, Math.min(volumeBaseY + (line.volumeOffset?.y ?? 0), height - 18));
+        labels.push({ line, field: "volumeOffset", x: volumeX, y: volumeY, width: volumeWidth,
+          baseX: labelX, baseY: volumeBaseY });
         context.fillStyle = "#111720";
         context.fillRect(volumeX, volumeY, volumeWidth, 18);
         context.fillStyle = green;
@@ -3706,7 +3729,6 @@ function start() {
     activeTool = tool;
     byId("ruler-options").hidden = tool !== "measure";
     byId("measure").setAttribute("aria-expanded", tool === "measure");
-    if (tool !== "measure") clearVolumeSession();
     for (const name of interactionTools) byId(name).setAttribute("aria-pressed", name === tool);
     reportTools();
   }
@@ -3881,17 +3903,23 @@ function start() {
         selectSurface(surface);
       }
       if (!core.getImage(surface) || dragging) return;
-      const resize = event.button === 0 ? rulerHandleAt(event, surface, activeTool !== "measure") : null;
-      const handle = !resize && event.button === 0 && activeTool === "scroll"
+      const label = event.button === 0 && measurementLabelAt(event, surface);
+      const resize = !label && event.button === 0 ? rulerHandleAt(event, surface, activeTool !== "measure") : null;
+      const handle = !label && !resize && event.button === 0 && activeTool === "scroll"
         ? (grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface)) : null;
       const rightDrag = (volume && !grid) || comparisonViewSlot(pane) >= 0 ? "swap-view" : "zoom";
-      const mode = resize ? "measure" : handle ? (grid ? "comparison-guide" : "crosshair") : [activeTool, "level", rightDrag, "pan", "measure"][event.button];
+      const mode = label ? "measurement-label" : resize ? "measure" : handle ? (grid ? "comparison-guide" : "crosshair") : [activeTool, "level", rightDrag, "pan", "measure"][event.button];
       if (!mode || (mode === "ellipse" && byId("ellipse").disabled)) return;
       event.preventDefault();
       surface.focus({ preventScroll: true });
       selectSurface(surface);
       const point = { x: event.clientX, y: event.clientY };
       dragging = { surface, mode, handle, startEvent: event, start: point, point, moved: false, remainder: 0, move, finish };
+      if (label) {
+        dragging.label = label;
+        selectedMeasurement = label.line;
+        drawMeasurements(surface);
+      }
       if (mode === "measure" || mode === "ellipse") {
         if (resize) {
           selectedMeasurement = resize.line;
@@ -3914,10 +3942,20 @@ function start() {
     surface.addEventListener("pointermove", event => {
       if (!dragging && core.getImage(surface)) {
         const resize = rulerHandleAt(event, surface, activeTool !== "measure");
-        surface.classList.toggle("crosshair-handle", !!resize || (activeTool === "scroll" && !!(grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface))));
+        surface.classList.toggle("crosshair-handle", !!measurementLabelAt(event, surface) || !!resize ||
+          (activeTool === "scroll" && !!(grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface))));
       }
     });
     function move(event) {
+      if (dragging.label) {
+        const { line, field, x, y, baseX, baseY } = dragging.label;
+        const dx = event.clientX - dragging.start.x, dy = event.clientY - dragging.start.y;
+        if (!dragging.moved && Math.hypot(dx, dy) < 4) return;
+        dragging.moved = true;
+        line[field] = { x: x - baseX + dx, y: y - baseY + dy };
+        drawMeasurements(surface);
+        return;
+      }
       startChord(event, dragging);
       if (dragging.chord && event.cancelable) event.preventDefault();
       if (dragging.mode === "comparison-guide") {
@@ -4059,7 +4097,7 @@ function start() {
           const key = measureKey(surface);
           measurements.set(key, [...(measurements.get(key) || []), dragging.measure]);
           selectedMeasurement = dragging.measure;
-          if (kind === "measure" && activeTool === "measure" && calculateVolume.checked) {
+          if (kind === "measure" && calculateVolume.checked) {
             const items = gridPanes.get(surface.id)?.items ?? stackItems;
             const study = value(items[0] ?? {}, "0020000D");
             if (volumeStudy !== study) volumeRulers = [];
@@ -4067,6 +4105,7 @@ function start() {
             volumeRulers.push(dragging.measure);
             if (volumeRulers.length === 3) {
               for (const ruler of volumeRulers) ruler.volumeGroup = volumeRulers;
+              clearVolumeSession();
               setTool("scroll");
             } else updateVolumeCount();
           }
