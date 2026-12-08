@@ -103,6 +103,42 @@ function start() {
   const syncScroll = byId("sync-scroll");
   const autoAlign = byId("auto-align");
   const alignmentStatus = byId("alignment-status");
+  const performanceLogging = new URLSearchParams(location.search).get("perf") === "1";
+  const performanceLog = [];
+  const performanceLogLimit = 5000;
+  let performanceEventCount = 0;
+  const ms = value => Math.round(value * 10) / 10;
+
+  function recordPerformance(event, fields) {
+    performanceLog[performanceEventCount++ % performanceLogLimit] = {
+      atMs: ms(performance.now()), event, ...fields,
+    };
+  }
+
+  if (performanceLogging) {
+    const download = byId("download-performance-log");
+    download.hidden = false;
+    download.onclick = () => {
+      const start = performanceEventCount % performanceLogLimit;
+      const events = performanceEventCount > performanceLogLimit
+        ? [...performanceLog.slice(start), ...performanceLog.slice(0, start)] : performanceLog;
+      const data = { version: 1, droppedEvents: performanceEventCount - events.length, events };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "pacsman-performance.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    if (window.PerformanceObserver?.supportedEntryTypes.includes("longtask")) {
+      new PerformanceObserver(list => {
+        if (!comparison) return;
+        for (const entry of list.getEntries()) {
+          recordPerformance("long-task", { startMs: ms(entry.startTime), durationMs: ms(entry.duration) });
+        }
+      }).observe({ type: "longtask" });
+    }
+  }
   for (const [key, { name }] of windowPresets) {
     const button = document.createElement("button");
     button.type = "button";
@@ -1282,6 +1318,7 @@ function start() {
   }
 
   function startComparison(count, picked = [], focused = 0) {
+    if (performanceLogging) recordPerformance("compare-start", { panes: count });
     clearMprCache();
     clearGrid();
     resetMpr();
@@ -1786,6 +1823,8 @@ function start() {
   function stepComparison(state, delta) {
     const column = comparison.byPane.get(state);
     if (!column) return;
+    if (performanceLogging) recordPerformance("scroll", { pane: state.surface.id, view: state.view,
+      synced: syncScroll.getAttribute("aria-pressed") === "true" });
     if (column.oblique) {
       const spacing = Math.abs(planeCoordinate(state)[1]);
       moveComparisonOblique(column, column.oblique.views[state.view].n.map(value => value * spacing * delta));
@@ -2067,6 +2106,7 @@ function start() {
     const revision = ++state.revision;
     const column = comparison?.byPane.get(state);
     if (column && state.view === "axial" && !column.volume) {
+      if (performanceLogging && state.pendingAxial) recordPerformance("slice-queue-replaced", { pane: state.surface.id });
       state.pendingAxial = { position, preserve, revision };
       if (state.loadingAxial) return;
       state.loadingAxial = true;
@@ -2156,22 +2196,32 @@ function start() {
   }
 
   async function renderGridSlice(state, position, preserve, revision) {
+    const profile = performanceLogging && comparison?.byPane.has(state);
+    const scheduled = profile ? performance.now() : 0;
     await new Promise(resolve => requestAnimationFrame(resolve));
     if (revision !== state.revision) return;
     if (!core.getImage(state.surface)) setGridLoading(state, "Loading image…");
     try {
       let image;
+      let cacheLookup;
+      const started = profile ? performance.now() : 0;
       const column = comparison?.byPane.get(state);
       const comparisonVolume = column?.volume;
       if (state.view === "axial" && comparisonVolume) {
         image = mprAxialImage(comparisonVolume, position, "compare:" + state.group + ":axial:" + position);
       } else if (state.view === "axial") {
-        image = await core.loadAndCacheImage(gridAxialImageId(state, position));
+        const imageId = gridAxialImageId(state, position);
+        if (profile) cacheLookup = Boolean(core.imageCache.getImageLoadObject(imageId));
+        image = await core.loadAndCacheImage(imageId);
       } else {
         const ready = await getGridVolume(state, revision);
         if (!ready || revision !== state.revision) return;
         image = mprImage(ready, state.view, position);
       }
+      const decoded = profile ? performance.now() : 0;
+      if (profile) recordPerformance("slice-load", { pane: state.surface.id, view: state.view,
+        source: comparisonVolume ? "volume" : cacheLookup === undefined ? "reformat" : cacheLookup ? "cache" : "decode",
+        frameWaitMs: ms(started - scheduled), loadMs: ms(decoded - started), superseded: revision !== state.revision });
       if (revision !== state.revision) return;
       const settings = preserve && (comparison?.byPane.has(state)
         ? comparisonSliceViewport(state.surface, image)
@@ -2179,6 +2229,7 @@ function start() {
       core.displayImage(state.surface, image, settings);
       if (!settings) core.reset(state.surface);
       state.surface.classList.add("has-image");
+      if (profile) recordPerformance("slice-display", { pane: state.surface.id, submitMs: ms(performance.now() - decoded) });
       if (column && comparison.columns.length >= 3 && state.view === "axial" && state.items.length > 1) {
         void warmComparisonAxial(state, column, image, position);
       }
@@ -3681,8 +3732,11 @@ function start() {
   for (const surface of surfaces) {
     const pane = surface.closest(".pane");
     surface.addEventListener("cornerstoneimagerendered", () => {
+      const profile = performanceLogging && comparison?.byPane.has(gridPanes.get(surface.id));
+      const started = profile ? performance.now() : 0;
       drawMeasurements(surface);
       updateDisplayReadout(surface);
+      if (profile) recordPerformance("render-callback", { pane: surface.id, durationMs: ms(performance.now() - started) });
     });
     const grid = gridPanes.get(surface.id);
     pane.addEventListener("dragover", event => {
