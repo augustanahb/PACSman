@@ -390,3 +390,5 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
 
 .enhance-filters { position: absolute; pointer-events: none; }
 .imaging-surface[data-enhance] .cornerstone-canvas { filter: var(--enhancement-filter); }
+
+:root:has(#toggle-annotations[aria-pressed="false"]) :is(.viewport-patient, .viewport-study, .viewport-enhancement) { display: none; }

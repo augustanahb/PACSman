@@ -3815,6 +3815,10 @@ function start() {
       } else prepareMpr();
     }
   };
+  const annotationToggle = byId("toggle-annotations");
+  annotationToggle.addEventListener("click", () => {
+    annotationToggle.setAttribute("aria-pressed", annotationToggle.getAttribute("aria-pressed") !== "true");
+  });
   byId("crosshair").onclick = () => {
     crosshairEnabled = !crosshairEnabled;
     byId("crosshair").setAttribute("aria-pressed", crosshairEnabled);
