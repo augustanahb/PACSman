@@ -56,27 +56,41 @@ float sampleHu(vec3 p) {
   return texture(voxels, clamp(p / extent * signs + 0.5, 0.0, 1.0)).r;
 }
 
+vec4 boneMaterial(float hu) {
+  if (hu <= 180.0) return vec4(0.0);
+  const vec4 onset = vec4(190.0, 130.0, 90.0, 0.0);
+  const vec4 lightBone = vec4(225.0, 195.0, 150.0, 76.5);
+  const vec4 denseBone = vec4(240.0, 230.0, 210.0, 178.5);
+  const vec4 corticalBone = vec4(255.0, 255.0, 250.0, 229.5);
+  if (hu < 260.0) return mix(onset, lightBone, (hu - 180.0) / 80.0) / 255.0;
+  if (hu < 500.0) return mix(lightBone, denseBone, (hu - 260.0) / 240.0) / 255.0;
+  return mix(denseBone, corticalBone, clamp((hu - 500.0) / 1000.0, 0.0, 1.0)) / 255.0;
+}
+
 vec4 material(float hu) {
   hu -= preset == 4 ? max(0.0, thresholdShift) : thresholdShift;
-  if (preset == 0 || preset == 4) {
-    // Fade in lower-attenuation tissue as opacity rises above its default.
+  if (preset == 4) return boneMaterial(hu);
+  if (preset == 0 || preset == 3) {
+    // Contrast enhancement occupies a separate HU band from dense bone.
+    vec4 bone = boneMaterial(hu);
+    float vesselStrength = mix(.10, .28, smoothstep(1.0, 2.25, opacity));
+    float vessel = smoothstep(105.0, 185.0, hu) *
+      (1.0 - smoothstep(310.0, 480.0, hu)) * vesselStrength;
+    float boneShare = smoothstep(235.0, 440.0, hu);
+    bone.a *= boneShare;
+    vec3 vesselColor = mix(vec3(.75,.07,.035), vec3(1.,.33,.12), smoothstep(150.0, 300.0, hu));
+    float skin = 0.0;
     if (preset == 0) {
-      float skinReveal = smoothstep(1.1, 3.0, opacity);
-      hu += mix(65.0, 310.0, skinReveal);
+      float reveal = smoothstep(2.1, 3.0, opacity);
+      skin = smoothstep(-100.0, 40.0, hu) *
+        (1.0 - smoothstep(95.0, 150.0, hu)) * reveal * .022;
     }
-    if (hu <= 180.0) return vec4(0.0);
-    const vec4 onset = vec4(190.0, 130.0, 90.0, 0.0);
-    const vec4 lightBone = vec4(225.0, 195.0, 150.0, 76.5);
-    const vec4 denseBone = vec4(240.0, 230.0, 210.0, 178.5);
-    const vec4 corticalBone = vec4(255.0, 255.0, 250.0, 229.5);
-    if (hu < 260.0) return mix(onset, lightBone, (hu - 180.0) / 80.0) / 255.0;
-    if (hu < 500.0) return mix(lightBone, denseBone, (hu - 260.0) / 240.0) / 255.0;
-    return mix(denseBone, corticalBone, clamp((hu - 500.0) / 1000.0, 0.0, 1.0)) / 255.0;
+    float alpha = bone.a + vessel + skin;
+    vec3 rgb = (bone.rgb * bone.a + vesselColor * vessel + vec3(.78,.60,.46) * skin) / max(alpha, .0001);
+    return vec4(rgb, min(alpha, 1.0));
   }
   if (preset == 1) return vec4(mix(vec3(.65,.32,.23),vec3(.98,.78,.60),
     smoothstep(10.,300.,hu)), smoothstep(-90.,110.,hu) * (1.0-smoothstep(250.,600.,hu)) * .12);
-  if (preset == 3) return vec4(mix(vec3(.97,.37,.26),vec3(1.,.91,.75),
-    smoothstep(330.,750.,hu)), smoothstep(105.,400.,hu) * .16);
   return vec4(.62,.83,.90, smoothstep(-940.,-800.,hu) *
     (1.0-smoothstep(-470.,-270.,hu)) * .12);
 }
@@ -116,7 +130,7 @@ void main() {
       vec3 p = origin + ray * t;
       vec4 m = material(sampleHu(p));
       if (m.a <= 0.0) continue;
-      if (preset == 0 || preset == 4) {
+      if (preset == 0 || preset == 3 || preset == 4) {
         m.a = 1.0 - pow(1.0 - min(1.0, m.a * opacity), stepSize / boneReferenceStep);
       } else {
         m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
@@ -127,7 +141,7 @@ void main() {
       vec3 gradient = vec3(sampleHu(p+dx)-sampleHu(p-dx),
         sampleHu(p+dy)-sampleHu(p-dy),sampleHu(p+dz)-sampleHu(p-dz)) / normalStep;
       vec3 lit = m.rgb;
-      if (preset == 0 || preset == 4) {
+      if (preset == 0 || preset == 3 || preset == 4) {
         if (length(gradient) > .00001) {
           float facing = abs(dot(normalize(gradient), camera));
           lit = m.rgb * (.28 + .72 * facing) + vec3(.3 * pow(facing, 40.0));
