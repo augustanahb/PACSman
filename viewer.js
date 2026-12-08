@@ -1294,7 +1294,7 @@ function start() {
     dropZone.dataset.layout = gridLayout;
     const byPane = new Map();
     const columns = Array.from({ length: count }, (_, i) => {
-      const ids = count === 2 ? [i, 2 + i * 2, 3 + i * 2] : count === 3 ? [i, i + count] : [i];
+      const ids = count === 2 ? [i, 2 + i * 2, 3 + i * 2] : [i];
       const states = ids.map((id, index) => {
         const state = gridPanes.get(gridSurfaces[id].id);
         state.view = ["axial", "coronal", "sagittal"][index];
@@ -1369,7 +1369,7 @@ function start() {
   async function prepareComparisonVolume(column) {
     const axial = column.states[0];
     const geometry = axial.geometry;
-    const budget = Math.floor(384 * 1024 * 1024 / (comparison.columns.length === 3 ? 3 : 1));
+    const budget = 384 * 1024 * 1024;
     const bits = Number(value(axial.items[0], "00280100")) || 16;
     if (geometry.rows * geometry.cols * axial.items.length * Math.max(2, Math.ceil(bits / 8)) > budget) {
       scheduleComparisonCuts(column, 0);
@@ -2179,23 +2179,18 @@ function start() {
     const column = comparison?.byPane.get(state);
     if (column) {
       if (!canChangeComparisonView(state) || !state.geometry) return;
-      const slot = column.states.indexOf(state);
-      for (const entry of comparison.columns) {
-        const target = entry.states[slot];
-        if (!target?.geometry || target.view === view) continue;
-        target.revision++;
-        target.view = view;
-        target.index = Math.floor(gridLength(target) / 2);
-        target.cutIndex = null;
-        target.syncPosition = target.index;
-        core.disable(target.surface);
-        core.enable(target.surface);
-        target.surface.classList.remove("has-image");
-        updateGridLabel(target);
-        scheduleComparisonCuts(entry, 0);
-        if (view === "axial") showGridSlice(target, target.index, false);
-        entry.states.forEach(peer => drawMeasurements(peer.surface));
-      }
+      state.revision++;
+      state.view = view;
+      state.index = Math.floor(gridLength(state) / 2);
+      state.cutIndex = null;
+      state.syncPosition = state.index;
+      core.disable(state.surface);
+      core.enable(state.surface);
+      state.surface.classList.remove("has-image");
+      updateGridLabel(state);
+      scheduleComparisonCuts(column, 0);
+      if (view === "axial") showGridSlice(state, state.index, false);
+      drawMeasurements(state.surface);
       return;
     }
     const revision = ++state.revision;
@@ -2219,7 +2214,7 @@ function start() {
 
   function canChangeComparisonView(state) {
     const column = comparison?.byPane.get(state);
-    return comparison?.columns.length === 3 && column?.states[1] === state;
+    return comparison?.columns.length >= 3 && !!column;
   }
 
   function openGridViewMenu(state, x, y) {
@@ -2352,6 +2347,7 @@ function start() {
       study.textContent = [
         value(metadata, "00080080"), value(metadata, "00081030"), dateTime,
         volume ? (oblique ? "Oblique MPR " : "MPR ") + planeName : description,
+        grid && canChangeComparisonView(grid) && grid.geometry && grid.view[0].toUpperCase() + grid.view.slice(1),
       ].filter(Boolean).join("\n");
     }
   }
