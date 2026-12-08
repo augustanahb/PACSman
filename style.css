@@ -102,9 +102,12 @@ header { position: relative; z-index: 5; }
 .volume-canvas:active { cursor: grabbing; }
 .volume-toolbar { position: absolute; inset: .5rem .5rem auto; display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .volume-toolbar label, .volume-view-menu summary { display: flex; align-items: center; gap: .3rem; padding: .25rem .4rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--panel); }
+.volume-toolbar > label, .volume-view-menu { flex: 0 1 10rem; min-width: 0; }
+.volume-toolbar > label, .volume-view-menu summary { height: 42px; justify-content: space-between; }
+.volume-toolbar label > :is(select, input) { min-width: 0; }
 .volume-toolbar select { color: var(--text); background: var(--control); border: 1px solid var(--line); border-radius: .25rem; padding: .2rem; }
 .volume-toolbar input[type="range"] { width: 78px; margin: 0 .15rem; accent-color: var(--accent); }
-.volume-views { position: absolute; top: calc(100% + 4px); left: 0; z-index: 1; min-width: max-content; padding: .25rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--panel); box-shadow: 0 .35rem .9rem #0009; }
+.volume-views { position: absolute; top: calc(100% + 4px); left: 0; z-index: 1; width: max-content; min-width: 100%; padding: .25rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--panel); box-shadow: 0 .35rem .9rem #0009; }
 .volume-views button { display: flex; align-items: center; gap: .4rem; min-height: 28px; width: 100%; padding: 0 .4rem; border: 0; background: transparent; text-align: left; }
 .volume-views button:hover, .volume-views button:focus-visible { background: var(--control); }
 .volume-views button[aria-pressed="true"] { color: var(--accent); }
