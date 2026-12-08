@@ -1179,6 +1179,16 @@ function start() {
           if (liveComparison) applyComparisonSelection();
           return;
         }
+        if (comparison) {
+          const included = comparison.columns.find(column => column.states[0].group === number);
+          if (included) {
+            selectSurface(included.states[0].surface);
+            return;
+          }
+          stopLiveComparison();
+          showSingleSeries(number);
+          return;
+        }
         if (liveComparison || comparisonSelection.size) stopLiveComparison();
         series.value = option.value;
         selectSeries();
@@ -4092,29 +4102,21 @@ function start() {
       dragging.point = { x: event.clientX, y: event.clientY };
       if (Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) >= 4) dragging.moved = true;
       if (dragging.mode === "swap-view") {
-        const target = viewDropTarget(event, pane);
-        if (target !== dragging.swapTarget) {
-          dragging.swapTarget?.classList.remove("is-drop-target");
-          target?.classList.add("is-drop-target");
-          dragging.swapTarget = target;
-        }
-        if (comparison && grid) return;
         const horizontal = Math.abs(event.clientX - dragging.start.x);
-        const vertical = event.clientY - dragging.start.y;
-        if (!dragging.dragIntent && Math.hypot(horizontal, vertical) >= 12) {
-          dragging.dragIntent = !target && Math.abs(vertical) >= horizontal * 4 ? "zoom" : "swap";
+        const vertical = Math.abs(event.clientY - dragging.start.y);
+        if (!dragging.dragIntent && Math.hypot(horizontal, vertical) >= 8) {
+          const inPane = document.elementFromPoint(event.clientX, event.clientY)?.closest(".pane") === pane;
+          dragging.dragIntent = !comparison && inPane && vertical >= horizontal * 3 ? "zoom" : "swap";
+          return;
         }
         if (dragging.dragIntent === "zoom") {
-          if (target) {
-            cancelAnimationFrame(dragging.zoomFrame);
-            dragging.zoomFrame = null;
-            dragging.zoomDelta = 0;
-            if (dragging.zoomStart) core.setViewport(surface, dragging.zoomStart);
-            dragging.dragIntent = "swap";
-          } else {
-            const first = !dragging.zoomStart;
-            dragging.zoomStart ??= core.getViewport(surface);
-            queueDragZoom(dragging, first ? vertical : dy);
+          queueDragZoom(dragging, dy);
+        } else if (dragging.dragIntent === "swap") {
+          const target = viewDropTarget(event, pane);
+          if (target !== dragging.swapTarget) {
+            dragging.swapTarget?.classList.remove("is-drop-target");
+            target?.classList.add("is-drop-target");
+            dragging.swapTarget = target;
           }
         }
       } else if (dragging.mode === "zoom") {
@@ -4175,18 +4177,11 @@ function start() {
       if (dragging.mode === "swap-view") {
         dragging.swapTarget?.classList.remove("is-drop-target");
         const target = viewDropTarget(event, pane);
-        if (dragging.moved && target) {
-          cancelAnimationFrame(dragging.zoomFrame);
-          if (dragging.dragIntent === "zoom" && dragging.zoomStart) core.setViewport(surface, dragging.zoomStart);
+        if (dragging.dragIntent === "zoom") {
+          flushDragZoom(dragging);
+        } else if (dragging.moved && target) {
           if (comparison) swapComparisonViews(pane, target);
           else swapPanes(pane, target);
-        } else if (dragging.dragIntent === "zoom") {
-          flushDragZoom(dragging);
-        } else if (dragging.moved && !dragging.zoomStart &&
-            document.elementFromPoint(event.clientX, event.clientY)?.closest(".pane") === pane) {
-          const dx = event.clientX - dragging.start.x;
-          const dy = event.clientY - dragging.start.y;
-          if (!comparison || Math.abs(dy) >= Math.max(12, Math.abs(dx) * 4)) zoomByDrag(surface, dy, Boolean(comparison));
         }
       }
       if (dragging.mode === "zoom") flushDragZoom(dragging);

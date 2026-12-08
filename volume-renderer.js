@@ -69,11 +69,14 @@ void main() {
     // Offset neighbouring rays within one sample so they do not all
     // cross the bone surface on the same set of depth planes.
     float phase = fract(dot(gl_FragCoord.xy, vec2(.754877666, .569840296)));
+    vec3 lamp = normalize(camera + right * .27 + up * .4);
+    vec3 halfway = normalize(camera + lamp);
     for (int i = 0; i < 2048; ++i) {
       float t = enter + (float(i) + phase) * stepSize;
       if (t >= leave || accum.a > .985) break;
       vec3 p = origin + ray * t;
       vec4 m = material(sampleHu(p));
+      if (m.a <= 0.0) continue;
       m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
       if (m.a < .002) continue;
       if (isExcluded(p)) continue;
@@ -82,9 +85,8 @@ void main() {
         sampleHu(p+dy)-sampleHu(p-dy),sampleHu(p+dz)-sampleHu(p-dz)) / normalStep;
       vec3 normal = normalize(-gradient + vec3(.001));
       if (dot(normal, camera) < 0.) normal = -normal;
-      vec3 lamp = normalize(camera + right * .27 + up * .4);
       float diffuse = max(0.0, dot(normal, lamp));
-      float shine = pow(max(0.0, dot(normal, normalize(camera + lamp))), 16.0);
+      float shine = pow(max(0.0, dot(normal, halfway)), 16.0);
       vec3 lit = m.rgb * (.34 + .66 * diffuse) + vec3(.15 * shine);
       accum.rgb += (1. - accum.a) * lit * m.a;
       accum.a += (1. - accum.a) * m.a;
@@ -229,6 +231,12 @@ function createVolumeRenderer(panel, volume) {
     let thresholdShift = 0;
     const preset = panel.querySelector("#volume-preset");
     const opacity = panel.querySelector("#volume-opacity");
+    const quality = panel.querySelector("#volume-quality");
+    const qualityLevels = {
+      low: { pixels: 640, step: 2.5 },
+      balanced: { pixels: 960, step: 1.5 },
+      high: { pixels: 1440, step: 1 },
+    };
     const outline = panel.querySelector(".volume-outline");
     const outlineContext = outline.getContext("2d");
     const excludeButton = panel.querySelector("#volume-exclude");
@@ -337,9 +345,10 @@ function createVolumeRenderer(panel, volume) {
       frame = 0;
       const width = canvas.clientWidth, height = canvas.clientHeight;
       if (!width || !height) return;
-      const quality = Math.min(1, 1440 / Math.max(width, height));
-      const targetWidth = Math.max(1, Math.round(width * quality));
-      const targetHeight = Math.max(1, Math.round(height * quality));
+      const level = qualityLevels[quality.value];
+      const resolution = Math.min(1, level.pixels / Math.max(width, height));
+      const targetWidth = Math.max(1, Math.round(width * resolution));
+      const targetHeight = Math.max(1, Math.round(height * resolution));
       if (canvas.width !== targetWidth) canvas.width = targetWidth;
       if (canvas.height !== targetHeight) canvas.height = targetHeight;
       const view = projectedView();
@@ -353,7 +362,7 @@ function createVolumeRenderer(panel, volume) {
       gl.uniform1i(uniform.preset, Number(preset.value));
       gl.uniform1f(uniform.opacity, Number(opacity.value));
       gl.uniform1f(uniform.thresholdShift, thresholdShift);
-      gl.uniform1f(uniform.stepSize, fineStep);
+      gl.uniform1f(uniform.stepSize, fineStep * level.step);
       gl.uniform1i(uniform.exclusionCount, exclusions.length);
       if (exclusions.length) {
         gl.uniform1iv(uniform["includeMasks[0]"], includeMasks);
@@ -375,6 +384,7 @@ function createVolumeRenderer(panel, volume) {
     canvas.addEventListener("webglcontextlost", () => canvas.classList.remove("is-rendered"), options);
     preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
     opacity.addEventListener("input", schedule, options);
+    quality.addEventListener("change", schedule, options);
     excludeButton.addEventListener("click", () => { excluding = !excluding; updateExclusions(); }, options);
     const selectMaskTool = button => {
       maskTool = button;
