@@ -103,6 +103,7 @@ header { position: relative; z-index: 5; }
 .volume-toolbar { position: absolute; inset: .5rem .5rem auto; display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .volume-toolbar label, .volume-views { display: flex; align-items: center; gap: .2rem; padding: .25rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--panel); }
 .volume-toolbar select { color: var(--text); background: var(--control); border: 1px solid var(--line); border-radius: .25rem; padding: .2rem; }
+.volume-toolbar input[type="range"] { width: 78px; margin: 0 .15rem; accent-color: var(--accent); }
 .volume-views button { display: grid; place-items: center; min-height: 26px; width: 28px; padding: 0; }
 .volume-views svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
 .volume-views .view-face { fill: #6ac88b77; }

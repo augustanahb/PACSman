@@ -17,14 +17,16 @@ uniform sampler3D voxels;
 uniform vec3 extent, signs, camera, right, up, voxelStep;
 uniform vec2 viewportScale, pan;
 uniform int preset;
+uniform float opacity, cut, thresholdShift, stepSize;
 
 float sampleHu(vec3 p) {
   return texture(voxels, clamp(p / extent * signs + 0.5, 0.0, 1.0)).r;
 }
 
 vec4 material(float hu) {
-  if (preset == 0) return vec4(mix(vec3(.71,.50,.33),vec3(1.,.91,.75),
-    smoothstep(350.,1000.,hu)), smoothstep(235.,650.,hu) * .17);
+  hu -= thresholdShift;
+  if (preset == 0) return vec4(mix(vec3(.77,.70,.58),vec3(1.,.97,.88),
+    smoothstep(350.,900.,hu)), smoothstep(230.,480.,hu) * .49);
   if (preset == 1) return vec4(mix(vec3(.65,.32,.23),vec3(.98,.78,.60),
     smoothstep(10.,300.,hu)), smoothstep(-90.,110.,hu) * (1.0-smoothstep(250.,600.,hu)) * .12);
   if (preset == 3) return vec4(mix(vec3(.97,.37,.26),vec3(1.,.91,.75),
@@ -43,24 +45,30 @@ void main() {
   vec3 near = min(a,b), far = max(a,b);
   float enter = max(max(near.x,near.y),near.z);
   float leave = min(min(far.x,far.y),far.z);
+  enter = max(enter, 2.0 + (cut - .5) * dot(abs(camera), extent));
   vec4 accum = vec4(0.0);
   if (leave > enter) {
-    const float stepSize = .004;
-    for (int i = 0; i < 450; ++i) {
+    for (int i = 0; i < 1024; ++i) {
       float t = enter + (float(i) + .5) * stepSize;
       if (t >= leave || accum.a > .985) break;
       vec3 p = origin + ray * t;
       vec4 m = material(sampleHu(p));
+      m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
       if (m.a < .002) continue;
       vec3 dx = vec3(voxelStep.x,0.,0.), dy = vec3(0.,voxelStep.y,0.), dz = vec3(0.,0.,voxelStep.z);
       vec3 gradient = vec3(sampleHu(p+dx)-sampleHu(p-dx),
         sampleHu(p+dy)-sampleHu(p-dy),sampleHu(p+dz)-sampleHu(p-dz)) / voxelStep;
-      float light = .42 + .58 * abs(dot(normalize(gradient + vec3(.001)), camera));
-      accum.rgb += (1. - accum.a) * m.rgb * light * m.a;
+      vec3 normal = normalize(-gradient + vec3(.001));
+      if (dot(normal, camera) < 0.) normal = -normal;
+      vec3 lamp = normalize(camera + right * .27 + up * .4);
+      float diffuse = max(0.0, dot(normal, lamp));
+      float shine = pow(max(0.0, dot(normal, normalize(camera + lamp))), 23.0);
+      vec3 lit = m.rgb * (.30 + .72 * diffuse) + vec3(.22 * shine);
+      accum.rgb += (1. - accum.a) * lit * m.a;
       accum.a += (1. - accum.a) * m.a;
     }
   }
-  color = vec4(accum.rgb + (1.-accum.a)*vec3(.028,.036,.044), 1.);
+  color = vec4(accum.rgb, 1.);
 }`;
 
 function volumeProgram(gl) {
@@ -123,7 +131,7 @@ function createVolumeRenderer(panel, volume) {
   canvas.className = "volume-canvas";
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", "3D CT volume");
-  canvas.title = "Drag to rotate. Shift-drag to pan. Right-drag or scroll to zoom.";
+  canvas.title = "Drag to rotate. Shift-drag to pan. Right-drag or scroll to zoom. Ctrl-drag or middle-drag to adjust threshold.";
   panel.querySelector(".volume-canvas").replaceWith(canvas);
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false });
   if (!gl) throw Error("3D mode requires WebGL 2.");
@@ -137,9 +145,11 @@ function createVolumeRenderer(panel, volume) {
       gl.texParameteri(gl.TEXTURE_3D, key, gl.CLAMP_TO_EDGE);
     }
     const { cols, rows, spacing, dz, axes } = volume.geometry;
-    const limit = Math.min(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE), 256);
+    const limit = Math.min(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE), 512);
     const dimensions = [cols, rows, volume.depth];
-    const size = dimensions.map(count => Math.min(count, limit));
+    const capped = dimensions.map(count => Math.min(count, limit));
+    const shrink = Math.min(1, Math.cbrt(128 * 1024 * 1024 / (2 * capped.reduce((a, b) => a * b, 1))));
+    const size = capped.map(count => Math.max(1, Math.floor(count * shrink)));
     const physical = [cols * spacing[1], rows * spacing[0], volume.depth * dz];
     const extent = physical.map(length => length / Math.max(...physical));
     const [nx, ny, nz] = size;
@@ -158,14 +168,18 @@ function createVolumeRenderer(panel, volume) {
     }
     if (gl.getError() !== gl.NO_ERROR) throw Error("The graphics device could not load this CT volume.");
     gl.useProgram(program);
-    const uniform = Object.fromEntries(["extent","signs","camera","right","up","viewportScale","pan","voxelStep","preset"]
+    const uniform = Object.fromEntries(["extent","signs","camera","right","up","viewportScale","pan","voxelStep","preset",
+      "opacity","cut","thresholdShift","stepSize"]
       .map(name => [name, gl.getUniformLocation(program, name)]));
     gl.uniform3fv(uniform.extent, extent);
     gl.uniform3f(uniform.signs, Math.sign(axes[0]), Math.sign(axes[4]), 1);
     gl.uniform3fv(uniform.voxelStep, extent.map((length, axis) => length / size[axis]));
     const orientation = panel.querySelector(".volume-orientation");
-    let azimuth = -Math.PI / 3, elevation = .24, zoom = 1, panX = 0, panY = 0, frame = 0, pointer;
+    let azimuth = -Math.PI / 2, elevation = 0, zoom = 1, panX = 0, panY = 0, frame = 0, pointer;
+    let thresholdShift = 0;
     const preset = panel.querySelector("#volume-preset");
+    const opacity = panel.querySelector("#volume-opacity");
+    const cut = panel.querySelector("#volume-cut");
     const views = {
       anterior: [-Math.PI / 2, 0], posterior: [Math.PI / 2, 0],
       right: [Math.PI, 0], left: [0, 0],
@@ -177,7 +191,7 @@ function createVolumeRenderer(panel, volume) {
       frame = 0;
       const width = canvas.clientWidth, height = canvas.clientHeight;
       if (!width || !height) return;
-      const quality = Math.min(1, (pointer ? 420 : 800) / Math.max(width, height));
+      const quality = Math.min(1, (pointer ? 420 : 1120) / Math.max(width, height));
       canvas.width = Math.max(1, Math.round(width * quality));
       canvas.height = Math.max(1, Math.round(height * quality));
       const horizontal = [-Math.sin(azimuth), Math.cos(azimuth), 0];
@@ -191,6 +205,10 @@ function createVolumeRenderer(panel, volume) {
       gl.uniform2f(uniform.viewportScale, .76 * Math.max(1, aspect) / zoom, .76 * Math.max(1, 1/aspect) / zoom);
       gl.uniform2f(uniform.pan, panX, panY);
       gl.uniform1i(uniform.preset, Number(preset.value));
+      gl.uniform1f(uniform.opacity, Number(opacity.value));
+      gl.uniform1f(uniform.cut, Number(cut.value));
+      gl.uniform1f(uniform.thresholdShift, thresholdShift);
+      gl.uniform1f(uniform.stepSize, pointer ? .005 : .002);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       drawOrientationCube(orientation, horizontal, upward, camera);
     }
@@ -199,7 +217,9 @@ function createVolumeRenderer(panel, volume) {
     }
     const observer = new ResizeObserver(schedule);
     observer.observe(canvas);
-    preset.addEventListener("change", schedule, options);
+    preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
+    opacity.addEventListener("input", schedule, options);
+    cut.addEventListener("input", schedule, options);
     for (const button of panel.querySelectorAll("[data-volume-view]")) {
       button.addEventListener("click", () => {
         [azimuth, elevation] = views[button.dataset.volumeView];
@@ -207,17 +227,21 @@ function createVolumeRenderer(panel, volume) {
       }, options);
     }
     canvas.addEventListener("pointerdown", event => {
-      if (event.button !== 0 && event.button !== 2) return;
+      if (event.button < 0 || event.button > 2) return;
+      event.preventDefault();
       canvas.focus({ preventScroll: true });
       canvas.setPointerCapture(event.pointerId);
       pointer = { id: event.pointerId, x: event.clientX, y: event.clientY,
-        mode: event.button === 2 ? "zoom" : event.shiftKey ? "pan" : "rotate" };
+        mode: event.button === 2 ? "zoom" : event.button === 1 || event.ctrlKey ? "threshold" :
+          event.shiftKey ? "pan" : "rotate" };
     }, options);
     canvas.addEventListener("pointermove", event => {
       if (!pointer || pointer.id !== event.pointerId) return;
       const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y;
       if (pointer.mode === "zoom") {
         zoom = Math.max(.4, Math.min(5, zoom * Math.exp(-dy * .01)));
+      } else if (pointer.mode === "threshold") {
+        thresholdShift = Math.max(-600, Math.min(600, thresholdShift - dy * 3));
       } else if (pointer.mode === "pan") {
         panX += dx * 2 / canvas.clientWidth;
         panY -= dy * 2 / canvas.clientHeight;
