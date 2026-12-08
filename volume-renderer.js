@@ -1,5 +1,7 @@
 "use strict";
 
+const maxVolumeExclusions = 8;
+
 const volumeVertexShader = `#version 300 es
 out vec2 screen;
 void main() {
@@ -11,9 +13,13 @@ void main() {
 const volumeFragmentShader = `#version 300 es
 precision highp float;
 precision highp sampler3D;
+precision highp sampler2DArray;
 in vec2 screen;
 out vec4 color;
 uniform sampler3D voxels;
+uniform sampler2DArray exclusions;
+uniform vec4 exclusionX[${maxVolumeExclusions}], exclusionY[${maxVolumeExclusions}];
+uniform int exclusionCount;
 uniform vec3 extent, signs, camera, right, up, normalStep;
 uniform vec2 viewportScale, pan;
 uniform int preset;
@@ -33,6 +39,17 @@ vec4 material(float hu) {
     smoothstep(330.,750.,hu)), smoothstep(105.,400.,hu) * .16);
   return vec4(.62,.83,.90, smoothstep(-940.,-800.,hu) *
     (1.0-smoothstep(-470.,-270.,hu)) * .12);
+}
+
+bool isExcluded(vec3 point) {
+  for (int i = 0; i < ${maxVolumeExclusions}; i++) {
+    if (i >= exclusionCount) break;
+    vec4 p = vec4(point, 1.0);
+    vec2 uv = vec2(dot(p, exclusionX[i]), dot(p, exclusionY[i]));
+    if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))) &&
+        texture(exclusions, vec3(uv, float(i))).r > .5) return true;
+  }
+  return false;
 }
 
 void main() {
@@ -57,6 +74,7 @@ void main() {
       vec4 m = material(sampleHu(p));
       m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
       if (m.a < .002) continue;
+      if (isExcluded(p)) continue;
       vec3 dx = vec3(normalStep.x,0.,0.), dy = vec3(0.,normalStep.y,0.), dz = vec3(0.,0.,normalStep.z);
       vec3 gradient = vec3(sampleHu(p+dx)-sampleHu(p-dx),
         sampleHu(p+dy)-sampleHu(p-dy),sampleHu(p+dz)-sampleHu(p-dz)) / normalStep;
@@ -137,7 +155,7 @@ function createVolumeRenderer(panel, volume) {
   panel.querySelector(".volume-canvas").replaceWith(canvas);
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false });
   if (!gl) throw Error("3D mode requires WebGL 2.");
-  let program, texture;
+  let program, texture, exclusionTexture;
   try {
     program = volumeProgram(gl);
     const { cols, rows, spacing, dz, axes } = volume.geometry;
@@ -181,11 +199,24 @@ function createVolumeRenderer(panel, volume) {
       gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, z, nx, ny, 1, gl.RED, gl.FLOAT, slab);
     }
     if (gl.getError() !== gl.NO_ERROR) throw Error("The graphics device could not load this CT volume.");
+    const maskSize = 512;
+    const mask = document.createElement("canvas");
+    mask.width = mask.height = maskSize;
+    const maskContext = mask.getContext("2d", { willReadFrequently: true });
+    exclusionTexture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, exclusionTexture);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, maskSize, maskSize, maxVolumeExclusions);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.useProgram(program);
     const uniform = Object.fromEntries(["extent","signs","camera","right","up","viewportScale","pan","normalStep","preset",
-      "opacity","thresholdShift","stepSize"]
+      "opacity","thresholdShift","stepSize","exclusions","exclusionCount","exclusionX[0]","exclusionY[0]"]
       .map(name => [name, gl.getUniformLocation(program, name)]));
     gl.uniform3fv(uniform.extent, extent);
+    gl.uniform1i(uniform.exclusions, 1);
     gl.uniform3f(uniform.signs, Math.sign(axes[0]), Math.sign(axes[4]), 1);
     const voxel = extent.map((length, axis) => length / size[axis]);
     const radius = 1.35 * voxel.slice().sort((a, b) => a - b)[1];
@@ -196,6 +227,15 @@ function createVolumeRenderer(panel, volume) {
     let thresholdShift = 0;
     const preset = panel.querySelector("#volume-preset");
     const opacity = panel.querySelector("#volume-opacity");
+    const outline = panel.querySelector(".volume-outline");
+    const outlineContext = outline.getContext("2d");
+    const excludeButton = panel.querySelector("#volume-exclude");
+    const undoExclusion = panel.querySelector("#volume-undo-exclusion");
+    const clearExclusions = panel.querySelector("#volume-clear-exclusions");
+    const exclusions = [];
+    const exclusionX = new Float32Array(maxVolumeExclusions * 4);
+    const exclusionY = new Float32Array(maxVolumeExclusions * 4);
+    let excluding = false;
     const viewMenu = panel.querySelector(".volume-view-menu");
     const viewTrigger = viewMenu.querySelector("summary");
     const viewButtons = viewMenu.querySelectorAll("[data-volume-view]");
@@ -211,6 +251,64 @@ function createVolumeRenderer(panel, volume) {
     };
     const events = new AbortController();
     const options = { signal: events.signal };
+    function updateExclusions() {
+      const full = exclusions.length >= maxVolumeExclusions;
+      if (full) excluding = false;
+      excludeButton.disabled = full;
+      excludeButton.setAttribute("aria-pressed", excluding);
+      canvas.classList.toggle("is-excluding", excluding);
+      undoExclusion.disabled = clearExclusions.disabled = !exclusions.length;
+      schedule();
+    }
+    function projectedView() {
+      const right = [-Math.sin(azimuth), Math.cos(azimuth), 0];
+      const camera = [Math.cos(azimuth) * Math.cos(elevation), Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation)];
+      const up = mprCross(camera, right);
+      const aspect = canvas.clientWidth / canvas.clientHeight;
+      return { camera, right, up, panX, panY, xScale: .76 * Math.max(1, aspect) / zoom,
+        yScale: .76 * Math.max(1, 1/aspect) / zoom };
+    }
+    function trace(context, points, width, height) {
+      context.beginPath();
+      points.forEach(({ x, y }, i) => i ? context.lineTo(x * width, y * height) : context.moveTo(x * width, y * height));
+      context.closePath();
+    }
+    function outlinePoint(event) {
+      const rect = canvas.getBoundingClientRect();
+      return { x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
+        y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) };
+    }
+    function drawOutline() {
+      outlineContext.clearRect(0, 0, outline.width, outline.height);
+      if (!pointer?.points) return;
+      trace(outlineContext, pointer.points, outline.width, outline.height);
+      outlineContext.fillStyle = "#6ac88b30";
+      outlineContext.strokeStyle = "#91e7aa";
+      outlineContext.lineWidth = 1.5;
+      outlineContext.fill("evenodd");
+      outlineContext.stroke();
+    }
+    function applyExclusion(points, view) {
+      if (points.length < 3) return;
+      const area = Math.abs(points.reduce((sum, p, i) => {
+        const next = points[(i + 1) % points.length];
+        return sum + p.x * next.y - p.y * next.x;
+      }, 0));
+      if (area < .0001) return;
+      maskContext.clearRect(0, 0, maskSize, maskSize);
+      trace(maskContext, points, maskSize, maskSize);
+      maskContext.fill("evenodd");
+      const rgba = maskContext.getImageData(0, 0, maskSize, maskSize).data;
+      const alpha = new Uint8Array(maskSize * maskSize);
+      for (let i = 0; i < alpha.length; i++) alpha[i] = rgba[i * 4 + 3];
+      const layer = exclusions.length;
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, maskSize, maskSize, 1, gl.RED, gl.UNSIGNED_BYTE, alpha);
+      const { right, up, xScale, yScale } = view;
+      exclusionX.set([...right.map(value => value / (2 * xScale)), .5 + view.panX / 2], layer * 4);
+      exclusionY.set([...up.map(value => -value / (2 * yScale)), .5 - view.panY / 2], layer * 4);
+      exclusions.push(layer);
+      updateExclusions();
+    }
     function render() {
       frame = 0;
       const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -220,21 +318,27 @@ function createVolumeRenderer(panel, volume) {
       const targetHeight = Math.max(1, Math.round(height * quality));
       if (canvas.width !== targetWidth) canvas.width = targetWidth;
       if (canvas.height !== targetHeight) canvas.height = targetHeight;
-      const horizontal = [-Math.sin(azimuth), Math.cos(azimuth), 0];
-      const camera = [Math.cos(azimuth) * Math.cos(elevation), Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation)];
-      const upward = mprCross(camera, horizontal);
-      const aspect = width / height;
+      const view = projectedView();
+      const { right: horizontal, camera, up: upward } = view;
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.uniform3fv(uniform.camera, camera);
       gl.uniform3fv(uniform.right, horizontal);
       gl.uniform3fv(uniform.up, upward);
-      gl.uniform2f(uniform.viewportScale, .76 * Math.max(1, aspect) / zoom, .76 * Math.max(1, 1/aspect) / zoom);
+      gl.uniform2f(uniform.viewportScale, view.xScale, view.yScale);
       gl.uniform2f(uniform.pan, panX, panY);
       gl.uniform1i(uniform.preset, Number(preset.value));
       gl.uniform1f(uniform.opacity, Number(opacity.value));
       gl.uniform1f(uniform.thresholdShift, thresholdShift);
       gl.uniform1f(uniform.stepSize, fineStep);
+      gl.uniform1i(uniform.exclusionCount, exclusions.length);
+      if (exclusions.length) {
+        gl.uniform4fv(uniform["exclusionX[0]"], exclusionX);
+        gl.uniform4fv(uniform["exclusionY[0]"], exclusionY);
+      }
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (outline.width !== width) outline.width = width;
+      if (outline.height !== height) outline.height = height;
+      drawOutline();
       drawOrientationCube(orientation, horizontal, upward, camera);
     }
     function schedule() {
@@ -244,6 +348,9 @@ function createVolumeRenderer(panel, volume) {
     observer.observe(canvas);
     preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
     opacity.addEventListener("input", schedule, options);
+    excludeButton.addEventListener("click", () => { excluding = !excluding; updateExclusions(); }, options);
+    undoExclusion.addEventListener("click", () => { exclusions.pop(); updateExclusions(); }, options);
+    clearExclusions.addEventListener("click", () => { exclusions.length = 0; updateExclusions(); }, options);
     for (const button of viewButtons) {
       button.addEventListener("click", () => {
         [azimuth, elevation] = views[button.dataset.volumeView];
@@ -266,12 +373,21 @@ function createVolumeRenderer(panel, volume) {
       event.preventDefault();
       canvas.focus({ preventScroll: true });
       canvas.setPointerCapture(event.pointerId);
+      if (excluding && event.button === 0 && !event.shiftKey && !event.ctrlKey) {
+        pointer = { id: event.pointerId, points: [outlinePoint(event)], view: projectedView() };
+        return;
+      }
       pointer = { id: event.pointerId, x: event.clientX, y: event.clientY,
         mode: event.button === 2 ? "zoom" : event.button === 1 || event.ctrlKey ? "threshold" :
           event.shiftKey ? "pan" : "rotate" };
     }, options);
     canvas.addEventListener("pointermove", event => {
       if (!pointer || pointer.id !== event.pointerId) return;
+      if (pointer.points) {
+        pointer.points.push(outlinePoint(event));
+        drawOutline();
+        return;
+      }
       const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y;
       if (pointer.mode === "zoom") {
         zoom = Math.max(.4, Math.min(5, zoom * Math.exp(-dy * .01)));
@@ -289,16 +405,27 @@ function createVolumeRenderer(panel, volume) {
       pointer.y = event.clientY;
       schedule();
     }, options);
+    canvas.addEventListener("pointerup", event => {
+      if (pointer?.id === event.pointerId && pointer.points) {
+        const { points, view } = pointer;
+        pointer = null;
+        points.push(outlinePoint(event));
+        applyExclusion(points, view);
+        drawOutline();
+      }
+    }, options);
     canvas.addEventListener("lostpointercapture", () => { pointer = null; schedule(); }, options);
     canvas.addEventListener("contextmenu", event => event.preventDefault(), options);
     canvas.addEventListener("wheel", event => {
       event.preventDefault();
+      if (pointer?.points) return;
       zoom = Math.max(.4, Math.min(5, zoom * Math.exp(-event.deltaY * .002)));
       schedule();
     }, { ...options, passive: false });
     canvas.addEventListener("keydown", event => {
       if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "=", "-"].includes(event.key)) return;
       event.preventDefault();
+      if (pointer?.points) return;
       if (event.key.startsWith("Arrow")) selectViewButton(null);
       if (event.key === "ArrowLeft") azimuth += .12;
       if (event.key === "ArrowRight") azimuth -= .12;
@@ -308,17 +435,19 @@ function createVolumeRenderer(panel, volume) {
       if (event.key === "-") zoom = Math.max(.4, zoom / 1.15);
       schedule();
     }, options);
-    schedule();
+    updateExclusions();
     return () => {
       events.abort();
       observer.disconnect();
       cancelAnimationFrame(frame);
       gl.deleteTexture(texture);
+      gl.deleteTexture(exclusionTexture);
       gl.deleteProgram(program);
       gl.getExtension("WEBGL_lose_context")?.loseContext();
     };
   } catch (error) {
     gl.deleteTexture(texture);
+    gl.deleteTexture(exclusionTexture);
     gl.deleteProgram(program);
     gl.getExtension("WEBGL_lose_context")?.loseContext();
     throw error;
