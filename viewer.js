@@ -1364,6 +1364,7 @@ function start() {
     column.revision++;
     clearTimeout(column.timer);
     column.volume = null;
+    column.previewVolume = null;
     column.cuts.clear();
     column.oblique = null;
     column.building = false;
@@ -1405,7 +1406,7 @@ function start() {
         if (state.view === "axial") showGridSlice(state, state.index, false);
       }
     }
-    if (geometry && column.states.length > 1) prepareComparisonVolume(column);
+    if (geometry) prepareComparisonVolume(column);
     syncScroll.disabled = comparison.columns.filter(entry => entry.states[0].items.length > 1).length < 2;
     autoAlign.disabled = syncScroll.disabled;
     stopAutoAlignment();
@@ -1416,7 +1417,9 @@ function start() {
   async function prepareComparisonVolume(column) {
     const axial = column.states[0];
     const geometry = axial.geometry;
-    const budget = 384 * 1024 * 1024;
+    const axialOnly = comparison.columns.length >= 3;
+    const poolMiB = (navigator.deviceMemory ?? 4) >= 8 ? 768 : 384;
+    const budget = (axialOnly ? Math.floor(poolMiB / comparison.columns.length) : 384) * 1024 * 1024;
     const bits = Number(value(axial.items[0], "00280100")) || 16;
     if (geometry.rows * geometry.cols * axial.items.length * Math.max(2, Math.ceil(bits / 8)) > budget) {
       scheduleComparisonCuts(column, 0);
@@ -1424,10 +1427,14 @@ function start() {
     }
     const revision = column.revision;
     const current = () => comparison?.columns.includes(column) && column.revision === revision;
-    const reformats = column.states.slice(1);
+    const loadingPanes = axialOnly ? column.states : column.states.slice(1);
     const resources = axial.items.map(openImage);
     column.building = true;
-    const progress = (count, total) => reformats.forEach(state => setGridLoading(state, "Preparing MPR…", count, total));
+    const progress = (count, total, preview) => {
+      if (axialOnly && preview) column.previewVolume = preview;
+      loadingPanes.forEach(state => setGridLoading(state,
+        axialOnly ? "Caching axial slices…" : "Preparing MPR…", count, total));
+    };
     progress(0, resources.length);
     try {
       const ready = await readMprVolume(loader.wadouri.loadImage, geometry, resources.map(resource => resource.id),
@@ -1439,6 +1446,13 @@ function start() {
       resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
       if (current()) {
         column.building = false;
+        column.previewVolume = null;
+        if (axialOnly) {
+          setGridLoading(axial);
+          if (!column.volume && axial.view === "axial" && core.getImage(axial.surface)) {
+            void warmComparisonAxial(axial, column, core.getImage(axial.surface), axial.index);
+          }
+        }
         scheduleComparisonCuts(column, 0);
       }
     }
@@ -2112,7 +2126,7 @@ function start() {
     if (!state.items.length) return;
     state.index = position;
     const column = comparison?.byPane.get(state);
-    if (column && state.view === "axial" && !column.volume) {
+    if (column && state.view === "axial" && (!column.volume || comparison.columns.length >= 3)) {
       const paced = comparison.columns.length >= 3;
       if (performanceLogging && state.pendingAxial) recordPerformance("slice-queue-replaced", { pane: state.surface.id });
       state.pendingAxial = { position, preserve, revision: paced ? state.revision : ++state.revision, paced };
@@ -2211,14 +2225,15 @@ function start() {
     const scheduled = profile ? performance.now() : 0;
     if (!paced) await new Promise(resolve => requestAnimationFrame(resolve));
     if (revision !== state.revision) return;
-    if (!core.getImage(state.surface)) setGridLoading(state, "Loading image…");
+    const column = comparison?.byPane.get(state);
+    if (!core.getImage(state.surface) && !(paced && column?.building)) setGridLoading(state, "Loading image…");
     try {
       let image;
       let cacheLookup;
       const started = profile ? performance.now() : 0;
-      const column = comparison?.byPane.get(state);
-      const comparisonVolume = column?.volume;
-      if (state.view === "axial" && comparisonVolume) {
+      const comparisonVolume = state.view === "axial" ? column?.volume ??
+        (column?.previewVolume?.slices[position] ? column.previewVolume : null) : null;
+      if (comparisonVolume) {
         image = mprAxialImage(comparisonVolume, position, "compare:" + state.group + ":axial:" + position);
       } else if (state.view === "axial") {
         const imageId = gridAxialImageId(state, position);
@@ -2242,7 +2257,8 @@ function start() {
       if (!settings) core.reset(state.surface);
       state.surface.classList.add("has-image");
       if (profile) recordPerformance("slice-display", { pane: state.surface.id, submitMs: ms(performance.now() - decoded) });
-      if (column && comparison.columns.length >= 3 && state.view === "axial" && state.items.length > 1) {
+      if (column && !column.building && !column.volume && comparison.columns.length >= 3 &&
+          state.view === "axial" && state.items.length > 1) {
         void warmComparisonAxial(state, column, image, position);
       }
       if (comparison?.byPane.has(state)) refreshComparisonDisplay();
@@ -2259,7 +2275,9 @@ function start() {
         imageStatus.textContent = "This slice could not be decoded.";
       }
     } finally {
-      if (revision === state.revision && (!state.axialWarmup || state.axialWarmup.done)) setGridLoading(state);
+      const column = comparison?.byPane.get(state);
+      if (revision === state.revision && !(column?.building && comparison.columns.length >= 3) &&
+          (!state.axialWarmup || state.axialWarmup.done)) setGridLoading(state);
     }
   }
 
