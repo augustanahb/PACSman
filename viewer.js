@@ -439,20 +439,7 @@ function start() {
     const activeGroup = Number(series.value);
     const focused = Math.max(0, picked.indexOf(activeGroup));
     generation++;
-    if (picked.length <= 4) {
-      startComparison(picked.length, picked, focused);
-    } else {
-      clearMprCache();
-      clearGrid();
-      resetMpr();
-      const columns = Math.max(Math.ceil(picked.length / maxRows), Math.ceil(Math.sqrt(picked.length)));
-      gridLayout = Math.ceil(picked.length / columns) + "x" + columns;
-      preferMpr = false;
-      updateLayoutChoice();
-      showGridLayout();
-      picked.forEach((group, i) => assignGridSeries(gridPanes.get(gridSurfaces[i].id), group, true));
-      selectSurface(gridSurfaces[focused]);
-    }
+    startComparison(picked.length, picked, focused);
   }
 
   function stopLiveComparison() {
@@ -1191,7 +1178,7 @@ function start() {
         selectSurface(gridSurfaces[0]);
       }
     } else if (gridLayout.startsWith("compare")) {
-      startComparison(Number(gridLayout.slice(-1)));
+      startComparison(Number(gridLayout.slice("compare".length)));
     } else if (gridLayout) {
       showGridLayout();
     } else if (first >= 0) {
@@ -1323,17 +1310,35 @@ function start() {
 
   function startComparison(count, picked = [], focused = 0) {
     if (performanceLogging) recordPerformance("compare-start", { panes: count });
+    const retained = new Map();
+    if (count >= 3 && comparison?.columns.length >= 3) {
+      for (const { states: [state], volume, cuts, reservedBytes } of comparison.columns) {
+        if (!picked.includes(state.group)) {
+          for (const url of state.urls.values()) {
+            const id = "wadouri:" + url;
+            if (core.imageCache.getImageLoadObject(id)) core.imageCache.removeImageLoadObject(id);
+          }
+          continue;
+        }
+        retained.set(state.group, { volume, cuts: new Map(cuts), reservedBytes: volume ? reservedBytes : 0,
+          view: state.view, index: state.displayedAxial ?? state.index, urls: state.urls });
+        state.urls = new Map();
+      }
+    }
     clearMprCache();
     clearGrid();
     resetMpr();
     if (count >= 3) {
       clearWarmedSeries();
-      core.imageCache.purgeCache();
+      if (!retained.size) core.imageCache.purgeCache();
     }
     preferMpr = false;
     gridLayout = "compare" + count;
     updateLayoutChoice();
     dropZone.dataset.layout = gridLayout;
+    const gridColumns = Math.max(Math.ceil(count / maxRows), Math.ceil(Math.sqrt(count)));
+    dropZone.style.setProperty("--grid-columns", gridColumns);
+    dropZone.style.setProperty("--grid-rows", Math.ceil(count / gridColumns));
     const byPane = new Map();
     const columns = Array.from({ length: count }, (_, i) => {
       const ids = count === 2 ? [i, 2 + i * 2, 3 + i * 2] : [i];
@@ -1347,25 +1352,27 @@ function start() {
         core.enable(state.surface);
         return state;
       });
-      const column = { states, revision: 0, timer: null, cuts: new Map() };
+      const column = { states, revision: 0, timer: null, cuts: new Map(),
+        reservedBytes: retained.get(picked[i])?.reservedBytes ?? 0 };
       states.forEach(state => byPane.set(state, column));
       return column;
     });
     comparison = { columns, byPane };
     columns.forEach((column, i) => {
-      if (picked[i] !== undefined) assignComparisonSeries(column, picked[i]);
+      if (picked[i] !== undefined) assignComparisonSeries(column, picked[i], retained.get(picked[i]));
     });
     selectSurface(columns[focused].states[0].surface);
     reportTools();
   }
 
-  function assignComparisonSeries(column, group) {
+  function assignComparisonSeries(column, group, retained) {
     if (!groups[group]) return;
     column.revision++;
     clearTimeout(column.timer);
-    column.volume = null;
+    column.volume = retained?.volume ?? null;
+    column.reservedBytes = retained?.reservedBytes ?? 0;
     column.previewVolume = null;
-    column.cuts.clear();
+    column.cuts = retained?.cuts ?? new Map();
     column.oblique = null;
     column.building = false;
     const geometry = ctGeometry(groups[group]);
@@ -1382,12 +1389,13 @@ function start() {
       setGridLoading(state);
       state.urls.forEach(url => URL.revokeObjectURL(url));
       state.urls.clear();
+      if (retained) state.urls = retained.urls;
       state.group = group;
       state.geometry = geometry;
       state.items = items;
+      if (retained) state.view = retained.view;
       state.cutIndex = null;
-      state.index = Math.floor((state.view === "coronal" ? geometry?.rows ??
-        0 : state.view === "sagittal" ? geometry?.cols ?? 0 : items.length) / 2);
+      state.index = retained?.index ?? Math.floor(gridLength(state) / 2);
       const surface = state.surface;
       surface.closest(".pane").hidden = state !== column.states[0] && !geometry;
       core.disable(surface);
@@ -1400,13 +1408,14 @@ function start() {
     dropZone.classList.toggle("has-comparison-reformats", comparison.columns.some(entry =>
       entry.states.length > 1 && entry.states[0].geometry));
     const axial = column.states[0];
-    showGridSlice(axial, axial.index, false);
+    if (axial.view === "axial") showGridSlice(axial, axial.index, false);
     if (geometry) {
       for (const state of column.states.slice(1)) {
         if (state.view === "axial") showGridSlice(state, state.index, false);
       }
     }
-    if (geometry) prepareComparisonVolume(column);
+    if (column.volume) scheduleComparisonCuts(column, 0);
+    else if (geometry) prepareComparisonVolume(column);
     syncScroll.disabled = comparison.columns.filter(entry => entry.states[0].items.length > 1).length < 2;
     autoAlign.disabled = syncScroll.disabled;
     stopAutoAlignment();
@@ -1419,9 +1428,12 @@ function start() {
     const geometry = axial.geometry;
     const axialOnly = comparison.columns.length >= 3;
     const poolMiB = (navigator.deviceMemory ?? 4) >= 8 ? 768 : 384;
-    const budget = (axialOnly ? Math.floor(poolMiB / comparison.columns.length) : 384) * 1024 * 1024;
+    const pool = poolMiB * 1024 * 1024;
+    const reserved = comparison.columns.reduce((sum, entry) => sum + (entry.reservedBytes ?? 0), 0);
+    const budget = axialOnly ? Math.min(Math.floor(pool / comparison.columns.length), pool - reserved) : 384 * 1024 * 1024;
     const bits = Number(value(axial.items[0], "00280100")) || 16;
-    if (geometry.rows * geometry.cols * axial.items.length * Math.max(2, Math.ceil(bits / 8)) > budget) {
+    const estimatedBytes = geometry.rows * geometry.cols * axial.items.length * Math.max(2, Math.ceil(bits / 8));
+    if (estimatedBytes > budget) {
       scheduleComparisonCuts(column, 0);
       return;
     }
@@ -1429,6 +1441,7 @@ function start() {
     const current = () => comparison?.columns.includes(column) && column.revision === revision;
     const loadingPanes = axialOnly ? column.states : column.states.slice(1);
     const resources = axial.items.map(openImage);
+    column.reservedBytes = estimatedBytes;
     column.building = true;
     const progress = (count, total, preview) => {
       if (axialOnly && preview) column.previewVolume = preview;
@@ -1446,6 +1459,7 @@ function start() {
       resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
       if (current()) {
         column.building = false;
+        if (!column.volume) column.reservedBytes = 0;
         column.previewVolume = null;
         if (axialOnly) {
           setGridLoading(axial);
