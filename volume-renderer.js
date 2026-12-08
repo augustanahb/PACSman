@@ -567,7 +567,13 @@ function createVolumeRenderer(panel, volume, log) {
       panel.querySelector(".volume-status").textContent = "3D graphics context lost. Close and reopen 3D to retry.";
     }, options);
     preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
-    opacity.addEventListener("input", schedule, options);
+    const opacityValue = panel.querySelector("#volume-opacity-value");
+    function updateOpacity() {
+      opacityValue.value = Number(opacity.value).toFixed(2);
+      schedule();
+    }
+    opacity.addEventListener("input", updateOpacity, options);
+    updateOpacity();
     quality.addEventListener("change", () => {
       autoLevel = 1;
       lastFrame = slowFrames = fastFrames = 0;
@@ -657,6 +663,7 @@ function createVolumeRenderer(panel, volume, log) {
         if (pointer.middleAxis === "x") {
           pointer.opacity = Math.max(Number(opacity.min), Math.min(Number(opacity.max), pointer.opacity + dx * .01));
           opacity.value = pointer.opacity;
+          updateOpacity();
         } else {
           thresholdShift += dy * 2;
         }
