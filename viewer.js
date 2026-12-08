@@ -106,8 +106,34 @@ function start() {
   const volumeButton = byId("toggle-volume-rendering");
   const volumePanel = byId("volume-rendering");
   let volumeRenderJob;
+  const volumeLogKey = "pacsman-3d-diagnostics-v1";
+  const volumeLogButton = byId("download-3d-log");
+  let volumeLog = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem(volumeLogKey));
+    if (Array.isArray(saved)) volumeLog = saved.slice(-150);
+  } catch {
+    // The current session can still capture a log if storage is unavailable.
+  }
+  volumeLogButton.hidden = !volumeLog.length;
+  function recordVolumeEvent(event, details = {}) {
+    volumeLog.push({ time: new Date().toISOString(), event, ...details });
+    if (volumeLog.length > 150) volumeLog.shift();
+    try { localStorage.setItem(volumeLogKey, JSON.stringify(volumeLog)); } catch {}
+    volumeLogButton.hidden = false;
+  }
+  volumeLogButton.onclick = () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, events: volumeLog }, null, 2)],
+      { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "pacsman-3d-log.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   function exitVolumeRendering() {
+    if (volumeRenderJob) recordVolumeEvent("3d-exit");
     volumeRenderJob?.dispose?.();
     volumeRenderJob = null;
     volumePanel.hidden = true;
@@ -125,6 +151,7 @@ function start() {
     const source = volume;
     const job = {};
     volumeRenderJob = job;
+    recordVolumeEvent("3d-open", { build: "3d-diagnostics" });
     volumePanel.hidden = false;
     volumeButton.setAttribute("aria-pressed", "true");
     const status = volumePanel.querySelector(".volume-status");
@@ -133,9 +160,10 @@ function start() {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (volumeRenderJob !== job) return;
     try {
-      job.dispose = createVolumeRenderer(volumePanel, source);
+      job.dispose = createVolumeRenderer(volumePanel, source, recordVolumeEvent);
       status.textContent = "";
     } catch (error) {
+      recordVolumeEvent("3d-init-failed");
       status.textContent = error.message || "Could not open the 3D volume.";
     }
   };

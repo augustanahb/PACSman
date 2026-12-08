@@ -149,7 +149,8 @@ function drawOrientationCube(canvas, right, up, camera) {
   }
 }
 
-function createVolumeRenderer(panel, volume) {
+function createVolumeRenderer(panel, volume, log) {
+  const setupStarted = performance.now();
   // A fresh canvas releases the previous series' WebGL resources on mode exit.
   const canvas = document.createElement("canvas");
   canvas.className = "volume-canvas";
@@ -158,9 +159,13 @@ function createVolumeRenderer(panel, volume) {
   canvas.title = "Left-drag to rotate. Middle + left-drag to pan. Middle + right-drag or scroll to zoom. Middle-drag up to increase opacity. Ctrl-drag to adjust threshold.";
   panel.querySelector(".volume-canvas").replaceWith(canvas);
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false });
-  if (!gl) throw Error("3D mode requires WebGL 2.");
+  if (!gl) {
+    log("webgl-unavailable");
+    throw Error("3D mode requires WebGL 2.");
+  }
   let program, texture, exclusionTexture;
   try {
+    log("webgl-ready", { maxTexture3D: gl.getParameter(gl.MAX_3D_TEXTURE_SIZE) });
     program = volumeProgram(gl);
     const { cols, rows, spacing, dz, axes } = volume.geometry;
     const limit = Math.min(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE), 512);
@@ -175,10 +180,12 @@ function createVolumeRenderer(panel, volume) {
       texture = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_3D, texture);
       gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R16F, ...dimensions);
-      if (gl.getError() === gl.NO_ERROR) {
+      const error = gl.getError();
+      if (error === gl.NO_ERROR) {
         size = dimensions;
         break;
       }
+      log("texture-allocation-error", { code: error, budgetMiB: budget });
       gl.deleteTexture(texture);
       if (textureBytes <= budget * 1024 * 1024 && textureBytes <= 96 * 1024 * 1024) break;
     }
@@ -202,7 +209,12 @@ function createVolumeRenderer(panel, volume) {
       }
       gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, z, nx, ny, 1, gl.RED, gl.FLOAT, slab);
     }
-    if (gl.getError() !== gl.NO_ERROR) throw Error("The graphics device could not load this CT volume.");
+    const uploadError = gl.getError();
+    if (uploadError !== gl.NO_ERROR) {
+      log("texture-upload-error", { code: uploadError });
+      throw Error("The graphics device could not load this CT volume.");
+    }
+    log("texture-ready", { allocatedMiB: Math.round(nx * ny * nz * 2 / 1048576), setupMs: Math.round(performance.now() - setupStarted) });
     const maskSize = 512;
     const mask = document.createElement("canvas");
     mask.width = mask.height = maskSize;
@@ -347,7 +359,11 @@ function createVolumeRenderer(panel, volume) {
       exclusions.push(layer);
       updateExclusions();
     }
+    let previousFrameAt = 0;
+    let lastSample = -Infinity;
+    let previousQuality;
     function render(now) {
+      const started = performance.now();
       frame = 0;
       const width = canvas.clientWidth, height = canvas.clientHeight;
       if (!width || !height) return;
@@ -365,7 +381,8 @@ function createVolumeRenderer(panel, volume) {
         }
         lastFrame = now;
       }
-      const level = qualityLevels[quality.value === "auto" ? autoLevels[autoLevel] : quality.value];
+      const effectiveQuality = quality.value === "auto" ? autoLevels[autoLevel] : quality.value;
+      const level = qualityLevels[effectiveQuality];
       const resolution = Math.min(1, level.pixels / Math.max(width, height));
       const targetWidth = Math.max(1, Math.round(width * resolution));
       const targetHeight = Math.max(1, Math.round(height * resolution));
@@ -391,6 +408,20 @@ function createVolumeRenderer(panel, volume) {
       }
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       if (!gl.isContextLost()) canvas.classList.add("is-rendered");
+      const qualityChanged = previousQuality !== effectiveQuality;
+      if (qualityChanged || started - lastSample >= 1000) {
+        const code = gl.getError();
+        if (code !== gl.NO_ERROR) log("webgl-draw-error", { code });
+        log(qualityChanged ? "3d-render-quality" : "3d-frame", {
+          quality: quality.value, effectiveQuality, width: targetWidth, height: targetHeight,
+          frameGapMs: previousFrameAt ? Math.round(started - previousFrameAt) : null,
+          queueMs: Math.round(started - frameRequested), submitMs: Math.round(performance.now() - started),
+          contextLost: gl.isContextLost(),
+        });
+        lastSample = started;
+        previousQuality = effectiveQuality;
+      }
+      previousFrameAt = started;
       if (outline.width !== width) outline.width = width;
       if (outline.height !== height) outline.height = height;
       drawOutline();
@@ -403,7 +434,11 @@ function createVolumeRenderer(panel, volume) {
     }
     const observer = new ResizeObserver(schedule);
     observer.observe(canvas);
-    canvas.addEventListener("webglcontextlost", () => canvas.classList.remove("is-rendered"), options);
+    canvas.addEventListener("webglcontextlost", () => {
+      canvas.classList.remove("is-rendered");
+      log("webgl-context-lost");
+      panel.querySelector(".volume-status").textContent = "3D graphics context lost. Download the 3D log from the sidebar.";
+    }, options);
     preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
     opacity.addEventListener("input", schedule, options);
     quality.addEventListener("change", () => {
