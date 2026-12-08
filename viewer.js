@@ -3517,6 +3517,47 @@ function start() {
     updateControls(!!core.getImage(activeSurface));
   };
 
+  function drawViewportScale(context, surface, width, height) {
+    if (width < 100 || height < 115 || !surface.classList.contains("has-image")) return;
+    const image = core.getEnabledElements().find(entry => entry.element === surface)?.image;
+    if (!image) return;
+    const grid = gridPanes.get(surface.id);
+    const resliced = grid ? comparison?.byPane.get(grid)?.oblique : oblique;
+    const spacing = resliced ? [image.rowPixelSpacing, image.columnPixelSpacing] : spacingFor(surface);
+    if (!spacing || spacing.length !== 2 || !spacing.every(value => Number.isFinite(value) && value > 0)) return;
+    const rect = surface.getBoundingClientRect();
+    const x = rect.left + window.scrollX, y = rect.top + window.scrollY;
+    const a = core.pageToPixel(surface, x, y);
+    const b = core.pageToPixel(surface, x, y + 100);
+    const mmPerPixel = Math.hypot((b.x - a.x) * spacing[1], (b.y - a.y) * spacing[0]) / 100;
+    if (!Number.isFinite(mmPerPixel) || mmPerPixel <= 0) return;
+    const maxLength = height * .48 * mmPerPixel;
+    const cm = [.1, .2, .3, .5, 1, 2, 3, 5, 10, 15, 20, 30, 50, 100, 150, 200]
+      .findLast(length => length * 10 <= maxLength);
+    if (!cm) return;
+    const length = cm * 10 / mmPerPixel;
+    const edge = width - 9.5, top = (height - length) / 2;
+    const ticks = length > 125 ? 20 : length > 75 ? 10 : 5;
+    context.save();
+    context.strokeStyle = context.fillStyle = "#ffd18a";
+    context.shadowColor = "#000";
+    context.shadowBlur = 3;
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(edge, top);
+    context.lineTo(edge, top + length);
+    for (let i = 0; i <= ticks; i++) {
+      const offset = top + i * length / ticks;
+      context.moveTo(edge, offset);
+      context.lineTo(edge - (i === 0 || i === ticks || i % 5 === 0 ? 10 : 5), offset);
+    }
+    context.stroke();
+    context.font = "11px system-ui";
+    context.textAlign = "right";
+    context.fillText(cm + " cm", edge, top + length + 15);
+    context.restore();
+  }
+
   function drawMeasurementLeader(context, anchor, x, y, width, color) {
     const endX = Math.max(x, Math.min(anchor.x, x + width));
     const endY = Math.max(y, Math.min(anchor.y, y + 18));
@@ -3541,6 +3582,7 @@ function start() {
     context.clearRect(0, 0, width, height);
     drawCrosshair(context, surface, width, height);
     drawComparisonReference(context, surface, width, height);
+    drawViewportScale(context, surface, width, height);
     const key = measureKey(surface);
     const lines = measurements.get(key) || [];
     const labels = [];
