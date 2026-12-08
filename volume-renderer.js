@@ -17,7 +17,7 @@ uniform sampler3D voxels;
 uniform vec3 extent, signs, camera, right, up, normalStep;
 uniform vec2 viewportScale, pan;
 uniform int preset;
-uniform float opacity, cut, thresholdShift, stepSize;
+uniform float opacity, thresholdShift, stepSize;
 
 float sampleHu(vec3 p) {
   return texture(voxels, clamp(p / extent * signs + 0.5, 0.0, 1.0)).r;
@@ -25,18 +25,8 @@ float sampleHu(vec3 p) {
 
 vec4 material(float hu) {
   hu -= thresholdShift;
-  if (preset == 4) {
-    float mineral = smoothstep(280., 660., hu);
-    float gray = mix(.40, .73, smoothstep(-500.,230.,hu));
-    vec3 tissue = vec3(mix(gray, .98, mineral));
-    float support = smoothstep(-940.,-300.,hu) * .015;
-    float soft = smoothstep(-110.,90.,hu) * .025;
-    float enhanced = smoothstep(95.,260.,hu) * .065;
-    float bone = smoothstep(255.,620.,hu) * .64;
-    return vec4(tissue, mix(support + soft + enhanced, bone, mineral));
-  }
   if (preset == 0) return vec4(mix(vec3(.77,.70,.58),vec3(1.,.97,.88),
-    smoothstep(350.,900.,hu)), smoothstep(230.,480.,hu) * .49);
+    smoothstep(350.,900.,hu)), smoothstep(210.,430.,hu) * .96);
   if (preset == 1) return vec4(mix(vec3(.65,.32,.23),vec3(.98,.78,.60),
     smoothstep(10.,300.,hu)), smoothstep(-90.,110.,hu) * (1.0-smoothstep(250.,600.,hu)) * .12);
   if (preset == 3) return vec4(mix(vec3(.97,.37,.26),vec3(1.,.91,.75),
@@ -55,7 +45,6 @@ void main() {
   vec3 near = min(a,b), far = max(a,b);
   float enter = max(max(near.x,near.y),near.z);
   float leave = min(min(far.x,far.y),far.z);
-  enter = max(enter, 2.0 + (cut - .5) * dot(abs(camera), extent));
   vec4 accum = vec4(0.0);
   if (leave > enter) {
     // Offset neighbouring rays within one sample so they do not all
@@ -65,11 +54,8 @@ void main() {
       float t = enter + (float(i) + phase) * stepSize;
       if (t >= leave || accum.a > .985) break;
       vec3 p = origin + ray * t;
-      float hu = sampleHu(p);
-      vec4 m = material(hu);
-      float gain = preset == 4 ? mix(pow(opacity, 1.35), sqrt(opacity),
-        smoothstep(280., 660., hu - thresholdShift)) : opacity;
-      m.a = 1.0 - pow(1.0 - m.a, gain * stepSize / .004);
+      vec4 m = material(sampleHu(p));
+      m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
       if (m.a < .002) continue;
       vec3 dx = vec3(normalStep.x,0.,0.), dy = vec3(0.,normalStep.y,0.), dz = vec3(0.,0.,normalStep.z);
       vec3 gradient = vec3(sampleHu(p+dx)-sampleHu(p-dx),
@@ -197,7 +183,7 @@ function createVolumeRenderer(panel, volume) {
     if (gl.getError() !== gl.NO_ERROR) throw Error("The graphics device could not load this CT volume.");
     gl.useProgram(program);
     const uniform = Object.fromEntries(["extent","signs","camera","right","up","viewportScale","pan","normalStep","preset",
-      "opacity","cut","thresholdShift","stepSize"]
+      "opacity","thresholdShift","stepSize"]
       .map(name => [name, gl.getUniformLocation(program, name)]));
     gl.uniform3fv(uniform.extent, extent);
     gl.uniform3f(uniform.signs, Math.sign(axes[0]), Math.sign(axes[4]), 1);
@@ -210,7 +196,14 @@ function createVolumeRenderer(panel, volume) {
     let thresholdShift = 0;
     const preset = panel.querySelector("#volume-preset");
     const opacity = panel.querySelector("#volume-opacity");
-    const cut = panel.querySelector("#volume-cut");
+    const viewMenu = panel.querySelector(".volume-view-menu");
+    const viewTrigger = viewMenu.querySelector("summary");
+    const viewButtons = viewMenu.querySelectorAll("[data-volume-view]");
+    const selectViewButton = name => {
+      viewButtons.forEach(button => button.setAttribute("aria-pressed", button.dataset.volumeView === name));
+    };
+    viewMenu.open = false;
+    selectViewButton("anterior");
     const views = {
       anterior: [-Math.PI / 2, 0], posterior: [Math.PI / 2, 0],
       right: [Math.PI, 0], left: [0, 0],
@@ -239,7 +232,6 @@ function createVolumeRenderer(panel, volume) {
       gl.uniform2f(uniform.pan, panX, panY);
       gl.uniform1i(uniform.preset, Number(preset.value));
       gl.uniform1f(uniform.opacity, Number(opacity.value));
-      gl.uniform1f(uniform.cut, Number(cut.value));
       gl.uniform1f(uniform.thresholdShift, thresholdShift);
       gl.uniform1f(uniform.stepSize, fineStep);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -252,13 +244,23 @@ function createVolumeRenderer(panel, volume) {
     observer.observe(canvas);
     preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
     opacity.addEventListener("input", schedule, options);
-    cut.addEventListener("input", schedule, options);
-    for (const button of panel.querySelectorAll("[data-volume-view]")) {
+    for (const button of viewButtons) {
       button.addEventListener("click", () => {
         [azimuth, elevation] = views[button.dataset.volumeView];
+        selectViewButton(button.dataset.volumeView);
+        viewMenu.open = false;
+        viewTrigger.focus();
         schedule();
       }, options);
     }
+    viewMenu.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !viewMenu.open) return;
+      viewMenu.open = false;
+      viewTrigger.focus();
+    }, options);
+    document.addEventListener("pointerdown", event => {
+      if (viewMenu.open && !viewMenu.contains(event.target)) viewMenu.open = false;
+    }, options);
     canvas.addEventListener("pointerdown", event => {
       if (event.button < 0 || event.button > 2) return;
       event.preventDefault();
@@ -281,6 +283,7 @@ function createVolumeRenderer(panel, volume) {
       } else {
         azimuth -= dx * .009;
         elevation = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, elevation + dy * .009));
+        if (dx || dy) selectViewButton(null);
       }
       pointer.x = event.clientX;
       pointer.y = event.clientY;
@@ -296,6 +299,7 @@ function createVolumeRenderer(panel, volume) {
     canvas.addEventListener("keydown", event => {
       if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "=", "-"].includes(event.key)) return;
       event.preventDefault();
+      if (event.key.startsWith("Arrow")) selectViewButton(null);
       if (event.key === "ArrowLeft") azimuth += .12;
       if (event.key === "ArrowRight") azimuth -= .12;
       if (event.key === "ArrowUp") elevation = Math.min(Math.PI / 2, elevation + .12);
