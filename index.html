@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/svg+xml" href="./pacsman-icon.svg">
-<link rel="stylesheet" href="./style.css?v=3d-cutaway">
+<link rel="stylesheet" href="./style.css?v=3d-controls-guide">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
@@ -279,6 +279,15 @@
     </div>
     </div>
     <canvas class="volume-orientation" width="156" height="156" aria-label="Patient orientation"></canvas>
+    <aside class="volume-control-guide" aria-label="3D controls">
+      <strong>3D controls</strong>
+      <dl>
+        <dt>Rotate</dt><dd>Left-drag</dd>
+        <dt>Pan</dt><dd>Middle + left-drag</dd>
+        <dt>Zoom</dt><dd>Wheel or middle + right-drag</dd>
+        <dt>Tissue threshold</dt><dd>Middle-drag left or right</dd>
+      </dl>
+    </aside>
     <p class="volume-status" role="status"></p>
   </section>
   <section class="pane pane-main" data-plane="axial">
