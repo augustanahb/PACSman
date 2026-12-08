@@ -3517,6 +3517,21 @@ function start() {
     updateControls(!!core.getImage(activeSurface));
   };
 
+  function drawMeasurementLeader(context, anchor, x, y, width, color) {
+    const endX = Math.max(x, Math.min(anchor.x, x + width));
+    const endY = Math.max(y, Math.min(anchor.y, y + 18));
+    if (Math.hypot(endX - anchor.x, endY - anchor.y) < 5) return;
+    context.save();
+    context.strokeStyle = color;
+    context.lineWidth = 1.25;
+    context.setLineDash([4, 3]);
+    context.beginPath();
+    context.moveTo(anchor.x, anchor.y);
+    context.lineTo(endX, endY);
+    context.stroke();
+    context.restore();
+  }
+
   function drawMeasurements(surface) {
     const overlay = surface.closest(".pane").querySelector(".measurement");
     const { clientWidth: width, clientHeight: height } = surface;
@@ -3540,10 +3555,12 @@ function start() {
       context.strokeStyle = green;
       const a = nativeToCanvas(surface, line.start);
       const b = nativeToCanvas(surface, line.end);
+      let anchor = b;
       context.beginPath();
       let text;
       if (line.kind === "ellipse") {
         const { x, y, rx, ry } = ellipseBounds(line);
+        anchor = nativeToCanvas(surface, { x: x + rx, y });
         for (let i = 0; i <= 48; i++) {
           const angle = i * Math.PI / 24;
           const p = nativeToCanvas(surface, { x: x + rx * Math.cos(angle), y: y + ry * Math.sin(angle) });
@@ -3570,6 +3587,7 @@ function start() {
       const labelX = Math.max(0, Math.min(baseX + (line.labelOffset?.x ?? 0), width - labelWidth));
       const labelY = Math.max(0, Math.min(baseY + (line.labelOffset?.y ?? 0), height - 18));
       if (line !== draft) labels.push({ line, field: "labelOffset", x: labelX, y: labelY, width: labelWidth, baseX, baseY });
+      if (line.labelOffset) drawMeasurementLeader(context, anchor, labelX, labelY, labelWidth, selected ? "#f4c662" : green);
       context.fillRect(labelX, labelY, labelWidth, 18);
       context.fillStyle = selected ? "#17120a" : green;
       context.fillText(text, labelX + 4, labelY + 13);
@@ -3582,6 +3600,7 @@ function start() {
         const volumeY = Math.max(0, Math.min(volumeBaseY + (line.volumeOffset?.y ?? 0), height - 18));
         labels.push({ line, field: "volumeOffset", x: volumeX, y: volumeY, width: volumeWidth,
           baseX: labelX, baseY: volumeBaseY });
+        if (line.volumeOffset) drawMeasurementLeader(context, anchor, volumeX, volumeY, volumeWidth, green);
         context.fillStyle = "#111720";
         context.fillRect(volumeX, volumeY, volumeWidth, 18);
         context.fillStyle = green;
