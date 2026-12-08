@@ -392,3 +392,8 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
 .imaging-surface[data-enhance] .cornerstone-canvas { filter: var(--enhancement-filter); }
 
 :root:has(#toggle-annotations[aria-pressed="false"]) :is(.viewport-patient, .viewport-study, .viewport-enhancement) { display: none; }
+
+#toggle-annotations { color: var(--muted); background: var(--control); border-color: #474747; }
+#toggle-annotations:hover { border-color: var(--accent); }
+#toggle-annotations[aria-pressed="true"] .annotation-slash { display: none; }
+#toggle-annotations .annotation-slash path:first-child { stroke: var(--control); stroke-width: 4.5; }
