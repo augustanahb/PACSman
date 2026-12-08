@@ -4106,7 +4106,7 @@ function start() {
         const vertical = Math.abs(event.clientY - dragging.start.y);
         if (!dragging.dragIntent && Math.hypot(horizontal, vertical) >= 8) {
           const inPane = document.elementFromPoint(event.clientX, event.clientY)?.closest(".pane") === pane;
-          dragging.dragIntent = !comparison && inPane && vertical >= horizontal * 3 ? "zoom" : "swap";
+          dragging.dragIntent = !dragging.startEvent.shiftKey && inPane && vertical >= horizontal * 3 ? "zoom" : "swap";
           return;
         }
         if (dragging.dragIntent === "zoom") {
