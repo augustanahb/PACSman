@@ -1,5 +1,31 @@
 "use strict";
 
+/*
+ * Bone transfer points and headlight shading adapted from SYNChrotron.
+ * https://github.com/jpchanmd/SYNChrotron
+ *
+ * MIT License
+ * Copyright (c) 2026 jpchanmd
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
 const maxVolumeExclusions = 8;
 
 const volumeVertexShader = `#version 300 es
@@ -24,7 +50,7 @@ uniform int includeMasks[${maxVolumeExclusions}];
 uniform vec3 extent, signs, camera, right, up, normalStep;
 uniform vec2 viewportScale, pan;
 uniform int preset;
-uniform float opacity, thresholdShift, stepSize;
+uniform float opacity, thresholdShift, stepSize, boneReferenceStep;
 
 float sampleHu(vec3 p) {
   return texture(voxels, clamp(p / extent * signs + 0.5, 0.0, 1.0)).r;
@@ -32,8 +58,16 @@ float sampleHu(vec3 p) {
 
 vec4 material(float hu) {
   hu -= thresholdShift;
-  if (preset == 0) return vec4(mix(vec3(.77,.70,.58),vec3(1.,.97,.88),
-    smoothstep(350.,900.,hu)), smoothstep(210.,430.,hu) * .96);
+  if (preset == 0) {
+    if (hu <= 180.0) return vec4(0.0);
+    const vec4 onset = vec4(190.0, 130.0, 90.0, 0.0);
+    const vec4 lightBone = vec4(225.0, 195.0, 150.0, 76.5);
+    const vec4 denseBone = vec4(240.0, 230.0, 210.0, 178.5);
+    const vec4 corticalBone = vec4(255.0, 255.0, 250.0, 229.5);
+    if (hu < 260.0) return mix(onset, lightBone, (hu - 180.0) / 80.0) / 255.0;
+    if (hu < 500.0) return mix(lightBone, denseBone, (hu - 260.0) / 240.0) / 255.0;
+    return mix(denseBone, corticalBone, clamp((hu - 500.0) / 1000.0, 0.0, 1.0)) / 255.0;
+  }
   if (preset == 1) return vec4(mix(vec3(.65,.32,.23),vec3(.98,.78,.60),
     smoothstep(10.,300.,hu)), smoothstep(-90.,110.,hu) * (1.0-smoothstep(250.,600.,hu)) * .12);
   if (preset == 3) return vec4(mix(vec3(.97,.37,.26),vec3(1.,.91,.75),
@@ -77,17 +111,29 @@ void main() {
       vec3 p = origin + ray * t;
       vec4 m = material(sampleHu(p));
       if (m.a <= 0.0) continue;
-      m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
+      if (preset == 0) {
+        m.a = 1.0 - pow(1.0 - min(1.0, m.a * opacity), stepSize / boneReferenceStep);
+      } else {
+        m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
+      }
       if (m.a < .002) continue;
       if (isExcluded(p)) continue;
       vec3 dx = vec3(normalStep.x,0.,0.), dy = vec3(0.,normalStep.y,0.), dz = vec3(0.,0.,normalStep.z);
       vec3 gradient = vec3(sampleHu(p+dx)-sampleHu(p-dx),
         sampleHu(p+dy)-sampleHu(p-dy),sampleHu(p+dz)-sampleHu(p-dz)) / normalStep;
-      vec3 normal = normalize(-gradient + vec3(.001));
-      if (dot(normal, camera) < 0.) normal = -normal;
-      float diffuse = max(0.0, dot(normal, lamp));
-      float shine = pow(max(0.0, dot(normal, halfway)), 16.0);
-      vec3 lit = m.rgb * (.34 + .66 * diffuse) + vec3(.15 * shine);
+      vec3 lit = m.rgb;
+      if (preset == 0) {
+        if (length(gradient) > .00001) {
+          float facing = abs(dot(normalize(gradient), camera));
+          lit = m.rgb * (.28 + .72 * facing) + vec3(.3 * pow(facing, 40.0));
+        }
+      } else {
+        vec3 normal = normalize(-gradient + vec3(.001));
+        if (dot(normal, camera) < 0.) normal = -normal;
+        float diffuse = max(0.0, dot(normal, lamp));
+        float shine = pow(max(0.0, dot(normal, halfway)), 16.0);
+        lit = m.rgb * (.34 + .66 * diffuse) + vec3(.15 * shine);
+      }
       accum.rgb += (1. - accum.a) * lit * m.a;
       accum.a += (1. - accum.a) * m.a;
     }
@@ -231,7 +277,7 @@ function createVolumeRenderer(panel, volume, log) {
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.useProgram(program);
     const uniform = Object.fromEntries(["extent","signs","camera","right","up","viewportScale","pan","normalStep","preset",
-      "opacity","thresholdShift","stepSize","exclusions","exclusionCount","includeMasks[0]","exclusionX[0]","exclusionY[0]"]
+      "opacity","thresholdShift","stepSize","boneReferenceStep","exclusions","exclusionCount","includeMasks[0]","exclusionX[0]","exclusionY[0]"]
       .map(name => [name, gl.getUniformLocation(program, name)]));
     gl.uniform3fv(uniform.extent, extent);
     gl.uniform1i(uniform.exclusions, 1);
@@ -402,6 +448,7 @@ function createVolumeRenderer(panel, volume, log) {
       gl.uniform1f(uniform.opacity, Number(opacity.value));
       gl.uniform1f(uniform.thresholdShift, thresholdShift);
       gl.uniform1f(uniform.stepSize, fineStep * level.step);
+      gl.uniform1f(uniform.boneReferenceStep, Math.min(...voxel));
       gl.uniform1i(uniform.exclusionCount, exclusions.length);
       if (exclusions.length) {
         gl.uniform1iv(uniform["includeMasks[0]"], includeMasks);
