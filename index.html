@@ -5,14 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/svg+xml" href="./pacsman-icon.svg">
-<link rel="stylesheet" href="./style.css?v=patient-series-groups">
+<link rel="stylesheet" href="./style.css?v=volume-rendering">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
 <script defer src="./local-import.js?v=rigid-ct"></script>
 <script defer src="./mpr.js?v=compare-only-align"></script>
-<script defer src="./viewer.js?v=viewport-scale"></script>
+<script defer src="./volume-renderer.js?v=volume-rendering"></script>
+<script defer src="./viewer.js?v=volume-rendering"></script>
 <script defer src="./reference.js?v=apex-first"></script>
 </head>
 <body>
@@ -159,11 +160,8 @@
     </button>
     <div id="window-preset-options" role="group" aria-label="Window presets" hidden></div>
   </div>
-  <button id="zoomOut" type="button" disabled aria-label="Zoom out" title="Zoom out">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10h4m3 5 5 5m-3-10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></svg>
-  </button>
-  <button id="zoomIn" type="button" disabled aria-label="Zoom in" title="Zoom in">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10h4m-2-2v4m5 3 5 5m-3-10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></svg>
+  <button id="toggle-volume-rendering" class="shortcut-tool" type="button" disabled aria-pressed="false" aria-controls="volume-rendering" title="Toggle 3D CT rendering">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9 8-4.5M12 12 4 7.5M12 12v9"/></svg><small>3D</small>
   </button>
   <button id="invert" type="button" disabled aria-label="Invert" title="Invert">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5z"/><path d="M5 19 19 5v14z" fill="currentColor" stroke="none"/></svg>
@@ -235,6 +233,22 @@
 </section>
 <section class="viewer" aria-label="Image viewer">
 <div class="image-stage" id="drop-zone">
+  <section id="volume-rendering" aria-label="3D CT rendering" hidden>
+    <canvas class="volume-canvas"></canvas>
+    <div class="volume-toolbar">
+      <label>Preset <select id="volume-preset"><option value="0">Bone</option><option value="3">Vessels + bone</option><option value="1">Soft tissue</option><option value="2">Lungs</option></select></label>
+      <div class="volume-views" role="group" aria-label="3D preset views">
+        <button type="button" data-volume-view="anterior" aria-label="Anterior view" title="Anterior"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7 12 3l6 4v10l-6 4-6-4Z"/><path class="view-face" d="M6 7h12v10H6z"/></svg></button>
+        <button type="button" data-volume-view="posterior" aria-label="Posterior view" title="Posterior"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7 12 3l6 4v10l-6 4-6-4Z"/><path class="view-face" d="m6 7 6-4 6 4-6 4z"/></svg></button>
+        <button type="button" data-volume-view="right" aria-label="Right view" title="Right"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9Z"/><path class="view-face" d="m4 7.5 8 4.5v9l-8-4.5z"/><path d="m12 12 8-4.5"/></svg></button>
+        <button type="button" data-volume-view="left" aria-label="Left view" title="Left"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9Z"/><path class="view-face" d="m12 12 8-4.5v9L12 21z"/><path d="m4 7.5 8 4.5"/></svg></button>
+        <button type="button" data-volume-view="superior" aria-label="Superior view" title="Superior"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 8 8-5 8 5v9l-8 4-8-4z"/><path class="view-face" d="m4 8 8-5 8 5-8 5z"/><path d="M12 13v8"/></svg></button>
+        <button type="button" data-volume-view="inferior" aria-label="Inferior view" title="Inferior"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 7 8-4 8 4v9l-8 5-8-5z"/><path class="view-face" d="m4 16 8-5 8 5-8 5z"/><path d="M12 3v8"/></svg></button>
+      </div>
+    </div>
+    <canvas class="volume-orientation" width="156" height="156" aria-label="Patient orientation"></canvas>
+    <p class="volume-status" role="status"></p>
+  </section>
   <section class="pane pane-main" data-plane="axial">
     <div id="viewport" class="imaging-surface" tabindex="0" aria-label="Primary DICOM image"></div>
     <span class="plane-label" hidden>Axial</span>

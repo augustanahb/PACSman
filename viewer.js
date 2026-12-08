@@ -7,7 +7,7 @@ const status = byId("status");
 const imageStatus = byId("image-status");
 const studies = byId("studies");
 const interactionTools = ["scroll", "level", "zoom", "pan", "measure", "ellipse", "enhance"];
-const controls = [...interactionTools, "zoomOut", "zoomIn", "invert", "reset"];
+const controls = [...interactionTools, "invert", "reset"];
 const windowPresets = new Map([
   ["1", { name: "Default" }],
   ["2", { name: "Brain", center: 35, width: 70 }],
@@ -103,6 +103,42 @@ function start() {
   const syncScroll = byId("sync-scroll");
   const autoAlign = byId("auto-align");
   const alignmentStatus = byId("alignment-status");
+  const volumeButton = byId("toggle-volume-rendering");
+  const volumePanel = byId("volume-rendering");
+  let volumeRenderJob;
+
+  function exitVolumeRendering() {
+    volumeRenderJob?.dispose?.();
+    volumeRenderJob = null;
+    volumePanel.hidden = true;
+    volumeButton.setAttribute("aria-pressed", "false");
+    volumeButton.disabled = true;
+  }
+
+  volumeButton.onclick = async () => {
+    if (volumeRenderJob) {
+      exitVolumeRendering();
+      updateControls(!!core.getImage(activeSurface));
+      return;
+    }
+    if (!volume?.complete || gridLayout) return;
+    const source = volume;
+    const job = {};
+    volumeRenderJob = job;
+    volumePanel.hidden = false;
+    volumeButton.setAttribute("aria-pressed", "true");
+    const status = volumePanel.querySelector(".volume-status");
+    status.textContent = "Preparing 3D volume…";
+    updateControls(true);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (volumeRenderJob !== job) return;
+    try {
+      job.dispose = createVolumeRenderer(volumePanel, source);
+      status.textContent = "";
+    } catch (error) {
+      status.textContent = error.message || "Could not open the 3D volume.";
+    }
+  };
   const performanceLogging = new URLSearchParams(location.search).get("perf") === "1";
   const performanceLog = [];
   const performanceLogLimit = 5000;
@@ -2511,6 +2547,8 @@ function start() {
   }
 
   function updateControls(displayed) {
+    volumeButton.disabled = !volumeRenderJob && (!!gridLayout || !volume?.complete);
+    displayed &&= !volumeRenderJob;
     byId("close-study").disabled = !groups.length;
     for (const key of controls) byId(key).disabled = !displayed;
     const image = displayed ? core.getImage(activeSurface) : null;
@@ -2645,7 +2683,7 @@ function start() {
       core.enable(viewport);
       viewport.classList.remove("has-image");
       updateControls(true);
-      for (const key of ["level", "zoom", "pan", "measure", "zoomOut", "zoomIn", "invert", "reset"]) byId(key).disabled = true;
+      for (const key of ["level", "zoom", "pan", "measure", "invert", "reset"]) byId(key).disabled = true;
       imageStatus.textContent = "This slice could not be decoded. Try another slice or series.";
     }
   }
@@ -2871,6 +2909,7 @@ function start() {
   }
 
   function resetMpr() {
+    exitVolumeRendering();
     setLoading("mpr");
     alignmentStatus.textContent = "";
     volume = null;
@@ -3796,8 +3835,6 @@ function start() {
   for (const tool of interactionTools) {
     byId(tool).onclick = () => setTool(activeTool === tool ? "scroll" : tool);
   }
-  byId("zoomOut").onclick = () => zoomViewport(activeSurface, 1 / 1.2, true);
-  byId("zoomIn").onclick = () => zoomViewport(activeSurface, 1.2, true);
   byId("invert").onclick = () => changeViewport(v => { v.invert = !v.invert; });
   byId("reset").onclick = () => {
     for (const surface of surfaces) {
