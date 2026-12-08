@@ -910,11 +910,7 @@ function start() {
     resetMpr();
     localUrls.forEach((url) => URL.revokeObjectURL(url));
     localUrls = [];
-    for (const resource of warmedSeriesImages.values()) {
-      if (resource.url) URL.revokeObjectURL(resource.url);
-      if (core.imageCache.getImageLoadObject(resource.id)) core.imageCache.removeImageLoadObject(resource.id);
-    }
-    warmedSeriesImages.clear();
+    clearWarmedSeries();
     stack = [];
     stackItems = [];
     groups = [];
@@ -1288,6 +1284,10 @@ function start() {
     clearMprCache();
     clearGrid();
     resetMpr();
+    if (count >= 3) {
+      clearWarmedSeries();
+      core.imageCache.purgeCache();
+    }
     preferMpr = false;
     gridLayout = "compare" + count;
     updateLayoutChoice();
@@ -2272,6 +2272,14 @@ function start() {
       value(a, "00080018").localeCompare(value(b, "00080018")));
     const geometry = source && group.every(item => value(item, "00080060") === "CT") ? source : null;
     return { items, geometry };
+  }
+
+  function clearWarmedSeries() {
+    for (const resource of warmedSeriesImages.values()) {
+      if (resource.url) URL.revokeObjectURL(resource.url);
+      if (core.imageCache.getImageLoadObject(resource.id)) core.imageCache.removeImageLoadObject(resource.id);
+    }
+    warmedSeriesImages.clear();
   }
 
   async function loadThumbnails(previews, ticket, activeGroup, firstImage) {
