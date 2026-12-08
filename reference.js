@@ -17,6 +17,7 @@
   const references = {
     bronchopulmonary: { author: "Peter Jenvey", case: "54511", slices: 93 },
     liver: { author: "Jeffrey Hocking", case: "45972", slices: 27 },
+    hounsfield: { author: "Francis Fortin", case: "hounsfield-scale-diagram", slices: 1, file: "./hounsfield-scale.jpeg" },
   };
   const selectedReferences = new Map();
   let active;
@@ -29,10 +30,10 @@
     frame = undefined;
     if (!active || pane.hidden || displayed === current) return;
     displayed = current;
-    counter.textContent = current + " / " + active.slices;
-    image.alt = active.title + " annotated CT slice " + current;
+    counter.textContent = active.file ? "" : current + " / " + active.slices;
+    image.alt = active.file ? active.title + " diagram of CT attenuation in Hounsfield units" : active.title + " annotated CT slice " + current;
     error.hidden = true;
-    image.src = active.images.get(current)?.src ?? sliceUrl(active, current);
+    image.src = active.file ?? active.images.get(current)?.src ?? sliceUrl(active, current);
   }
 
   function sliceUrl(reference, slice) {
@@ -45,7 +46,7 @@
   function updateProgress(reference) {
     progress.max = reference.slices;
     progress.value = reference.finished;
-    loading.hidden = reference.finished === reference.slices;
+    loading.hidden = Boolean(reference.file) || reference.finished === reference.slices;
   }
 
   async function preload(reference) {
@@ -100,13 +101,15 @@
       if (active?.key !== key) {
         if (!selectedReferences.has(key)) {
           const reference = { ...references[key], key, title: choice.textContent.trim(), prefix: choice.dataset.imagePrefix };
-          reference.pending = new Set(Array.from({ length: reference.slices }, (_, index) => index + 1));
+          reference.pending = new Set(Array.from({ length: reference.file ? 0 : reference.slices }, (_, index) => index + 1));
           reference.images = new Map();
           reference.finished = 0;
           selectedReferences.set(key, reference);
         }
         active = selectedReferences.get(key);
         title.textContent = active.title;
+        stack.setAttribute("aria-label", active.file ? active.title + " diagram" :
+          "Annotated CT reference. Scroll, drag vertically, or use the arrow keys.");
         author.textContent = active.author;
         source.href = "https://radiopaedia.org/cases/" + active.case;
         current = 1;
@@ -119,12 +122,12 @@
   image.addEventListener("load", () => { error.hidden = true; });
   image.addEventListener("error", () => { error.hidden = false; });
   stack.addEventListener("wheel", event => {
-    if (!event.deltaY || event.ctrlKey) return;
+    if (active?.file || !event.deltaY || event.ctrlKey) return;
     event.preventDefault();
     step(Math.sign(event.deltaY));
   }, { passive: false });
   stack.addEventListener("pointerdown", event => {
-    if (event.button !== 0 || drag) return;
+    if (active?.file || event.button !== 0 || drag) return;
     stack.setPointerCapture(event.pointerId);
     drag = { id: event.pointerId, y: event.clientY };
   });
@@ -139,6 +142,7 @@
     if (drag?.id === event.pointerId) drag = undefined;
   });
   stack.addEventListener("keydown", event => {
+    if (!active || (active.file && event.key !== "Escape")) return;
     const delta = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10, Home: -active.slices, End: active.slices }[event.key];
     if (!delta && event.key !== "Escape") return;
     event.preventDefault();
