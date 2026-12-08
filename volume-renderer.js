@@ -361,6 +361,7 @@ function createVolumeRenderer(panel, volume) {
         gl.uniform4fv(uniform["exclusionY[0]"], exclusionY);
       }
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (!gl.isContextLost()) canvas.classList.add("is-rendered");
       if (outline.width !== width) outline.width = width;
       if (outline.height !== height) outline.height = height;
       drawOutline();
@@ -371,6 +372,7 @@ function createVolumeRenderer(panel, volume) {
     }
     const observer = new ResizeObserver(schedule);
     observer.observe(canvas);
+    canvas.addEventListener("webglcontextlost", () => canvas.classList.remove("is-rendered"), options);
     preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
     opacity.addEventListener("input", schedule, options);
     excludeButton.addEventListener("click", () => { excluding = !excluding; updateExclusions(); }, options);
@@ -491,6 +493,7 @@ function createVolumeRenderer(panel, volume) {
     }, options);
     updateExclusions();
     return () => {
+      canvas.classList.remove("is-rendered");
       events.abort();
       observer.disconnect();
       cancelAnimationFrame(frame);
