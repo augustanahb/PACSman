@@ -1,7 +1,7 @@
 "use strict";
 
 /*
- * Bone transfer points, ray jitter, and headlight shading adapted from SYNChrotron.
+ * Bone and vessel transfer points, ray jitter, and headlight shading adapted from SYNChrotron.
  * https://github.com/jpchanmd/SYNChrotron
  *
  * MIT License
@@ -68,28 +68,25 @@ vec4 boneMaterial(float hu) {
   return mix(denseBone, corticalBone, clamp((hu - 500.0) / 1000.0, 0.0, 1.0)) / 255.0;
 }
 
+// SYNChrotron's Vessels + bone transfer points, interpolated directly in HU.
+vec4 vascularMaterial(float hu) {
+  if (hu <= 160.0) return vec4(0.0);
+  const vec4 onset = vec4(150.0, 25.0, 20.0, 0.0);
+  const vec4 vessel = vec4(215.0, 60.0, 45.0, 102.0);
+  const vec4 dense = vec4(245.0, 215.0, 195.0, 191.25);
+  const vec4 cortical = vec4(255.0, 255.0, 250.0, 229.5);
+  if (hu < 260.0) return mix(onset, vessel, (hu - 160.0) / 100.0) / 255.0;
+  if (hu < 450.0) return mix(vessel, dense, (hu - 260.0) / 190.0) / 255.0;
+  return mix(dense, cortical, clamp((hu - 450.0) / 1050.0, 0.0, 1.0)) / 255.0;
+}
+
 vec4 material(float hu) {
   hu -= preset == 4 ? max(0.0, thresholdShift) : thresholdShift;
   if (preset == 4) return boneMaterial(hu);
-  if (preset == 0 || preset == 3) {
-    // Contrast enhancement occupies a separate HU band from dense bone.
-    vec4 bone = boneMaterial(hu);
-    float vesselStrength = mix(.13, .46, smoothstep(1.0, 2.2, opacity));
-    float vesselThreshold = mix(100.0, 73.0, smoothstep(1.0, 2.2, opacity));
-    float vessel = smoothstep(vesselThreshold, 165.0, hu) *
-      (1.0 - smoothstep(310.0, 480.0, hu)) * vesselStrength;
-    float boneShare = smoothstep(260.0, 460.0, hu);
-    bone.a *= boneShare;
-    vec3 vesselColor = mix(vec3(.75,.07,.035), vec3(1.,.33,.12), smoothstep(150.0, 300.0, hu));
-    float skin = 0.0;
-    if (preset == 0 && !hasCutaway) {
-      float reveal = smoothstep(2.1, 3.0, opacity);
-      skin = smoothstep(-100.0, 40.0, hu) *
-        (1.0 - smoothstep(95.0, 150.0, hu)) * reveal * .022;
-    }
-    float alpha = bone.a + vessel + skin;
-    vec3 rgb = (bone.rgb * bone.a + vesselColor * vessel + vec3(.78,.60,.46) * skin) / max(alpha, .0001);
-    return vec4(rgb, min(alpha, 1.0));
+  if (preset == 3) return vascularMaterial(hu);
+  if (preset == 0) {
+    float skinReveal = hasCutaway ? 0.0 : smoothstep(1.1, 3.0, opacity);
+    return boneMaterial(hu + mix(65.0, 310.0, skinReveal));
   }
   if (preset == 1) return vec4(mix(vec3(.65,.32,.23),vec3(.98,.78,.60),
     smoothstep(10.,300.,hu)), smoothstep(-90.,110.,hu) * (1.0-smoothstep(250.,600.,hu)) * .12);
@@ -146,9 +143,7 @@ void main() {
       if (preset == 0 || preset == 3 || preset == 4) {
         if (length(gradient) > .00001) {
           float facing = abs(dot(normalize(gradient), camera));
-          float vesselTint = smoothstep(.28, .60, m.r - m.g);
-          lit = m.rgb * mix(.28 + .72 * facing, .65 + .35 * facing, vesselTint) +
-            vec3(.3 * (1.0 - vesselTint) * pow(facing, 40.0));
+          lit = m.rgb * (.28 + .72 * facing) + vec3(.3 * pow(facing, 40.0));
         }
       } else {
         vec3 normal = normalize(-gradient + vec3(.001));
