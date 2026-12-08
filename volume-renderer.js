@@ -1,7 +1,7 @@
 "use strict";
 
 /*
- * Bone transfer points and headlight shading adapted from SYNChrotron.
+ * Bone transfer points, ray jitter, and headlight shading adapted from SYNChrotron.
  * https://github.com/jpchanmd/SYNChrotron
  *
  * MIT License
@@ -102,10 +102,10 @@ void main() {
   if (leave > enter) {
     // Offset neighbouring rays within one sample so they do not all
     // cross the bone surface on the same set of depth planes.
-    float phase = fract(dot(gl_FragCoord.xy, vec2(.754877666, .569840296)));
+    float phase = fract(sin(dot(screen, vec2(12.9898, 78.233))) * 43758.5453);
     vec3 lamp = normalize(camera + right * .27 + up * .4);
     vec3 halfway = normalize(camera + lamp);
-    for (int i = 0; i < 2048; ++i) {
+    for (int i = 0; i < 4000; ++i) {
       float t = enter + (float(i) + phase) * stepSize;
       if (t >= leave || accum.a > .985) break;
       vec3 p = origin + ray * t;
@@ -245,17 +245,31 @@ function createVolumeRenderer(panel, volume, log) {
     const physical = [cols * spacing[1], rows * spacing[0], volume.depth * dz];
     const extent = physical.map(length => length / Math.max(...physical));
     const [nx, ny, nz] = size;
-    const slab = new Float32Array(nx * ny);
+    // Sample at the center of each output texel. Interpolating here avoids
+    // periodic skipped columns/rows before WebGL's own trilinear sampling.
+    const sampleAxis = (input, output) => Array.from({ length: output }, (_, index) => {
+      const position = Math.max(0, Math.min(input - 1, (index + .5) * input / output - .5));
+      const lo = Math.floor(position);
+      return { lo, hi: Math.min(input - 1, lo + 1), fraction: position - lo };
+    });
+    const xs = sampleAxis(cols, nx), ys = sampleAxis(rows, ny);
+    const half = typeof Float16Array === "function";
+    const slab = half ? new Float16Array(nx * ny) : new Float32Array(nx * ny);
+    const upload = half ? new Uint16Array(slab.buffer) : slab;
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     for (let z = 0; z < nz; z++) {
       const source = volume.slices[Math.min(volume.depth - 1, Math.floor((z + .5) * volume.depth / nz))];
+      const { pixels, slope, intercept } = source;
       for (let y = 0; y < ny; y++) {
-        const row = Math.min(rows - 1, Math.floor((y + .5) * rows / ny)) * cols;
+        const row = ys[y].lo * cols, nextRow = ys[y].hi * cols, fy = ys[y].fraction;
         for (let x = 0; x < nx; x++) {
-          const index = row + Math.min(cols - 1, Math.floor((x + .5) * cols / nx));
-          slab[y * nx + x] = source.pixels[index] * source.slope + source.intercept;
+          const { lo, hi, fraction } = xs[x];
+          const top = pixels[row + lo] + (pixels[row + hi] - pixels[row + lo]) * fraction;
+          const bottom = pixels[nextRow + lo] + (pixels[nextRow + hi] - pixels[nextRow + lo]) * fraction;
+          slab[y * nx + x] = (top + (bottom - top) * fy) * slope + intercept;
         }
       }
-      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, z, nx, ny, 1, gl.RED, gl.FLOAT, slab);
+      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, z, nx, ny, 1, gl.RED, half ? gl.HALF_FLOAT : gl.FLOAT, upload);
     }
     const uploadError = gl.getError();
     if (uploadError !== gl.NO_ERROR) {
@@ -285,7 +299,8 @@ function createVolumeRenderer(panel, volume, log) {
     const voxel = extent.map((length, axis) => length / size[axis]);
     const radius = 1.35 * voxel.slice().sort((a, b) => a - b)[1];
     gl.uniform3fv(uniform.normalStep, voxel.map(value => Math.max(radius, value)));
-    const fineStep = Math.max(Math.hypot(...extent) / 2048, Math.min(...voxel) * .5);
+    const referenceStep = Math.min(...voxel);
+    const fineStep = Math.max(Math.hypot(...extent) / 4000, referenceStep * .5, .15 / Math.max(...physical));
     const orientation = panel.querySelector(".volume-orientation");
     let azimuth = -Math.PI / 2, elevation = 0, zoom = 1, panX = 0, panY = 0, frame = 0, pointer;
     let thresholdShift = 0;
@@ -448,7 +463,7 @@ function createVolumeRenderer(panel, volume, log) {
       gl.uniform1f(uniform.opacity, Number(opacity.value));
       gl.uniform1f(uniform.thresholdShift, thresholdShift);
       gl.uniform1f(uniform.stepSize, fineStep * level.step);
-      gl.uniform1f(uniform.boneReferenceStep, Math.min(...voxel));
+      gl.uniform1f(uniform.boneReferenceStep, referenceStep);
       gl.uniform1i(uniform.exclusionCount, exclusions.length);
       if (exclusions.length) {
         gl.uniform1iv(uniform["includeMasks[0]"], includeMasks);
