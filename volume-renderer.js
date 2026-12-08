@@ -60,7 +60,10 @@ vec4 material(float hu) {
   hu -= preset == 4 ? max(0.0, thresholdShift) : thresholdShift;
   if (preset == 0 || preset == 4) {
     // Fade in lower-attenuation tissue as opacity rises above its default.
-    if (preset == 0) hu += 310.0 * smoothstep(1.1, 3.0, opacity);
+    if (preset == 0) {
+      float skinReveal = smoothstep(1.1, 3.0, opacity);
+      hu += mix(65.0, 310.0, skinReveal);
+    }
     if (hu <= 180.0) return vec4(0.0);
     const vec4 onset = vec4(190.0, 130.0, 90.0, 0.0);
     const vec4 lightBone = vec4(225.0, 195.0, 150.0, 76.5);
