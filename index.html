@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/svg+xml" href="./pacsman-icon.svg">
-<link rel="stylesheet" href="./style.css?v=3d-tool-layout">
+<link rel="stylesheet" href="./style.css?v=3d-shapes">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
 <script defer src="./local-import.js?v=rigid-ct"></script>
 <script defer src="./mpr.js?v=compare-only-align"></script>
-<script defer src="./volume-renderer.js?v=3d-freehand"></script>
+<script defer src="./volume-renderer.js?v=3d-shapes"></script>
 <script defer src="./viewer.js?v=volume-rendering"></script>
 <script defer src="./reference.js?v=apex-first"></script>
 </head>
@@ -252,13 +252,23 @@
       </details>
       <label>Opacity <input id="volume-opacity" type="range" min="0.1" max="3" step="0.05" value="1"></label>
     </div>
-    <div class="volume-exclusions" role="group" aria-label="3D exclusions">
-      <button id="volume-exclude" type="button" aria-pressed="false" title="Draw an outline to hide everything behind it in 3D">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 20c-5 2-10-1-10-5 0-3 2-4 4-5 4-1 1-6 6-7 4-1 8 2 8 6 0 3-2 4-4 5m-2 1 6 6m0-6-6 6"/></svg>
-        Exclude Freehand
-      </button>
-      <button id="volume-undo-exclusion" type="button" title="Undo the last 3D cutout" disabled>Undo</button>
-      <button id="volume-clear-exclusions" type="button" title="Reset all 3D cutouts" disabled>Reset</button>
+    <div class="volume-exclusions" role="group" aria-label="3D cutouts">
+      <div class="volume-mask-tools">
+        <button id="volume-exclude" type="button" aria-pressed="false" aria-label="Exclude Freehand" title="Exclude Freehand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-5 2-10-1-10-5 0-3 2-4 4-5 4-1 1-6 6-7 4-1 8 2 8 6 0 2-1 3-3 4M15 17h7"/></svg></button>
+        <details class="menu volume-mask-menu">
+          <summary aria-label="Cutout options" title="Cutout options"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary>
+          <div class="volume-views">
+            <button type="button" data-mask="exclude-freehand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-5 2-10-1-10-5 0-3 2-4 4-5 4-1 1-6 6-7 4-1 8 2 8 6 0 2-1 3-3 4M15 17h7"/></svg>Exclude freehand</button>
+            <button type="button" data-mask="include-freehand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-5 2-10-1-10-5 0-3 2-4 4-5 4-1 1-6 6-7 4-1 8 2 8 6 0 2-1 3-3 4M15 17h7m-3.5-3.5v7"/></svg>Include freehand</button>
+            <button type="button" data-mask="exclude-circle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19a8 8 0 1 1 8-8M15 17h7"/></svg>Exclude circle</button>
+            <button type="button" data-mask="include-circle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19a8 8 0 1 1 8-8M15 17h7m-3.5-3.5v7"/></svg>Include circle</button>
+            <button type="button" data-mask="exclude-rectangle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19H3V4h18v7M15 17h7"/></svg>Exclude rectangle</button>
+            <button type="button" data-mask="include-rectangle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19H3V4h18v7M15 17h7m-3.5-3.5v7"/></svg>Include rectangle</button>
+          </div>
+        </details>
+      </div>
+      <button id="volume-undo-exclusion" type="button" aria-label="Undo" title="Undo the last 3D cutout" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-4"/></svg></button>
+      <button id="volume-clear-exclusions" type="button" aria-label="Reset" title="Reset all 3D cutouts" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 7M4 5v6h6"/></svg></button>
     </div>
     </div>
     <canvas class="volume-orientation" width="156" height="156" aria-label="Patient orientation"></canvas>

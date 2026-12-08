@@ -20,6 +20,7 @@ uniform sampler3D voxels;
 uniform sampler2DArray exclusions;
 uniform vec4 exclusionX[${maxVolumeExclusions}], exclusionY[${maxVolumeExclusions}];
 uniform int exclusionCount;
+uniform int includeMasks[${maxVolumeExclusions}];
 uniform vec3 extent, signs, camera, right, up, normalStep;
 uniform vec2 viewportScale, pan;
 uniform int preset;
@@ -46,8 +47,9 @@ bool isExcluded(vec3 point) {
     if (i >= exclusionCount) break;
     vec4 p = vec4(point, 1.0);
     vec2 uv = vec2(dot(p, exclusionX[i]), dot(p, exclusionY[i]));
-    if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))) &&
-        texture(exclusions, vec3(uv, float(i))).r > .5) return true;
+    bool inside = all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))) &&
+        texture(exclusions, vec3(uv, float(i))).r > .5;
+    if (inside != (includeMasks[i] == 1)) return true;
   }
   return false;
 }
@@ -213,7 +215,7 @@ function createVolumeRenderer(panel, volume) {
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.useProgram(program);
     const uniform = Object.fromEntries(["extent","signs","camera","right","up","viewportScale","pan","normalStep","preset",
-      "opacity","thresholdShift","stepSize","exclusions","exclusionCount","exclusionX[0]","exclusionY[0]"]
+      "opacity","thresholdShift","stepSize","exclusions","exclusionCount","includeMasks[0]","exclusionX[0]","exclusionY[0]"]
       .map(name => [name, gl.getUniformLocation(program, name)]));
     gl.uniform3fv(uniform.extent, extent);
     gl.uniform1i(uniform.exclusions, 1);
@@ -235,7 +237,13 @@ function createVolumeRenderer(panel, volume) {
     const exclusions = [];
     const exclusionX = new Float32Array(maxVolumeExclusions * 4);
     const exclusionY = new Float32Array(maxVolumeExclusions * 4);
+    const includeMasks = new Int32Array(maxVolumeExclusions);
+    const maskMenu = panel.querySelector(".volume-mask-menu");
+    const maskTrigger = maskMenu.querySelector("summary");
+    const maskButtons = [...maskMenu.querySelectorAll("[data-mask]")];
+    let maskTool = maskButtons[0];
     let excluding = false;
+    maskMenu.open = false;
     const viewMenu = panel.querySelector(".volume-view-menu");
     const viewTrigger = viewMenu.querySelector("summary");
     const viewButtons = viewMenu.querySelectorAll("[data-volume-view]");
@@ -255,6 +263,10 @@ function createVolumeRenderer(panel, volume) {
       const full = exclusions.length >= maxVolumeExclusions;
       if (full) excluding = false;
       excludeButton.disabled = full;
+      maskButtons.forEach(button => {
+        button.disabled = full;
+        button.setAttribute("aria-pressed", button === maskTool);
+      });
       excludeButton.setAttribute("aria-pressed", excluding);
       canvas.classList.toggle("is-excluding", excluding);
       undoExclusion.disabled = clearExclusions.disabled = !exclusions.length;
@@ -278,17 +290,28 @@ function createVolumeRenderer(panel, volume) {
       return { x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
         y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) };
     }
+    function maskPoints({ points, shape, aspect }) {
+      if (shape === "freehand") return points;
+      const [start, end] = points;
+      if (shape === "rectangle") return [start, { x: end.x, y: start.y }, end, { x: start.x, y: end.y }];
+      const x = (start.x + end.x) / 2, y = (start.y + end.y) / 2;
+      const radius = Math.min(Math.abs(end.x - start.x) * aspect, Math.abs(end.y - start.y)) / 2;
+      return Array.from({ length: 96 }, (_, i) => {
+        const angle = i * Math.PI / 48;
+        return { x: x + Math.cos(angle) * radius / aspect, y: y + Math.sin(angle) * radius };
+      });
+    }
     function drawOutline() {
       outlineContext.clearRect(0, 0, outline.width, outline.height);
       if (!pointer?.points) return;
-      trace(outlineContext, pointer.points, outline.width, outline.height);
+      trace(outlineContext, maskPoints(pointer), outline.width, outline.height);
       outlineContext.fillStyle = "#6ac88b30";
       outlineContext.strokeStyle = "#91e7aa";
       outlineContext.lineWidth = 1.5;
       outlineContext.fill("evenodd");
       outlineContext.stroke();
     }
-    function applyExclusion(points, view) {
+    function applyExclusion(points, view, include) {
       if (points.length < 3) return;
       const area = Math.abs(points.reduce((sum, p, i) => {
         const next = points[(i + 1) % points.length];
@@ -306,6 +329,7 @@ function createVolumeRenderer(panel, volume) {
       const { right, up, xScale, yScale } = view;
       exclusionX.set([...right.map(value => value / (2 * xScale)), .5 + view.panX / 2], layer * 4);
       exclusionY.set([...up.map(value => -value / (2 * yScale)), .5 - view.panY / 2], layer * 4);
+      includeMasks[layer] = Number(include);
       exclusions.push(layer);
       updateExclusions();
     }
@@ -332,6 +356,7 @@ function createVolumeRenderer(panel, volume) {
       gl.uniform1f(uniform.stepSize, fineStep);
       gl.uniform1i(uniform.exclusionCount, exclusions.length);
       if (exclusions.length) {
+        gl.uniform1iv(uniform["includeMasks[0]"], includeMasks);
         gl.uniform4fv(uniform["exclusionX[0]"], exclusionX);
         gl.uniform4fv(uniform["exclusionY[0]"], exclusionY);
       }
@@ -349,6 +374,28 @@ function createVolumeRenderer(panel, volume) {
     preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
     opacity.addEventListener("input", schedule, options);
     excludeButton.addEventListener("click", () => { excluding = !excluding; updateExclusions(); }, options);
+    const selectMaskTool = button => {
+      maskTool = button;
+      const label = button.textContent.trim();
+      excludeButton.title = label;
+      excludeButton.setAttribute("aria-label", label);
+      excludeButton.replaceChildren(button.querySelector("svg").cloneNode(true));
+      updateExclusions();
+    };
+    for (const button of maskButtons) {
+      button.addEventListener("click", () => {
+        excluding = true;
+        selectMaskTool(button);
+        maskMenu.open = false;
+        excludeButton.focus();
+      }, options);
+    }
+    maskMenu.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !maskMenu.open) return;
+      maskMenu.open = false;
+      maskTrigger.focus();
+    }, options);
+    selectMaskTool(maskTool);
     undoExclusion.addEventListener("click", () => { exclusions.pop(); updateExclusions(); }, options);
     clearExclusions.addEventListener("click", () => { exclusions.length = 0; updateExclusions(); }, options);
     for (const button of viewButtons) {
@@ -367,6 +414,7 @@ function createVolumeRenderer(panel, volume) {
     }, options);
     document.addEventListener("pointerdown", event => {
       if (viewMenu.open && !viewMenu.contains(event.target)) viewMenu.open = false;
+      if (maskMenu.open && !maskMenu.contains(event.target)) maskMenu.open = false;
     }, options);
     canvas.addEventListener("pointerdown", event => {
       if (event.button < 0 || event.button > 2) return;
@@ -374,7 +422,10 @@ function createVolumeRenderer(panel, volume) {
       canvas.focus({ preventScroll: true });
       canvas.setPointerCapture(event.pointerId);
       if (excluding && event.button === 0 && !event.shiftKey && !event.ctrlKey) {
-        pointer = { id: event.pointerId, points: [outlinePoint(event)], view: projectedView() };
+        const [operation, shape] = maskTool.dataset.mask.split("-");
+        const start = outlinePoint(event);
+        pointer = { id: event.pointerId, shape, include: operation === "include",
+          points: [start, start], aspect: canvas.clientWidth / canvas.clientHeight, view: projectedView() };
         return;
       }
       pointer = { id: event.pointerId, x: event.clientX, y: event.clientY,
@@ -384,7 +435,8 @@ function createVolumeRenderer(panel, volume) {
     canvas.addEventListener("pointermove", event => {
       if (!pointer || pointer.id !== event.pointerId) return;
       if (pointer.points) {
-        pointer.points.push(outlinePoint(event));
+        if (pointer.shape === "freehand") pointer.points.push(outlinePoint(event));
+        else pointer.points[1] = outlinePoint(event);
         drawOutline();
         return;
       }
@@ -407,10 +459,12 @@ function createVolumeRenderer(panel, volume) {
     }, options);
     canvas.addEventListener("pointerup", event => {
       if (pointer?.id === event.pointerId && pointer.points) {
-        const { points, view } = pointer;
+        if (pointer.shape === "freehand") pointer.points.push(outlinePoint(event));
+        else pointer.points[1] = outlinePoint(event);
+        const { view, include } = pointer;
+        const points = maskPoints(pointer);
         pointer = null;
-        points.push(outlinePoint(event));
-        applyExclusion(points, view);
+        applyExclusion(points, view, include);
         drawOutline();
       }
     }, options);
