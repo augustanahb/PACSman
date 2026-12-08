@@ -175,7 +175,7 @@ header { position: relative; z-index: 5; }
 #window-preset-options kbd { color: var(--muted); font: inherit; text-align: right; }
 .shortcut-tool small { font-size: 10px; white-space: nowrap; }
 .shortcut-tool kbd { color: var(--muted); font: 9px system-ui, sans-serif; margin-left: .12rem; }
-.layout-menu summary { display: flex; align-items: center; gap: .42rem; }
+.layout-menu summary { display: flex; align-items: center; gap: .22rem; height: 29px; padding: 0 .28rem; border: 0; font-size: 10px; }
 .layout-icon { display: grid; grid-template-columns: repeat(var(--layout-cols), minmax(0, 1fr)); grid-template-rows: repeat(var(--layout-rows), minmax(0, 1fr)); width: 17px; height: 15px; gap: 2px; }
 .layout-icon i { display: block; min-width: 0; min-height: 0; border: 1px solid currentColor; border-radius: 1px; }
 .image-stage[data-layout] > .pane:not(.grid-pane) { display: none; }
