@@ -212,7 +212,7 @@ function createVolumeRenderer(panel, volume, log) {
   canvas.className = "volume-canvas";
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", "3D CT volume");
-  canvas.title = "Left-drag to rotate. Middle + left-drag to pan. Middle + right-drag or scroll to zoom. Middle-drag up to increase opacity. Ctrl-drag up or down to adjust threshold.";
+  canvas.title = "Left-drag to rotate. Middle + left-drag to pan. Middle + right-drag or scroll to zoom. Middle-drag or Ctrl-drag left to reveal lower-density tissue, right to hide it.";
   panel.querySelector(".volume-canvas").replaceWith(canvas);
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false });
   if (!gl) {
@@ -632,7 +632,7 @@ function createVolumeRenderer(panel, volume, log) {
     }, options);
     canvas.addEventListener("pointermove", event => {
       if (!pointer || pointer.id !== event.pointerId) return;
-      const mode = { 5: "pan", 6: "zoom", 2: "zoom", 4: "opacity" }[event.buttons] ??
+      const mode = { 5: "pan", 6: "zoom", 2: "zoom", 4: "threshold" }[event.buttons] ??
         (event.buttons === 1 ? (event.ctrlKey ? "threshold" : event.shiftKey ? "pan" : "rotate") : null);
       if (pointer.points && (event.buttons === 5 || event.buttons === 6)) {
         pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
@@ -648,12 +648,8 @@ function createVolumeRenderer(panel, volume, log) {
       if (!mode) return;
       if (mode === "zoom") {
         zoom = Math.max(.4, Math.min(5, zoom * Math.exp(-dy * .01)));
-      } else if (mode === "opacity") {
-        pointer.opacity = (pointer.mode === mode ? pointer.opacity : Number(opacity.value)) - dy * .01;
-        pointer.opacity = Math.max(Number(opacity.min), Math.min(Number(opacity.max), pointer.opacity));
-        opacity.value = pointer.opacity;
       } else if (mode === "threshold") {
-        thresholdShift = Math.max(-600, Math.min(600, thresholdShift - dy * 3));
+        thresholdShift += dx * 2;
       } else if (mode === "pan") {
         panX += dx * 2 / canvas.clientWidth;
         panY -= dy * 2 / canvas.clientHeight;
@@ -683,7 +679,7 @@ function createVolumeRenderer(panel, volume, log) {
     canvas.addEventListener("wheel", event => {
       event.preventDefault();
       if (pointer?.points) return;
-      zoom = Math.max(.4, Math.min(5, zoom * Math.exp(-event.deltaY * .002)));
+      zoom = Math.max(.2, Math.min(20, zoom * Math.exp(-event.deltaY * .0015)));
       schedule();
     }, { ...options, passive: false });
     canvas.addEventListener("keydown", event => {
