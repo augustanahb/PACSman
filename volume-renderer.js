@@ -71,7 +71,7 @@ vec4 boneMaterial(float hu) {
 }
 
 vec4 material(float hu) {
-  if (preset == 3) return texture(vascularTransfer, vec2((hu - vascularHuRange.x) / vascularHuRange.y, .5));
+  if (preset == 3 || preset == 5) return texture(vascularTransfer, vec2((hu - vascularHuRange.x) / vascularHuRange.y, .5));
   hu -= preset == 4 ? max(0.0, thresholdShift) : thresholdShift;
   if (preset == 4) return boneMaterial(hu);
   if (preset == 0) {
@@ -115,24 +115,24 @@ void main() {
     vec3 halfway = normalize(camera + lamp);
     for (int i = 0; i < 4000; ++i) {
       float t = enter + (float(i) + phase) * stepSize;
-      if (t >= leave || accum.a > (preset == 3 ? .97 : .985)) break;
+      if (t >= leave || accum.a > ((preset == 3 || preset == 5) ? .97 : .985)) break;
       vec3 p = origin + ray * t;
       vec4 m = material(sampleHu(p));
-      if (m.a <= (preset == 3 ? .002 : 0.0)) continue;
-      if (preset == 3) {
+      if (m.a <= ((preset == 3 || preset == 5) ? .002 : 0.0)) continue;
+      if (preset == 3 || preset == 5) {
         m.a = 1.0 - pow(1.0 - m.a, stepSize / boneReferenceStep);
       } else if (preset == 0 || preset == 4) {
         m.a = 1.0 - pow(1.0 - min(1.0, m.a * opacity), stepSize / boneReferenceStep);
       } else {
         m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
       }
-      if (preset != 3 && m.a < .002) continue;
+      if (preset != 3 && preset != 5 && m.a < .002) continue;
       if (isExcluded(p)) continue;
       vec3 dx = vec3(normalStep.x,0.,0.), dy = vec3(0.,normalStep.y,0.), dz = vec3(0.,0.,normalStep.z);
       vec3 gradient = vec3(sampleHu(p+dx)-sampleHu(p-dx),
         sampleHu(p+dy)-sampleHu(p-dy),sampleHu(p+dz)-sampleHu(p-dz)) / normalStep;
       vec3 lit = m.rgb;
-      if (preset == 0 || preset == 3 || preset == 4) {
+      if (preset == 0 || preset == 3 || preset == 4 || preset == 5) {
         if (length(gradient) > .00001) {
           float facing = abs(dot(normalize(gradient), camera));
           lit = m.rgb * (.28 + .72 * facing) + vec3(.3 * pow(facing, 40.0));
@@ -212,7 +212,7 @@ function createVolumeRenderer(panel, volume, log) {
   canvas.className = "volume-canvas";
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", "3D CT volume");
-  canvas.title = "Left-drag to rotate. Middle + left-drag to pan. Middle + right-drag or scroll to zoom. Middle-drag up to increase opacity. Ctrl-drag to adjust threshold.";
+  canvas.title = "Left-drag to rotate. Middle + left-drag to pan. Middle + right-drag or scroll to zoom. Middle-drag up to increase opacity. Ctrl-drag up or down to adjust threshold.";
   panel.querySelector(".volume-canvas").replaceWith(canvas);
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false });
   if (!gl) {
@@ -226,9 +226,11 @@ function createVolumeRenderer(panel, volume, log) {
     const { cols, rows, spacing, dz, axes } = volume.geometry;
     const limit = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
     const depth = Math.min(volume.depth, limit);
-    const maxScale = Math.min(1, Math.min(384, limit) / Math.max(cols, rows));
+    const quality = panel.querySelector("#volume-quality");
+    const native = quality.value === "native";
+    const maxScale = Math.min(1, Math.min(native ? limit : 384, limit) / Math.max(cols, rows));
     let size, attempted;
-    for (const budget of [96, 64]) {
+    for (const budget of native ? [256] : [96, 64]) {
       // Spend the texture budget on in-plane detail while preserving Z coverage.
       const scale = Math.min(maxScale, Math.sqrt(budget * 1024 * 1024 / (2 * cols * rows * depth)));
       const dimensions = [Math.max(1, Math.floor(cols * scale)), Math.max(1, Math.floor(rows * scale)), depth];
@@ -309,6 +311,10 @@ function createVolumeRenderer(panel, volume, log) {
       [90, 0, 0, 0, 0], [160, 150, 25, 20, 0], [260, 215, 60, 45, .4],
       [450, 245, 215, 195, .75], [1500, 255, 255, 250, .9],
     ];
+    const skinPoints = [
+      [-700, 0, 0, 0, 0], [-450, 215, 160, 130, 0], [-300, 225, 175, 145, .5],
+      [100, 235, 195, 170, .6], [400, 245, 240, 230, .9],
+    ];
     const huRange = maxHu - minHu || 1;
     const vascularLut = new Uint8Array(1024 * 4);
     vascularTexture = gl.createTexture();
@@ -320,16 +326,18 @@ function createVolumeRenderer(panel, volume, log) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.activeTexture(gl.TEXTURE1);
-    let lastVascularOpacity, lastVascularShift;
-    function updateVascularTransfer(opacity, shift) {
-      if (lastVascularOpacity === opacity && lastVascularShift === shift) return;
+    let lastVascularPreset, lastVascularOpacity, lastVascularShift;
+    function updateVascularTransfer(preset, opacity, shift) {
+      if (lastVascularPreset === preset && lastVascularOpacity === opacity && lastVascularShift === shift) return;
+      lastVascularPreset = preset;
+      const points = preset === 5 ? skinPoints : vascularPoints;
       lastVascularOpacity = opacity;
       lastVascularShift = shift;
       let segment = 0;
       for (let i = 0; i < 1024; i++) {
         const hu = minHu + i * huRange / 1023 - shift;
-        while (segment < vascularPoints.length - 2 && hu > vascularPoints[segment + 1][0]) segment++;
-        const left = vascularPoints[segment], right = vascularPoints[segment + 1];
+        while (segment < points.length - 2 && hu > points[segment + 1][0]) segment++;
+        const left = points[segment], right = points[segment + 1];
         const t = Math.max(0, Math.min(1, (hu - left[0]) / (right[0] - left[0])));
         for (let channel = 1; channel <= 4; channel++) {
           const value = left[channel] + t * (right[channel] - left[channel]);
@@ -358,11 +366,11 @@ function createVolumeRenderer(panel, volume, log) {
     let thresholdShift = 0;
     const preset = panel.querySelector("#volume-preset");
     const opacity = panel.querySelector("#volume-opacity");
-    const quality = panel.querySelector("#volume-quality");
     const qualityLevels = {
       low: { pixels: 640, step: 2.5 },
       balanced: { pixels: 960, step: 1.5 },
       high: { pixels: 1440, step: 1 },
+      native: { pixels: Infinity, step: 1 },
     };
     const outline = panel.querySelector(".volume-outline");
     const outlineContext = outline.getContext("2d");
@@ -512,7 +520,7 @@ function createVolumeRenderer(panel, volume, log) {
       gl.uniform2f(uniform.viewportScale, view.xScale, view.yScale);
       gl.uniform2f(uniform.pan, panX, panY);
       const presetId = Number(preset.value);
-      if (presetId === 3) updateVascularTransfer(Number(opacity.value), thresholdShift);
+      if (presetId === 3 || presetId === 5) updateVascularTransfer(presetId, Number(opacity.value), thresholdShift);
       gl.uniform1i(uniform.preset, presetId);
       gl.uniform1f(uniform.opacity, Number(opacity.value));
       gl.uniform1f(uniform.thresholdShift, thresholdShift);

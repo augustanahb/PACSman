@@ -147,7 +147,7 @@ function start() {
     updateControls(!!core.getImage(activeSurface));
     volumeButton.focus();
   };
-  volumeButton.onclick = async () => {
+  async function openOrCloseVolumeRendering() {
     if (volumeRenderJob) {
       exitVolumeRendering();
       updateControls(!!core.getImage(activeSurface));
@@ -155,9 +155,9 @@ function start() {
     }
     if (!volume?.complete || gridLayout) return;
     const source = volume;
-    const job = {};
+    const job = { native: byId("volume-quality").value === "native" };
     volumeRenderJob = job;
-    recordVolumeEvent("3d-open", { build: "3d-compact-texture" });
+    recordVolumeEvent("3d-open", { build: "native-3d", native: job.native });
     volumePanel.hidden = false;
     volumeButton.setAttribute("aria-pressed", "true");
     const status = volumePanel.querySelector(".volume-status");
@@ -172,7 +172,14 @@ function start() {
       recordVolumeEvent("3d-init-failed");
       status.textContent = error.message || "Could not open the 3D volume.";
     }
-  };
+  }
+  volumeButton.onclick = openOrCloseVolumeRendering;
+  const volumeQuality = byId("volume-quality");
+  volumeQuality.addEventListener("change", () => {
+    if (!volumeRenderJob || volumeRenderJob.native === (volumeQuality.value === "native")) return;
+    exitVolumeRendering();
+    openOrCloseVolumeRendering();
+  });
   const performanceLog = [];
   const performanceLogLimit = 5000;
   let performanceEventCount = 0;
