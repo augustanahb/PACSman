@@ -26,12 +26,14 @@ float sampleHu(vec3 p) {
 vec4 material(float hu) {
   hu -= thresholdShift;
   if (preset == 4) {
-    float mineral = smoothstep(260., 630., hu);
-    vec3 amber = mix(vec3(.45,.19,.06), vec3(.84,.49,.23), smoothstep(-180.,260.,hu));
+    float mineral = smoothstep(280., 660., hu);
+    vec3 amber = mix(vec3(.50,.23,.08), vec3(.90,.54,.27), smoothstep(-400.,230.,hu));
     vec3 tissue = mix(amber, vec3(1.,.92,.80), mineral);
-    float lowDensity = smoothstep(-350.,180.,hu) * .018;
-    float bone = smoothstep(240.,670.,hu) * .56;
-    return vec4(tissue, lowDensity + bone);
+    float support = smoothstep(-850.,-290.,hu) * .010;
+    float soft = smoothstep(-110.,90.,hu) * .019;
+    float enhanced = smoothstep(95.,260.,hu) * .065;
+    float bone = smoothstep(255.,670.,hu) * .52;
+    return vec4(tissue, mix(support + soft + enhanced, bone, mineral));
   }
   if (preset == 0) return vec4(mix(vec3(.77,.70,.58),vec3(1.,.97,.88),
     smoothstep(350.,900.,hu)), smoothstep(230.,480.,hu) * .49);
@@ -63,8 +65,11 @@ void main() {
       float t = enter + (float(i) + phase) * stepSize;
       if (t >= leave || accum.a > .985) break;
       vec3 p = origin + ray * t;
-      vec4 m = material(sampleHu(p));
-      m.a = 1.0 - pow(1.0 - m.a, opacity * stepSize / .004);
+      float hu = sampleHu(p);
+      vec4 m = material(hu);
+      float gain = preset == 4 ? mix(pow(opacity, 1.35), sqrt(opacity),
+        smoothstep(280., 660., hu - thresholdShift)) : opacity;
+      m.a = 1.0 - pow(1.0 - m.a, gain * stepSize / .004);
       if (m.a < .002) continue;
       vec3 dx = vec3(normalStep.x,0.,0.), dy = vec3(0.,normalStep.y,0.), dz = vec3(0.,0.,normalStep.z);
       vec3 gradient = vec3(sampleHu(p+dx)-sampleHu(p-dx),
