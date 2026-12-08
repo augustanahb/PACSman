@@ -1050,7 +1050,6 @@ function start() {
   });
 
   function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false } = {}) {
-    if (instances.length) showPatientDetails(instances.find(isGrayscaleImage) ?? instances[0]);
     const bySeries = new Map();
     for (const item of instances.filter(isDisplayImage)) {
       const seriesKey = isGrayscaleImage(item) ? value(item, "0020000E") : value(item, "00080018");
@@ -1086,18 +1085,17 @@ function start() {
     series.replaceChildren();
     seriesList.replaceChildren();
     const previews = [];
-    let previousStudy;
+    const patients = new Map();
     groups.forEach((items, number) => {
       const item = items[0];
       const uid = value(item, "0020000D");
-      if (studyOrder.length && uid !== previousStudy) {
-        const heading = document.createElement("li");
-        heading.className = "series-study-heading";
-        heading.textContent = [name(item), formatDate(value(item, "00080020")), value(item, "00081030")]
-          .filter(Boolean).join(" · ") || "Study " + (rank(item) + 1);
-        seriesList.append(heading);
-        previousStudy = uid;
-      }
+      const identity = [value(item, "00100020"), name(item), value(item, "00100030"), value(item, "00100040")]
+        .map(part => String(part).trim().toUpperCase());
+      if (!identity[0] && !identity[1]) identity.push(uid);
+      const patientKey = JSON.stringify(identity);
+      if (!patients.has(patientKey)) patients.set(patientKey, { item, studies: new Map() });
+      const { studies } = patients.get(patientKey);
+      if (!studies.has(uid)) studies.set(uid, { item, rows: [] });
       const option = document.createElement("option");
       option.value = String(number);
       option.textContent = value(items[0], "0008103E") || value(items[0], "00181030") || "Series " + (number + 1);
@@ -1150,8 +1148,34 @@ function start() {
         selectSeries();
       };
       row.append(button);
-      seriesList.append(row);
+      studies.get(uid).rows.push(row);
     });
+    const groupedPatients = patients.size > 1;
+    seriesList.classList.toggle("has-patient-groups", groupedPatients);
+    showPatientDetails(instances.find(isGrayscaleImage) ?? instances[0]);
+    for (const patient of patients.values()) {
+      if (groupedPatients) {
+        const row = document.createElement("li");
+        row.className = "series-patient-heading";
+        const summary = byId("patient-summary").cloneNode(true);
+        summary.removeAttribute("id");
+        summary.querySelectorAll("[id]").forEach(node => node.removeAttribute("id"));
+        fillPatientSummary(summary, patient.item);
+        summary.hidden = false;
+        row.append(summary);
+        seriesList.append(row);
+      }
+      for (const { item, rows } of patient.studies.values()) {
+        if (patient.studies.size > 1) {
+          const heading = document.createElement("li");
+          heading.className = "series-study-heading";
+          heading.textContent = [formatDate(value(item, "00080020")), value(item, "00081030")]
+            .filter(Boolean).join(" · ") || "Study details unavailable";
+          seriesList.append(heading);
+        }
+        seriesList.append(...rows);
+      }
+    }
     series.disabled = false;
     stopLiveComparison();
     const first = groups.findIndex(visibleSeries);
@@ -1192,6 +1216,12 @@ function start() {
   function showPatientDetails(item) {
     studyMetadata = item;
     byId("study-empty").hidden = true;
+    const summary = byId("patient-summary");
+    summary.hidden = seriesList.classList.contains("has-patient-groups");
+    if (!summary.hidden) fillPatientSummary(summary, item);
+  }
+
+  function fillPatientSummary(summary, item) {
     const details = [
       ["Patient ID", value(item, "00100020")],
       ["Birth date", formatDate(value(item, "00100030"))],
@@ -1201,10 +1231,11 @@ function start() {
       ["Modality", value(item, "00080060")],
       ["Study", value(item, "00081030")],
     ];
-    byId("patient-name").textContent = name(item) || "Patient name unavailable";
-    byId("study-caption").textContent = [formatDate(value(item, "00080020")), value(item, "00081030")]
+    summary.querySelector("h2").textContent = name(item) || "Patient name unavailable";
+    summary.querySelector(".study-caption").textContent = [formatDate(value(item, "00080020")), value(item, "00081030")]
       .filter(Boolean).join(" · ");
-    const list = byId("patient-details");
+    const list = summary.querySelector("dl");
+    list.replaceChildren();
     for (const [label, text] of details) {
       if (!text) continue;
       const row = document.createElement("div");
@@ -1215,7 +1246,6 @@ function start() {
       row.append(term, description);
       list.append(row);
     }
-    byId("patient-summary").hidden = false;
   }
 
   function selectSeries() {
