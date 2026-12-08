@@ -103,10 +103,11 @@ header { position: relative; z-index: 5; }
 .volume-canvas:active { cursor: grabbing; }
 .volume-controls { position: absolute; top: .5rem; left: .5rem; right: .5rem; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: .4rem; pointer-events: none; }
 .volume-toolbar, .volume-exclusions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) 7.5rem; width: min(100%, 49rem); gap: .4rem; pointer-events: auto; }
-.volume-cutout-actions { grid-column: 2 / -1; display: flex; gap: .4rem; }
+.volume-cutout-row { display: flex; align-items: center; gap: .4rem; min-width: 0; }
+.volume-cutout-actions { display: flex; gap: .4rem; }
 .volume-exclusions button { min-height: 29px; display: inline-flex; align-items: center; gap: .3rem; }
 .volume-exclusions svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
-.volume-mask-tools { display: flex; }
+.volume-mask-tools { display: flex; flex: 1; min-width: 0; }
 .volume-mask-tools > button, .volume-cutout-actions > button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; }
 .volume-mask-tools > button { flex: 1; min-width: 0; border-radius: .35rem 0 0 .35rem; }
 .volume-mask-menu summary { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid #474747; border-left: 0; border-radius: 0 .35rem .35rem 0; background: var(--control); }

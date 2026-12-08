@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/svg+xml" href="./pacsman-icon.svg">
-<link rel="stylesheet" href="./style.css?v=opacity-endpoints">
+<link rel="stylesheet" href="./style.css?v=cutout-row-width">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
@@ -260,6 +260,7 @@
       <button id="exit-volume-rendering" type="button">Exit 3D View</button>
     </div>
     <div class="volume-exclusions" role="group" aria-label="3D cutouts">
+      <div class="volume-cutout-row">
       <div class="volume-mask-tools">
         <button id="volume-exclude" type="button" aria-pressed="false" aria-label="Exclude Freehand" title="Exclude Freehand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-5 2-10-1-10-5 0-3 2-4 4-5 4-1 1-6 6-7 4-1 8 2 8 6 0 2-1 3-3 4M15 17h7"/></svg></button>
         <details class="menu volume-mask-menu">
@@ -277,6 +278,7 @@
       <div class="volume-cutout-actions">
       <button id="volume-undo-exclusion" type="button" aria-label="Undo" title="Undo the last 3D cutout" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-4"/></svg></button>
       <button id="volume-clear-exclusions" type="button" aria-label="Reset" title="Reset all 3D cutouts" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 7M4 5v6h6"/></svg></button>
+      </div>
       </div>
     </div>
     </div>
