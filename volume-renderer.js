@@ -168,15 +168,16 @@ function createVolumeRenderer(panel, volume, log) {
     log("webgl-ready", { maxTexture3D: gl.getParameter(gl.MAX_3D_TEXTURE_SIZE) });
     program = volumeProgram(gl);
     const { cols, rows, spacing, dz, axes } = volume.geometry;
-    const limit = Math.min(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE), 512);
-    const dimensions = [cols, rows, volume.depth];
-    const capped = dimensions.map(count => Math.min(count, limit));
-    const textureBytes = 2 * capped.reduce((a, b) => a * b, 1);
-    const preferredMiB = (navigator.deviceMemory ?? 4) >= 8 ? 256 : 128;
-    let size;
-    for (const budget of [preferredMiB, 96]) {
-      const shrink = Math.min(1, Math.cbrt(budget * 1024 * 1024 / textureBytes));
-      const dimensions = capped.map(count => Math.max(1, Math.floor(count * shrink)));
+    const limit = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
+    const depth = Math.min(volume.depth, limit);
+    const maxScale = Math.min(1, Math.min(384, limit) / Math.max(cols, rows));
+    let size, attempted;
+    for (const budget of [96, 64]) {
+      // Spend the texture budget on in-plane detail while preserving Z coverage.
+      const scale = Math.min(maxScale, Math.sqrt(budget * 1024 * 1024 / (2 * cols * rows * depth)));
+      const dimensions = [Math.max(1, Math.floor(cols * scale)), Math.max(1, Math.floor(rows * scale)), depth];
+      if (attempted && dimensions.every((count, axis) => count === attempted[axis])) break;
+      attempted = dimensions;
       texture = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_3D, texture);
       gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R16F, ...dimensions);
@@ -187,7 +188,8 @@ function createVolumeRenderer(panel, volume, log) {
       }
       log("texture-allocation-error", { code: error, budgetMiB: budget });
       gl.deleteTexture(texture);
-      if (textureBytes <= budget * 1024 * 1024 && textureBytes <= 96 * 1024 * 1024) break;
+      texture = null;
+      if (gl.isContextLost()) break;
     }
     if (!size) throw Error("The graphics device could not allocate a 3D texture for this CT.");
     for (const key of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, key, gl.LINEAR);
@@ -214,7 +216,7 @@ function createVolumeRenderer(panel, volume, log) {
       log("texture-upload-error", { code: uploadError });
       throw Error("The graphics device could not load this CT volume.");
     }
-    log("texture-ready", { allocatedMiB: Math.round(nx * ny * nz * 2 / 1048576), setupMs: Math.round(performance.now() - setupStarted) });
+    log("texture-ready", { allocatedMiB: Math.round(nx * ny * nz * 2 / 1048576), textureSize: size, sourceSlices: volume.depth, setupMs: Math.round(performance.now() - setupStarted) });
     const maskSize = 512;
     const mask = document.createElement("canvas");
     mask.width = mask.height = maskSize;

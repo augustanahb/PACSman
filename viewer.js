@@ -151,7 +151,7 @@ function start() {
     const source = volume;
     const job = {};
     volumeRenderJob = job;
-    recordVolumeEvent("3d-open", { build: "3d-diagnostics" });
+    recordVolumeEvent("3d-open", { build: "3d-compact-texture" });
     volumePanel.hidden = false;
     volumeButton.setAttribute("aria-pressed", "true");
     const status = volumePanel.querySelector(".volume-status");
