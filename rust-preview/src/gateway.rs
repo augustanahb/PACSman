@@ -1,3 +1,4 @@
+use crate::Study;
 use serde::Serialize;
 use std::{
     io::{BufRead, BufReader},
@@ -19,7 +20,7 @@ struct Gateway {
     child: Child,
     connection: Connection,
     export_token: String,
-    _session_cache: tempfile::TempDir,
+    session_cache: tempfile::TempDir,
 }
 
 impl Drop for Gateway {
@@ -61,6 +62,20 @@ impl GatewayState {
         if let Ok(mut state) = self.0.lock() {
             *state = None;
         }
+    }
+
+    pub fn release_studies(&self, entries: &[Study]) -> Result<(), String> {
+        let state = self.0.lock().map_err(message)?;
+        let Some(gateway) = state.as_ref() else { return Ok(()) };
+        for entry in entries {
+            let directory = gateway.session_cache.path().join(&entry.cache).join(&entry.study);
+            match std::fs::remove_dir_all(directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(message(error)),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -122,7 +137,7 @@ fn start(app: &AppHandle) -> Result<Gateway, String> {
             child,
             connection: Connection { origin: format!("http://127.0.0.1:{port}"), token },
             export_token,
-            _session_cache: session_cache,
+            session_cache,
         }),
         Err(_) => {
             let _ = child.kill();

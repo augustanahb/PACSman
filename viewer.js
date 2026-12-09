@@ -932,6 +932,9 @@ function start() {
     importStatus.textContent = "";
     imageStatus.textContent = "";
     updateLayoutChoice();
+    window.pacsmanDesktop?.closeCachedStudies?.().catch(error => {
+      importStatus.textContent = error.message;
+    });
   };
 
   function clearViewer() {

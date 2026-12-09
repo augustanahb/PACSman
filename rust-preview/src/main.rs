@@ -6,12 +6,15 @@ use gateway::{Connection, GatewayState, message};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::{Mutex, atomic::{AtomicU32, Ordering}}, time::Duration};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 static NEXT_VIEWER: AtomicU32 = AtomicU32::new(2);
 
 #[derive(Default)]
 struct PendingStudies(Mutex<HashMap<String, Value>>);
+
+#[derive(Default)]
+struct OpenStudies(Mutex<HashMap<String, Vec<Study>>>);
 
 fn window_builder<'a>(app: &'a AppHandle, label: &str, page: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
@@ -86,7 +89,7 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
     tool_window.set_focus().map_err(message)
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, serde::Serialize)]
 struct Study {
     study: String,
     cache: String,
@@ -133,15 +136,45 @@ async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<S
             }
         }
         "parent" | "add" => {
-            let destination = app.get_webview_window(owner).ok_or("The viewer window is unavailable.")?;
-            app.emit_to(owner, "pacsman-cached-studies", json!({ "entries": entries, "append": target == "add" })).map_err(message)?;
-            destination
+            app.get_webview_window(owner).ok_or("The viewer window is unavailable.")?
         }
         _ => return Err("Unknown PACSman view action.".into()),
     };
+    {
+        let studies = app.state::<OpenStudies>();
+        let mut studies = studies.0.lock().map_err(message)?;
+        let open = studies.entry(destination.label().into()).or_default();
+        for entry in &entries {
+            if !open.contains(entry) {
+                open.push(entry.clone());
+            }
+        }
+    }
+    if target != "new" {
+        app.emit_to(destination.label(), "pacsman-cached-studies", json!({ "entries": entries, "append": target == "add" })).map_err(message)?;
+    }
     window.hide().map_err(message)?;
     destination.show().map_err(message)?;
     destination.set_focus().map_err(message)
+}
+
+fn release_viewer_studies(app: &AppHandle, label: &str) -> Result<(), String> {
+    let studies = app.state::<OpenStudies>();
+    let mut studies = studies.0.lock().map_err(message)?;
+    let Some(closed) = studies.remove(label) else { return Ok(()) };
+    let unused: Vec<_> = closed.into_iter()
+        .filter(|entry| !studies.values().any(|other| other.contains(entry))).collect();
+    app.state::<GatewayState>().release_studies(&unused)
+}
+
+#[tauri::command]
+async fn pacs_close_studies(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    if !viewer_label(window.label()) {
+        return Err("Unknown PACSman viewer.".into());
+    }
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || release_viewer_studies(&app, &label))
+        .await.map_err(message)?
 }
 
 #[tauri::command]
@@ -179,7 +212,15 @@ fn main() {
         }))
         .manage(GatewayState::default())
         .manage(PendingStudies::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_export])
+        .manage(OpenStudies::default())
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export])
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed) && viewer_label(window.label()) {
+                let app = window.app_handle().clone();
+                let label = window.label().to_owned();
+                tauri::async_runtime::spawn_blocking(move || release_viewer_studies(&app, &label));
+            }
+        })
         .setup(|app| {
             viewer(app.handle(), "viewer-1", true)?;
             Ok(())

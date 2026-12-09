@@ -62,6 +62,7 @@
     showSearch: () => invoke("pacs_show_tool", { tool: "search" }),
     showDownloads: () => invoke("pacs_show_tool", { tool: "downloads" }),
     openCachedStudies: (entries, target) => invoke("pacs_open_studies", { entries, target }),
+    closeCachedStudies: () => invoke("pacs_close_studies"),
     exportStudies: (entries, zip) => invoke("pacs_export", { entries, zip }),
     onCachedStudies(callback) {
       const receive = ({ entries, append }) => callback(entries, append);
