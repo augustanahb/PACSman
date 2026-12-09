@@ -15,7 +15,7 @@
   },
   "bundle": {
     "active": true,
-    "icon": ["../desktop/icons/pacsman.ico", "../desktop/icons/pacsman.icns"],
+    "icon": ["../desktop/icons/pacsman.ico", "../desktop/icons/pacsman.icns", "../desktop/icons/pacsman.png"],
     "macOS": {
       "minimumSystemVersion": "13.3",
       "signingIdentity": "-"
