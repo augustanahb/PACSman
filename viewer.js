@@ -875,8 +875,14 @@ function start() {
     return data;
   }
 
-  searchMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showSearch);
-  downloadsMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showDownloads);
+  if (window.pacsmanDesktop) {
+    searchMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showSearch);
+    downloadsMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showDownloads);
+  } else {
+    searchMenu.hidden = true;
+    downloadsMenu.hidden = true;
+    searchMenu.closest(".study-menus").classList.add("local-only");
+  }
 
   async function openDesktopPanel(open) {
     try { await open(); }
@@ -910,7 +916,7 @@ function start() {
     return loaded.length;
   }
 
-  window.pacsmanDesktop.onCachedStudies(async (entries, append) => {
+  window.pacsmanDesktop?.onCachedStudies(async (entries, append) => {
     try {
       if (!await displayCachedStudies(entries, append) && !append) imageStatus.textContent = "No supported images in the selected studies.";
     } catch (error) { imageStatus.textContent = error.message; }

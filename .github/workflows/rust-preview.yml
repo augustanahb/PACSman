@@ -1,0 +1,29 @@
+name: Build PACSman Rust Preview
+
+on:
+  push:
+    branches: [rust-preview]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node rust-preview/stage-viewer.mjs
+      - run: cargo build --manifest-path rust-preview/Cargo.toml --release --target x86_64-pc-windows-msvc
+      - name: Name the portable executable
+        run: Copy-Item rust-preview/target/x86_64-pc-windows-msvc/release/pacsman-rust-preview.exe PACSman-Rust-Preview-Windows-x64.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PACSman-Rust-Preview-Windows-x64
+          path: PACSman-Rust-Preview-Windows-x64.exe
+          if-no-files-found: error
