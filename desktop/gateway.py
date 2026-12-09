@@ -1,0 +1,850 @@
+"""Loopback-only DIMSE to DICOMweb demo gateway with configurable PACS servers."""
+from hmac import compare_digest
+import ipaddress
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+import webbrowser
+from collections import deque
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Lock, Thread
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+from pydicom import Dataset, dcmread, dcmwrite
+from pydicom.errors import InvalidDicomError
+from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian
+from pynetdicom import AE, build_role, evt
+from pynetdicom import sop_class as sop
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = Path(os.environ["PACSMAN_DATA"])
+SESSION_TOKEN = os.environ["PACSMAN_GATEWAY_TOKEN"]
+STORAGE = [sop.CTImageStorage, sop.MRImageStorage, sop.SecondaryCaptureImageStorage,
+           sop.ComputedRadiographyImageStorage, sop.DigitalXRayImageStorageForPresentation,
+           sop.UltrasoundImageStorage]
+SYNTAXES = [ExplicitVRLittleEndian, ImplicitVRLittleEndian]
+MODELS = {
+    "study": (sop.StudyRootQueryRetrieveInformationModelFind, sop.StudyRootQueryRetrieveInformationModelGet,
+              sop.StudyRootQueryRetrieveInformationModelMove),
+    "patient": (sop.PatientRootQueryRetrieveInformationModelFind, sop.PatientRootQueryRetrieveInformationModelGet,
+                sop.PatientRootQueryRetrieveInformationModelMove),
+}
+KEYS = ("StudyInstanceUID", "PatientID", "PatientName", "StudyDate", "StudyTime",
+        "AccessionNumber", "StudyDescription", "ModalitiesInStudy", "StudyID")
+UID_PATTERN = r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+"
+CACHE_BASE = Path(tempfile.gettempdir()) / "PACSman Desktop" / sha256(str(DATA).encode()).hexdigest()[:16] / "cache"
+SETTINGS_FILE = DATA / "pacs.json"
+PROTOCOLS = ("C-GET", "C-MOVE")
+MAX_SERVERS = 30
+HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
+
+CONFIG = {}
+# Where each study was last cached, so cached routes find it whichever server it came from.
+STUDY_DIRS = {}
+# The study a C-MOVE is currently delivering to the local listener (one retrieval at a time).
+ACTIVE = {}
+ACTIVE_LOCK = Lock()
+LISTENER = {"server": None, "state": "off", "message": "Not started."}
+
+
+class Problem(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def uid(value):
+    if len(value) > 64 or not re.fullmatch(UID_PATTERN, value, re.ASCII):
+        raise Problem(400, "Invalid DICOM UID.")
+    return value
+
+
+# ---------------------------------------------------------------- settings
+
+DEFAULTS = {
+    "local": {"ae_title": "RADIANT", "listener_port": 11112},
+    "servers": [],
+    "selected": "",
+    "model": "study",
+    "http_port": 8080,
+}
+
+
+def migrate(raw):
+    """Accept the original single-server pacs.json and turn it into the multi-server layout."""
+    if "servers" in raw:
+        return raw
+    server = {"id": "default", "description": "PACS", "host": raw.get("host", "127.0.0.1"),
+              "port": raw.get("port", 104), "ae_title": raw.get("called_ae", "PACS"), "retrieve": "C-GET"}
+    return {"local": {"ae_title": raw.get("calling_ae", "RADIANT"), "listener_port": 11112},
+            "servers": [server], "selected": "default",
+            "model": raw.get("model", "study"), "http_port": raw.get("http_port", 8080)}
+
+
+def ae_title(value, label):
+    if not isinstance(value, str):
+        raise Problem(400, f"{label}: AE Title is required.")
+    value = value.strip()
+    if not 1 <= len(value) <= 16 or not all(32 <= ord(c) <= 126 and c != "\\" for c in value):
+        raise Problem(400, f"{label}: AE Title must be 1-16 printable ASCII characters, without backslashes.")
+    return value
+
+
+def port_number(value, label):
+    if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).strip().isdecimal():
+        raise Problem(400, f"{label}: port must be a number from 1 to 65535.")
+    number = int(str(value).strip())
+    if not 1 <= number <= 65535:
+        raise Problem(400, f"{label}: port must be a number from 1 to 65535.")
+    return number
+
+
+def host_name(value, label):
+    if not isinstance(value, str):
+        raise Problem(400, f"{label}: IP address or host name is required.")
+    value = value.strip()
+    try:
+        ipaddress.ip_address(value)
+        return value
+    except ValueError:
+        pass
+    if not HOSTNAME.fullmatch(value):
+        raise Problem(400, f"{label}: enter a valid IP address or host name.")
+    return value
+
+
+def clean_server(raw, http_port=None):
+    if not isinstance(raw, dict):
+        raise Problem(400, "Invalid PACS server entry.")
+    description = raw.get("description", "")
+    if not isinstance(description, str) or len(description.strip()) > 64:
+        raise Problem(400, "PACS description must be 64 characters or fewer.")
+    label = description.strip() or "PACS server"
+    server_id = raw.get("id")
+    if not isinstance(server_id, str) or not re.fullmatch(r"[a-z0-9-]{1,32}", server_id):
+        server_id = uuid4().hex[:8]
+    retrieve = raw.get("retrieve", "C-GET")
+    if retrieve not in PROTOCOLS:
+        raise Problem(400, f"{label}: retrieve protocol must be C-GET or C-MOVE.")
+    return {"id": server_id, "description": description.strip(),
+            "host": host_name(raw.get("host"), label), "port": port_number(raw.get("port"), label),
+            "ae_title": ae_title(raw.get("ae_title"), label), "retrieve": retrieve}
+
+
+def clean_settings(data, http_port):
+    if not isinstance(data, dict) or not isinstance(data.get("local"), dict) \
+            or not isinstance(data.get("servers"), list):
+        raise Problem(400, "Invalid settings.")
+    local = {"ae_title": ae_title(data["local"].get("ae_title"), "Local AE Title"),
+             "listener_port": port_number(data["local"].get("listener_port"), "Listener")}
+    if local["listener_port"] == http_port:
+        raise Problem(400, f"Listener port must differ from the viewer's web port ({http_port}).")
+    if len(data["servers"]) > MAX_SERVERS:
+        raise Problem(400, f"At most {MAX_SERVERS} PACS servers can be saved.")
+    servers = [clean_server(item) for item in data["servers"]]
+    if len({s["id"] for s in servers}) != len(servers):
+        raise Problem(400, "Duplicate PACS server id.")
+    selected = data.get("selected", "")
+    if selected not in {s["id"] for s in servers}:
+        selected = servers[0]["id"] if servers else ""
+    return {"local": local, "servers": servers, "selected": selected}
+
+
+def load_config():
+    raw = {}
+    if SETTINGS_FILE.is_file():
+        raw = migrate(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")))
+    model = raw.get("model", DEFAULTS["model"])
+    if model not in MODELS:
+        raise SystemExit('pacs.json model must be "study" or "patient".')
+    http_port = port_number(raw.get("http_port", DEFAULTS["http_port"]), "Viewer web port")
+    merged = {"local": raw.get("local", DEFAULTS["local"]), "servers": raw.get("servers", []),
+              "selected": raw.get("selected", "")}
+    return {**clean_settings(merged, http_port), "model": model, "http_port": http_port}
+
+
+def write_config(config):
+    temporary = SETTINGS_FILE.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, SETTINGS_FILE)
+
+
+def public_settings():
+    return {"local": CONFIG["local"], "servers": CONFIG["servers"], "selected": CONFIG["selected"],
+            "listener": {"state": LISTENER["state"], "message": LISTENER["message"]}}
+
+
+def save_settings(data):
+    global CONFIG
+    clean = clean_settings(data, CONFIG["http_port"])
+    updated = {**CONFIG, **clean}
+    write_config(updated)
+    CONFIG = updated
+    start_listener()
+    return public_settings()
+
+
+def pick_server(server_id=None):
+    servers = CONFIG["servers"]
+    if not servers:
+        raise Problem(400, "No PACS server is configured. Open PACS settings and add one.")
+    wanted = server_id or CONFIG["selected"]
+    for server in servers:
+        if server["id"] == wanted:
+            return server
+    if server_id:
+        raise Problem(404, "Unknown PACS server. Reload the page.")
+    return servers[0]
+
+
+# ------------------------------------------------------------ DICOM network
+
+def association(context, server, storage_handler=None):
+    ae = AE(ae_title=CONFIG["local"]["ae_title"])
+    ae.acse_timeout = 8
+    ae.dimse_timeout = 30
+    ae.network_timeout = 30
+    ae.add_requested_context(context)
+    roles, handlers = [], []
+    if storage_handler:
+        for storage in STORAGE:
+            ae.add_requested_context(storage, SYNTAXES)
+            roles.append(build_role(storage, scp_role=True))
+        handlers.append((evt.EVT_C_STORE, storage_handler))
+    assoc = ae.associate(server["host"], server["port"], ae_title=server["ae_title"],
+                         ext_neg=roles, evt_handlers=handlers)
+    if not assoc.is_established:
+        raise Problem(502, f"Could not connect to {server['description'] or server['ae_title']} "
+                           f"({server['host']}:{server['port']}). Check the address, port, AE Titles "
+                           "and that the PACS accepts this workstation.")
+    return assoc
+
+
+def echo(server, local_ae):
+    """C-ECHO a server definition without saving it."""
+    ae = AE(ae_title=local_ae)
+    ae.acse_timeout = 8
+    ae.dimse_timeout = 10
+    ae.network_timeout = 10
+    ae.add_requested_context(sop.Verification)
+    assoc = ae.associate(server["host"], server["port"], ae_title=server["ae_title"])
+    if not assoc.is_established:
+        return {"ok": False, "message": "No association. Check the address, port and AE Titles, and that "
+                                        "the PACS has this workstation's AE Title registered."}
+    try:
+        status = assoc.send_c_echo()
+        code = getattr(status, "Status", None)
+        if code == 0:
+            return {"ok": True, "message": "C-ECHO succeeded."}
+        return {"ok": False, "message": f"PACS answered C-ECHO with status {status_text(code)}."}
+    finally:
+        if assoc.is_established:
+            assoc.release()
+
+
+def study_order(item):
+    def first(tag):
+        return (item.get(tag, {}).get("Value") or [""])[0] or ""
+    return first("00080020"), first("00080030"), first("0020000D")
+
+
+def query(filters, limit, server, weekdays=False, newest=False):
+    request = Dataset()
+    request.QueryRetrieveLevel = "STUDY"
+    for key in KEYS:
+        setattr(request, key, filters.get(key, ""))
+    result = []
+    recent = {}
+    code = None
+    cancelled = False
+    find_model = MODELS[CONFIG["model"]][0]
+    assoc = association(find_model, server)
+    try:
+        for status, ds in assoc.send_c_find(request, find_model):
+            code = getattr(status, "Status", None)
+            if code in (0xFF00, 0xFF01):
+                if ds and ds.get("StudyInstanceUID") and not cancelled:
+                    if not weekdays or is_weekday(str(ds.get("StudyDate", ""))):
+                        item = ds.to_json_dict()
+                        if newest:
+                            recent[str(ds.StudyInstanceUID)] = item
+                            if len(recent) > limit:
+                                del recent[min(recent, key=lambda key: study_order(recent[key]))]
+                        else:
+                            result.append(item)
+                if len(result) == limit and not cancelled:
+                    assoc.send_c_cancel(1, query_model=find_model)
+                    cancelled = True
+            elif code == 0 or (code == 0xFE00 and cancelled):
+                return sorted(recent.values(), key=study_order, reverse=True) if newest else result
+            else:
+                break
+        raise Problem(502, f"PACS C-FIND failed (status {status_text(code)}).")
+    finally:
+        if assoc.is_established:
+            assoc.release()
+
+
+def status_text(code):
+    return f"0x{code:04X}" if code is not None else "no response"
+
+
+# ---------------------------------------------------------------- listener
+
+def store_object(ds, file_meta, study, stage):
+    """Write one received object into the staging folder; return the C-STORE status."""
+    try:
+        ds.file_meta = file_meta
+        if uid(ds.StudyInstanceUID) != study:
+            return 0xA900
+        directory = stage / uid(ds.SeriesInstanceUID)
+        directory.mkdir(exist_ok=True)
+        path = directory / (uid(ds.SOPInstanceUID) + ".dcm")
+        dcmwrite(path, ds, enforce_file_format=True)
+        return 0
+    except Exception:
+        return 0xA700
+
+
+def listener_store(event):
+    # Only accept objects for the study a C-MOVE is currently delivering.
+    with ACTIVE_LOCK:
+        study, stage, receipt = ACTIVE.get("study"), ACTIVE.get("stage"), ACTIVE.get("receipt")
+    if not study:
+        return 0xC000
+    return store_received(event, study, stage, receipt)
+
+
+def store_received(event, study, stage, receipt):
+    status = store_object(event.dataset, event.file_meta, study, stage)
+    if status == 0 and receipt is not None:
+        receipt.record(event.request.DataSet.getbuffer().nbytes)
+    return status
+
+
+class TransferStats:
+    def __init__(self, progress):
+        self.progress = progress
+        self.lock = Lock()
+        self.samples = deque([(time.monotonic(), 0)])
+        self.received = 0
+        self.last_report = None
+
+    def record(self, size):
+        with self.lock:
+            self.received += size
+            now = time.monotonic()
+            if self.last_report is None or now - self.last_report >= .25:
+                self.report(now)
+
+    def report(self, now):
+        while len(self.samples) > 1 and now - self.samples[1][0] >= 2:
+            self.samples.popleft()
+        start, previous = self.samples[0]
+        speed = (self.received - previous) / max(now - start, .001)
+        self.samples.append((now, self.received))
+        self.last_report = now
+        try:
+            self.progress({"received_bytes": self.received, "bytes_per_second": round(speed)})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def finish(self):
+        with self.lock:
+            if self.received:
+                self.report(time.monotonic())
+
+
+def stop_listener():
+    server = LISTENER["server"]
+    LISTENER["server"] = None
+    if server is not None:
+        server.shutdown()
+
+
+def start_listener():
+    """(Re)start the Storage SCP that receives C-MOVE deliveries. Only runs when a server needs it."""
+    stop_listener()
+    if not any(s["retrieve"] == "C-MOVE" for s in CONFIG["servers"]):
+        LISTENER.update(state="off", message="Not running: no PACS server uses C-MOVE.")
+        return
+    local = CONFIG["local"]
+    ae = AE(ae_title=local["ae_title"])
+    ae.require_called_aet = True
+    ae.acse_timeout = 8
+    ae.dimse_timeout = 30
+    ae.network_timeout = 30
+    for storage in STORAGE:
+        ae.add_supported_context(storage, SYNTAXES)
+    ae.add_supported_context(sop.Verification)
+    try:
+        LISTENER["server"] = ae.start_server(("0.0.0.0", local["listener_port"]), block=False,
+                                             evt_handlers=[(evt.EVT_C_STORE, listener_store)])
+    except OSError as error:
+        LISTENER.update(state="error", message=f"Cannot listen on port {local['listener_port']}: "
+                                               f"{error.strerror or error}. Choose another listener port.")
+        return
+    LISTENER.update(state="listening", message=f"Listening on port {local['listener_port']} "
+                                               f"as {local['ae_title']}.")
+
+
+# --------------------------------------------------------------- retrieval
+
+def cache_root(server):
+    # Same inputs as before multi-server support, so existing caches stay valid.
+    endpoint = [server["host"], server["port"], server["ae_title"], CONFIG["local"]["ae_title"], CONFIG["model"]]
+    return CACHE_BASE / sha256(json.dumps(endpoint).encode()).hexdigest()[:16]
+
+
+def count_objects(stage):
+    return len(list(stage.glob("*/*.dcm")))
+
+
+def is_weekday(value):
+    try:
+        return time.strptime(value, "%Y%m%d").tm_wday < 5
+    except ValueError:
+        return False
+
+
+def retrieval_progress(status, progress):
+    if status is None:
+        return
+    complete = getattr(status, "NumberOfCompletedSuboperations", None)
+    remaining = getattr(status, "NumberOfRemainingSuboperations", None)
+    failed = getattr(status, "NumberOfFailedSuboperations", 0) or 0
+    warning = getattr(status, "NumberOfWarningSuboperations", 0) or 0
+    if complete is not None:
+        total = complete + remaining + failed + warning if remaining is not None else None
+        progress({"completed": complete, "total": total})
+
+
+def retrieve_get(study, patient, server, stage, progress, receipt):
+    model = MODELS[CONFIG["model"]][1]
+    assoc = association(model, server, lambda event: store_received(event, study, stage, receipt))
+    try:
+        if not any(c.as_scp for c in assoc.accepted_contexts if c.abstract_syntax in STORAGE):
+            raise Problem(502, "PACS did not accept a supported Storage SCP role for C-GET. "
+                               "Try the C-MOVE protocol for this server.")
+        request = identifier(study, patient)
+        code = None
+        progress({"phase": "downloading"})
+        for status, _ in assoc.send_c_get(request, model):
+            code = getattr(status, "Status", None)
+            retrieval_progress(status, progress)
+    finally:
+        if assoc.is_established:
+            assoc.release()
+    count = count_objects(stage)
+    if code != 0 or not count:
+        raise Problem(502, f"C-GET did not complete with images (status {status_text(code)}, "
+                           f"{count} unique objects received). Check PACS storage classes and transfer syntaxes.")
+    return count
+
+
+def retrieve_move(study, patient, server, stage, progress, receipt):
+    if LISTENER["state"] != "listening":
+        raise Problem(502, f"C-MOVE needs the local listener. {LISTENER['message']}")
+    local = CONFIG["local"]
+    model = MODELS[CONFIG["model"]][2]
+    with ACTIVE_LOCK:
+        ACTIVE.update(study=study, stage=stage, receipt=receipt)
+    try:
+        assoc = association(model, server)
+        try:
+            code = None
+            progress({"phase": "downloading"})
+            for status, _ in assoc.send_c_move(identifier(study, patient), local["ae_title"], model):
+                code = getattr(status, "Status", None)
+                retrieval_progress(status, progress)
+        finally:
+            if assoc.is_established:
+                assoc.release()
+        count = count_objects(stage)
+        deadline = time.monotonic() + 5
+        while code == 0 and not count and time.monotonic() < deadline:
+            time.sleep(0.25)
+            count = count_objects(stage)
+    finally:
+        with ACTIVE_LOCK:
+            ACTIVE.clear()
+    if code == 0xA801:
+        raise Problem(502, f"The PACS does not know the move destination \"{local['ae_title']}\". Register it "
+                           f"in the PACS with this computer's IP address and listener port {local['listener_port']}.")
+    if code != 0 or not count:
+        raise Problem(502, f"C-MOVE did not deliver images (status {status_text(code)}, {count} unique objects "
+                           f"received). The PACS must be able to reach this computer on port "
+                           f"{local['listener_port']} as \"{local['ae_title']}\"; check the firewall.")
+    return count
+
+
+def identifier(study, patient):
+    request = Dataset()
+    request.QueryRetrieveLevel = "STUDY"
+    request.StudyInstanceUID = study
+    if CONFIG["model"] == "patient":
+        request.PatientID = patient
+    return request
+
+
+def retrieve(study, patient, server, progress=lambda _: None):
+    root = cache_root(server)
+    destination = root / study
+    if destination.is_dir():
+        STUDY_DIRS[study] = destination
+        progress({"phase": "cached"})
+        return count_objects(destination)
+    if CONFIG["model"] == "patient" and (not patient or "*" in patient or "?" in patient or "\\" in patient):
+        raise Problem(400, "Patient Root retrieval requires the exact Patient ID.")
+    root.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix="incoming-", dir=root))
+    try:
+        run = retrieve_move if server["retrieve"] == "C-MOVE" else retrieve_get
+        receipt = TransferStats(progress)
+        count = run(study, patient, server, stage, progress, receipt)
+        receipt.finish()
+        stage.rename(destination)
+        STUDY_DIRS[study] = destination
+        return count
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+
+
+def study_directory(study):
+    known = STUDY_DIRS.get(study)
+    if known and known.is_dir():
+        return known
+    for root in sorted(CACHE_BASE.glob("*/")):
+        if (root / study).is_dir():
+            return root / study
+    return CACHE_BASE / "none" / study
+
+
+def cached(study, series=None, instance=None, cache_key=None):
+    study = uid(study)
+    directory = CACHE_BASE / cache_key / study if cache_key else study_directory(study)
+    if series:
+        directory /= uid(series)
+    if instance:
+        path = directory / (uid(instance) + ".dcm")
+        paths = [path] if path.is_file() else []
+    else:
+        paths = sorted(directory.glob("*.dcm" if series else "*/*.dcm"))
+    if not paths:
+        raise Problem(404, "No cached DICOM objects. Retrieve the study first.")
+    return paths
+
+
+def metadata(path):
+    ds = dcmread(path, stop_before_pixels=True)
+    return ds.to_json_dict()
+
+
+def cache_study_directories():
+    for root in CACHE_BASE.glob("*/"):
+        if not re.fullmatch(r"[a-f0-9]{16}", root.name):
+            continue
+        for directory in root.glob("*/"):
+            if len(directory.name) <= 64 and re.fullmatch(UID_PATTERN, directory.name, re.ASCII):
+                yield directory
+
+
+def downloaded_studies():
+    result = []
+    for directory in cache_study_directories():
+        for path in directory.glob("*/*.dcm"):
+            try:
+                item = dcmread(path, stop_before_pixels=True, specific_tags=[
+                    "PatientName", "PatientID", "StudyDescription", "StudyDate", "StudyTime",
+                ]).to_json_dict()
+            except (OSError, ValueError, InvalidDicomError):
+                continue
+            item["study"] = directory.name
+            item["cache"] = directory.parent.name
+            result.append(item)
+            break
+    return sorted(result, key=study_order, reverse=True)
+
+
+def delete_downloads(body):
+    if set(body) == {"all"} and body["all"] is True:
+        targets = list(cache_study_directories())
+    else:
+        study, key = body.get("study"), body.get("cache")
+        if (set(body) != {"study", "cache"} or not isinstance(study, str)
+                or not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{16}", key)):
+            raise Problem(400, "Invalid cached study.")
+        targets = [CACHE_BASE / key / uid(study)]
+    deleted, failed = [], 0
+    base = CACHE_BASE.resolve()
+    if base != CACHE_BASE.absolute():
+        raise Problem(400, "The cache directory redirects outside its expected location.")
+    for directory in targets:
+        study, key = directory.name, directory.parent.name
+        try:
+            expected = base / key / study
+            if directory.resolve() != expected or directory.is_symlink() or directory.parent.is_symlink():
+                raise OSError("Cache directory redirects outside its expected location.")
+            if not directory.is_dir():
+                continue
+            shutil.rmtree(expected)
+        except OSError:
+            failed += 1
+            continue
+        if STUDY_DIRS.get(study) == directory:
+            STUDY_DIRS.pop(study)
+        deleted.append({"study": study, "cache": key})
+    return {"deleted": deleted, "failed": failed}
+
+
+class Handler(BaseHTTPRequestHandler):
+    # Avoid logging query strings, which can contain patient identifiers.
+    def log_message(self, *_):
+        pass
+
+    def reply(self, code, kind, data):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def json(self, code, data, kind="application/json"):
+        self.reply(code, kind, json.dumps(data).encode())
+
+    def run_route(self, route):
+        try:
+            if self.headers.get("Host") not in (f"127.0.0.1:{CONFIG['http_port']}", f"localhost:{CONFIG['http_port']}"):
+                raise Problem(403, "Use the loopback URL displayed by the gateway.")
+            if not compare_digest(self.headers.get("X-PACSman-Session", "").encode("utf-8"), SESSION_TOKEN.encode("ascii")):
+                raise Problem(403, "Open PACSman Desktop to use this gateway.")
+            route()
+        except Problem as error:
+            self.json(error.status, {"error": str(error)})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as error:
+            print(f"Gateway error: {type(error).__name__}", flush=True)
+            self.json(500, {"error": "Unexpected gateway error."})
+
+    def do_GET(self):
+        self.run_route(self.get)
+
+    def do_POST(self):
+        self.run_route(self.post)
+
+    def read_json(self, limit):
+        if self.headers.get("Origin") not in (
+            f"http://127.0.0.1:{CONFIG['http_port']}", f"http://localhost:{CONFIG['http_port']}"):
+            raise Problem(403, "Use the viewer on this gateway.")
+        if self.headers.get_content_type() != "application/json":
+            raise Problem(415, "Expected JSON.")
+        length = self.headers.get("Content-Length", "")
+        if not length.isdecimal() or not 0 < int(length) <= limit:
+            raise Problem(400, "Invalid request size.")
+        try:
+            body = json.loads(self.rfile.read(int(length)))
+        except ValueError:
+            raise Problem(400, "Invalid JSON.") from None
+        if not isinstance(body, dict):
+            raise Problem(400, "Invalid request.")
+        return body
+
+    def post(self):
+        if self.path == "/api/downloads/delete":
+            self.json(200, delete_downloads(self.read_json(1024)))
+        elif self.path == "/api/retrieve":
+            body = self.read_json(8192)
+            if "studies" in body:
+                self.retrieve_batch(body)
+                return
+            study, patient, server_id = body.get("study"), body.get("patient", ""), body.get("server", "")
+            if not isinstance(study, str) or not isinstance(patient, str) or len(patient) > 64 \
+                    or not isinstance(server_id, str):
+                raise Problem(400, "Invalid retrieval request.")
+            study, server = uid(study), pick_server(server_id)
+            if self.headers.get("Accept") == "application/x-ndjson":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                emit = self.transfer_emitter()
+                try:
+                    emit({"started": True})
+                    emit({"instances": retrieve(study, patient, server, emit)})
+                except Problem as error:
+                    emit({"error": str(error)})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                except Exception as error:
+                    print(f"Retrieval error: {type(error).__name__}", flush=True)
+                    emit({"error": "Unexpected retrieval error."})
+            else:
+                self.json(200, {"instances": retrieve(study, patient, server)})
+        elif self.path == "/api/settings":
+            self.json(200, save_settings(self.read_json(65536)))
+        elif self.path == "/api/echo":
+            body = self.read_json(4096)
+            server = clean_server({**body, "description": "", "retrieve": "C-GET"})
+            local_ae = ae_title(body.get("local_ae"), "Local AE Title")
+            self.json(200, echo(server, local_ae))
+        else:
+            raise Problem(404, "Unknown endpoint.")
+
+    def transfer_emitter(self):
+        lock = Lock()
+        connected = True
+        def emit(event):
+            nonlocal connected
+            with lock:
+                if not connected:
+                    return
+                try:
+                    self.wfile.write((json.dumps(event) + "\n").encode())
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    connected = False
+        return emit
+
+    def retrieve_batch(self, body):
+        entries, server_id = body.get("studies"), body.get("server", "")
+        if not isinstance(entries, list) or not 1 <= len(entries) <= 30 or not isinstance(server_id, str):
+            raise Problem(400, "Select between 1 and 30 studies.")
+        targets = []
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("study"), str) or \
+                    not isinstance(entry.get("patient", ""), str) or len(entry.get("patient", "")) > 64:
+                raise Problem(400, "Invalid study in the download list.")
+            targets.append((uid(entry["study"]), entry.get("patient", "")))
+        server = pick_server(server_id)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        emit = self.transfer_emitter()
+        for index, (study, patient) in enumerate(targets):
+            def report(event):
+                emit({**event, "index": index})
+            report({"started": True})
+            try:
+                report({"instances": retrieve(study, patient, server, report)})
+            except Problem as error:
+                report({"error": str(error)})
+            except Exception as error:
+                print(f"Batch retrieval error: {type(error).__name__}", flush=True)
+                report({"error": "Unexpected retrieval error."})
+        emit({"finished": True})
+
+    def get(self):
+        url = urlsplit(self.path)
+        if url.path == "/favicon.ico":
+            self.reply(204, "image/x-icon", b"")
+            return
+        if url.path == "/dicomweb/studies":
+            try:
+                args = parse_qs(url.query, max_num_fields=14)
+                limit = int(args.pop("limit", ["30"])[0])
+                server_id = args.pop("server", [""])[0]
+                weekdays = args.pop("weekdays", ["0"])[0] == "1"
+                newest = args.pop("order", [""])[0] == "newest"
+                modalities = args.pop("modality", [])
+                if len(modalities) > 4 or any(m not in ("CR", "US", "CT", "MR") for m in modalities):
+                    raise ValueError
+                if not 1 <= limit <= 100 or any(k not in KEYS or len(v) != 1 or len(v[0]) > 64 for k, v in args.items()):
+                    raise ValueError
+            except ValueError:
+                raise Problem(400, "Invalid study query.") from None
+            filters = {k: v[0] for k, v in args.items()}
+            server = pick_server(server_id)
+            unique = {}
+            for modality in dict.fromkeys(modalities or [None]):
+                criteria = {**filters, "ModalitiesInStudy": modality} if modality else filters
+                for item in query(criteria, limit, server, weekdays, newest):
+                    unique.setdefault(item["0020000D"]["Value"][0], item)
+            results = sorted(unique.values(), key=study_order, reverse=True) if newest else list(unique.values())
+            result = results[:limit]
+            self.json(200, result, "application/dicom+json")
+            return
+        if url.path == "/api/settings":
+            self.json(200, public_settings())
+            return
+        if url.path == "/api/downloads":
+            self.json(200, downloaded_studies())
+            return
+        match = re.fullmatch(r"/dicomweb(?:/cache/([a-f0-9]{16}))?/studies/([^/]+)(?:/series/([^/]+)(?:/instances/([^/]+))?)?(/metadata|/file)?", url.path)
+        if match:
+            cache_key, study, series, instance, action = match.groups()
+            paths = cached(study, series, instance, cache_key)
+            if action == "/metadata":
+                self.json(200, [metadata(p) for p in paths], "application/dicom+json")
+            elif action == "/file" and instance:
+                self.reply(200, "application/dicom", paths[0].read_bytes())
+            elif not action:
+                self.multipart(paths)
+            else:
+                raise Problem(404, "Unknown endpoint.")
+            return
+        name = url.path.removeprefix("/") or "index.html"
+        if name == "desktop/pacs-settings.js":
+            kind = "text/javascript"
+        elif name in {"viewer.js", "reference.js", "local-import.js", "mpr.js", "volume-renderer.js",
+                      "registration-worker.js", "zip.js", "core.js", "loader.js", "parser.js",
+                      "index.worker.bundle.min.worker.js"}:
+            kind = "text/javascript"
+        elif name == "index.html":
+            kind = "text/html; charset=utf-8"
+        elif name == "style.css":
+            kind = "text/css"
+        elif name == "pacsman-icon.svg":
+            kind = "image/svg+xml"
+        elif re.fullmatch(r"(bronchopulmonary|liver-segments)-[0-9]{3}\.png", name):
+            kind = "image/png"
+        elif name == "hounsfield-scale.jpeg":
+            kind = "image/jpeg"
+        else:
+            raise Problem(404, "Unknown endpoint.")
+        path = ROOT / name
+        if not path.is_file():
+            raise Problem(404, "Viewer asset not found.")
+        self.reply(200, kind, path.read_bytes())
+
+    def multipart(self, paths):
+        boundary = uuid4().hex
+        self.send_response(200)
+        self.send_header("Content-Type", f'multipart/related; type="application/dicom"; boundary="{boundary}"')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        for path in paths:
+            syntax = dcmread(path, stop_before_pixels=True).file_meta.TransferSyntaxUID
+            self.wfile.write(f"--{boundary}\r\nContent-Type: application/dicom; transfer-syntax={syntax}\r\n\r\n".encode())
+            with path.open("rb") as source:
+                shutil.copyfileobj(source, self.wfile)
+            self.wfile.write(b"\r\n")
+        self.wfile.write(f"--{boundary}--\r\n".encode())
+
+
+if __name__ == "__main__":
+    DATA.mkdir(parents=True, exist_ok=True)
+    CONFIG = load_config()
+    try:
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            CONFIG["http_port"] = server.server_port
+            start_listener()
+            url = f"http://127.0.0.1:{CONFIG['http_port']}"
+            print(f"Viewer: {url}", flush=True)
+            if "--open" in sys.argv:
+                Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+            server.serve_forever()
+    finally:
+        stop_listener()
