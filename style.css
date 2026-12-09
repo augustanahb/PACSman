@@ -243,8 +243,8 @@ header { position: relative; z-index: 5; }
 .grid-pane.compare-axial .imaging-surface.has-image ~ .plane-label { display: none; }
 #series-list button[draggable="true"] { cursor: grab; }
 #series-list button[draggable="true"]:active { cursor: grabbing; }
-#grid-view-menu { position: fixed; z-index: 10; display: grid; gap: .2rem; padding: .35rem; min-width: 135px; border: 1px solid var(--line); border-radius: .4rem; background: var(--panel); box-shadow: 0 .4rem 1rem #0009; }
-#grid-view-menu button { text-align: left; }
+:is(#grid-view-menu, #pane-tools-menu) { position: fixed; z-index: 10; display: grid; gap: .2rem; padding: .35rem; min-width: 135px; border: 1px solid var(--line); border-radius: .4rem; background: var(--panel); box-shadow: 0 .4rem 1rem #0009; }
+:is(#grid-view-menu, #pane-tools-menu) button { text-align: left; }
 .patient-summary { margin: 0 0 .4rem; padding: .25rem .15rem .45rem; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; }
 .patient-summary h2 { margin: 0; overflow-wrap: anywhere; }
 .study-caption { margin: .2rem 0; font-size: 10px; font-variant-numeric: tabular-nums; }
@@ -464,3 +464,14 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
   margin: 0;
   transform: translate(-50%, -50%);
 }
+
+#pane-tools-menu button { display: grid; grid-template-columns: 1rem 1fr auto; align-items: center; gap: .55rem; min-width: 10.5rem; }
+#pane-tools-menu svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#pane-tools-menu kbd { color: var(--muted); }
+#pane-tools-menu button:is([data-pane-tool="rotate-image"], [data-pane-tool="enhance"]) { margin-top: .2rem; }
+.pane-view { display: none; position: absolute; z-index: 3; top: 2.2rem; left: .65rem; min-height: 0; padding: .15rem .4rem; font-size: 11px; }
+.pane-view::after { content: "⌄"; margin-left: .4rem; }
+.grid-pane .imaging-surface.has-image ~ .pane-view,
+.mpr > .pane .imaging-surface.has-image ~ .pane-view { display: block; }
+.pane-main .imaging-surface.has-image ~ .pane-view,
+.grid-pane.compare-axial .imaging-surface.has-image ~ .pane-view { top: 4.8rem; }

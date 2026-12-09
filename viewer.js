@@ -85,6 +85,7 @@ function start() {
   layoutGrid.style.setProperty("--picker-columns", maxColumns);
   const seriesDragType = "application/x-local-dicom-series";
   const gridViewMenu = byId("grid-view-menu");
+  const paneToolsMenu = byId("pane-tools-menu");
   for (let row = 1; row <= maxRows; row++) {
     for (let column = 1; column <= maxColumns; column++) {
       const button = document.createElement("button");
@@ -299,7 +300,7 @@ function start() {
   }]));
   let gridLayout = "";
   let comparison = null;
-  let menuPane = null;
+  let paneMenu = null;
   let gridVolume = null;
   let gridVolumeRequest = null;
   const overlay = panes.map((pane, i) => {
@@ -2555,9 +2556,13 @@ function start() {
     }
   }
 
-  function closeGridViewMenu() {
-    menuPane = null;
-    gridViewMenu.hidden = true;
+  function closeGridViewMenu(restoreFocus = false) {
+    if (!paneMenu) return;
+    const { menu, trigger } = paneMenu;
+    paneMenu = null;
+    menu.hidden = true;
+    if (trigger.classList.contains("pane-view")) trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus({ preventScroll: true });
   }
 
   function canChangeComparisonView(state) {
@@ -2565,38 +2570,90 @@ function start() {
     return comparison?.columns.length >= 3 && !!column;
   }
 
-  function openGridViewMenu(state, x, y) {
-    if (comparison && !canChangeComparisonView(state)) return;
-    if (state.group === null) return;
-    menuPane = state;
-    selectSurface(state.surface);
+  function openPaneMenu(menu, surface, trigger, x, y) {
+    closeGridViewMenu();
+    selectSurface(surface);
+    paneMenu = { menu, surface, trigger };
+    if (trigger.classList.contains("pane-view")) trigger.setAttribute("aria-expanded", "true");
+    menu.hidden = false;
+    menu.style.left = Math.max(0, Math.min(x, window.innerWidth - menu.offsetWidth - 4)) + "px";
+    menu.style.top = Math.max(0, Math.min(y, window.innerHeight - menu.offsetHeight - 4)) + "px";
+    (menu.querySelector('[aria-pressed="true"]:not(:disabled)') ?? menu.querySelector("button:not(:disabled)"))?.focus();
+  }
+
+  function paneView(surface) {
+    const state = gridPanes.get(surface.id);
+    return state?.view ?? surface.closest(".pane").dataset.plane;
+  }
+
+  function openGridViewMenu(surface, trigger) {
+    const state = gridPanes.get(surface.id);
     for (const button of gridViewMenu.querySelectorAll("[data-view]")) {
-      const view = button.dataset.view;
-      button.disabled = view !== "axial" && !state.geometry;
-      button.setAttribute("aria-pressed", view === state.view);
+      button.disabled = Boolean(state && button.dataset.view !== "axial" && !state.geometry);
+      button.setAttribute("aria-pressed", button.dataset.view === paneView(surface));
     }
-    gridViewMenu.hidden = false;
-    gridViewMenu.style.left = Math.max(0, Math.min(x, window.innerWidth - gridViewMenu.offsetWidth - 4)) + "px";
-    gridViewMenu.style.top = Math.max(0, Math.min(y, window.innerHeight - gridViewMenu.offsetHeight - 4)) + "px";
-    gridViewMenu.querySelector('[aria-pressed="true"]')?.focus();
+    const { left, bottom } = trigger.getBoundingClientRect();
+    openPaneMenu(gridViewMenu, surface, trigger, left, bottom + 4);
+  }
+
+  function openPaneTools(surface, x, y) {
+    selectSurface(surface);
+    for (const button of paneToolsMenu.querySelectorAll("[data-pane-tool]")) {
+      const tool = button.dataset.paneTool;
+      button.disabled = tool !== "rotate-image" && byId(tool).disabled;
+      button.setAttribute("aria-pressed", tool === activeTool);
+    }
+    openPaneMenu(paneToolsMenu, surface, surface, x, y);
   }
 
   gridViewMenu.addEventListener("click", event => {
     const button = event.target.closest("[data-view]");
-    const state = menuPane;
-    if (!state || !button || button.disabled) return;
-    closeGridViewMenu();
-    state.surface.focus({ preventScroll: true });
-    chooseGridView(state, button.dataset.view);
+    const surface = paneMenu?.surface;
+    if (!surface || !button || button.disabled) return;
+    const view = button.dataset.view;
+    closeGridViewMenu(true);
+    if (view === paneView(surface)) return;
+    const state = gridPanes.get(surface.id);
+    const column = comparison?.byPane.get(state);
+    if (!state || (column && !canChangeComparisonView(state))) {
+      const target = (column ? column.states.map(peer => peer.surface) : mprSurfaces)
+        .find(peer => paneView(peer) === view);
+      if (!target) return;
+      const from = surface.closest(".pane"), to = target.closest(".pane");
+      if (column) swapGridPanes(from, to);
+      else swapPanes(from, to);
+      selectSurface(target);
+      target.focus({ preventScroll: true });
+    } else {
+      chooseGridView(state, view);
+    }
   });
-  gridViewMenu.addEventListener("keydown", event => {
-    if (event.key !== "Escape") return;
-    const state = menuPane;
-    closeGridViewMenu();
-    state?.surface.focus({ preventScroll: true });
+
+  paneToolsMenu.addEventListener("click", event => {
+    const button = event.target.closest("[data-pane-tool]");
+    if (!button || button.disabled) return;
+    closeGridViewMenu(true);
+    setTool(button.dataset.paneTool);
   });
+
+  for (const menu of [gridViewMenu, paneToolsMenu]) {
+    menu.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeGridViewMenu(true);
+      } else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const choices = [...menu.querySelectorAll("button:not(:disabled)")];
+        const index = choices.indexOf(document.activeElement);
+        const delta = event.key === "ArrowUp" ? -1 : 1;
+        const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1
+          : (index + delta + choices.length) % choices.length;
+        choices[next]?.focus();
+      }
+    });
+  }
   document.addEventListener("pointerdown", event => {
-    if (!gridViewMenu.contains(event.target)) closeGridViewMenu();
+    if (paneMenu && !paneMenu.menu.contains(event.target) && !paneMenu.trigger.contains(event.target)) closeGridViewMenu();
   });
 
   function openImage(item) {
@@ -3316,16 +3373,20 @@ function start() {
     mprSurfaces.forEach(drawMeasurements);
   }
 
-  function crosshairCanvasPoint(surface) {
+  function crosshairImagePoint(surface) {
     if (!crosshair || !volume || gridPanes.has(surface.id) || !core.getImage(surface)) return null;
     const plane = surface.closest(".pane").dataset.plane;
-    if (oblique) return nativeToCanvas(surface, oblique.views[plane]);
+    if (oblique) return oblique.views[plane];
     const { cols, rows, axes } = volume.geometry;
     const z = volume.depth - 1 - crosshair.z;
-    const point = plane === "axial" ? { x: crosshair.x, y: crosshair.y } :
+    return plane === "axial" ? { x: crosshair.x, y: crosshair.y } :
       plane === "coronal" ? { x: axes[0] > 0 ? crosshair.x : cols - 1 - crosshair.x, y: z } :
         { x: axes[4] > 0 ? crosshair.y : rows - 1 - crosshair.y, y: z };
-    return core.pixelToCanvas(surface, point);
+  }
+
+  function crosshairCanvasPoint(surface) {
+    const point = crosshairImagePoint(surface);
+    return point && nativeToCanvas(surface, point);
   }
 
   function crosshairAxes(plane) {
@@ -3337,20 +3398,19 @@ function start() {
 
   function crosshairLines(surface, center) {
     const plane = surface.closest(".pane").dataset.plane;
+    const point = crosshairImagePoint(surface);
     return Object.entries(crosshairAxes(plane)).map(([handle, other]) => {
-      let direction = handle === "horizontal" ? [1, 0] : [0, 1];
+      let [x, y] = handle === "horizontal" ? [1, 0] : [0, 1];
       if (oblique) {
         const view = oblique.views[plane];
         const axis = mprCross(view.n, oblique.views[other].n);
-        const end = nativeToCanvas(surface, {
-          x: view.x + mprDot(axis, view.h) / view.sx,
-          y: view.y + mprDot(axis, view.v) / view.sy,
-        });
-        const dx = end.x - center.x;
-        const dy = end.y - center.y;
-        const size = Math.hypot(dx, dy);
-        if (size) direction = [dx / size, dy / size];
+        x = mprDot(axis, view.h) / view.sx;
+        y = mprDot(axis, view.v) / view.sy;
       }
+      const end = nativeToCanvas(surface, { x: point.x + x, y: point.y + y });
+      const dx = end.x - center.x, dy = end.y - center.y;
+      const size = Math.hypot(dx, dy);
+      const direction = size ? [dx / size, dy / size] : [x, y];
       return { handle, other, direction };
     });
   }
@@ -4109,6 +4169,15 @@ function start() {
     requestAnimationFrame(() => core.getEnabledElements().forEach(({ element }) => core.resize(element, true)));
   }
 
+  function startRollRotate(gesture) {
+    const { left, top, width, height } = gesture.surface.getBoundingClientRect();
+    gesture.rotationCenter = { x: left + width / 2, y: top + height / 2 };
+    gesture.rotationStart = core.getViewport(gesture.surface).rotation || 0;
+    gesture.rotationAngle = Math.atan2(gesture.point.y - gesture.rotationCenter.y, gesture.point.x - gesture.rotationCenter.x);
+    gesture.roll = gesture.point.y < top + height * .8;
+    gesture.rollStart = gesture.point.x;
+  }
+
   function startChord(event, gesture) {
     const mode = { 3: "rotate-image", 5: "pan", 6: "zoom" }[event.buttons];
     if (!mode || gesture.chord) return;
@@ -4120,16 +4189,23 @@ function start() {
     gesture.measure = undefined;
     gesture.mode = mode;
     gesture.chord = true;
-    if (mode === "rotate-image") {
-      const { left, top, width, height } = gesture.surface.getBoundingClientRect();
-      gesture.rotationCenter = { x: left + width / 2, y: top + height / 2 };
-      gesture.rotationStart = core.getViewport(gesture.surface).rotation || 0;
-      gesture.rotationAngle = Math.atan2(gesture.point.y - gesture.rotationCenter.y, gesture.point.x - gesture.rotationCenter.x);
-    }
+    if (mode === "rotate-image") startRollRotate(gesture);
   }
 
   for (const surface of surfaces) {
     const pane = surface.closest(".pane");
+    const viewButton = document.createElement("button");
+    viewButton.className = "pane-view";
+    viewButton.type = "button";
+    viewButton.textContent = "View";
+    viewButton.setAttribute("aria-label", "View");
+    viewButton.setAttribute("aria-controls", "grid-view-menu");
+    viewButton.setAttribute("aria-expanded", "false");
+    viewButton.onclick = () => {
+      if (paneMenu?.trigger === viewButton) closeGridViewMenu(true);
+      else openGridViewMenu(surface, viewButton);
+    };
+    pane.append(viewButton);
     surface.addEventListener("cornerstoneimagerendered", () => {
       const profile = performanceLogging && comparison?.byPane.has(gridPanes.get(surface.id));
       const started = profile ? performance.now() : 0;
@@ -4163,9 +4239,9 @@ function start() {
     });
     surface.addEventListener("contextmenu", event => {
       event.preventDefault();
-      if (grid && event.button !== 2) {
+      if (event.button !== 2 && core.getImage(surface)) {
         const rect = surface.getBoundingClientRect();
-        openGridViewMenu(grid, rect.left + 12, rect.top + 24);
+        openPaneTools(surface, rect.left + 12, rect.top + 24);
       }
     });
     surface.addEventListener("auxclick", event => event.preventDefault());
@@ -4217,6 +4293,7 @@ function start() {
       selectSurface(surface);
       const point = { x: event.clientX, y: event.clientY };
       dragging = { surface, mode, handle, startEvent: event, start: point, point, moved: false, remainder: 0, move, finish };
+      if (mode === "rotate-image") startRollRotate(dragging);
       if (label) {
         dragging.label = label;
         selectedMeasurement = label.line;
@@ -4307,7 +4384,8 @@ function start() {
       } else if (dragging.mode === "rotate-image") {
         const center = dragging.rotationCenter;
         const angle = Math.atan2(event.clientY - center.y, event.clientX - center.x);
-        const degrees = (angle - dragging.rotationAngle) * 180 / Math.PI;
+        const degrees = dragging.roll ? (event.clientX - dragging.rollStart) * .5
+          : (angle - dragging.rotationAngle) * 180 / Math.PI;
         changeViewport(settings => { settings.rotation = (dragging.rotationStart + degrees + 720) % 360; }, surface);
       } else if (dragging.mode === "scroll") {
         dragging.remainder -= dy;
@@ -4340,8 +4418,8 @@ function start() {
         dragging = undefined;
         return;
       }
-      if (grid && event.button === 2 && ["none", "swap-view"].includes(dragging.mode) &&
-          !dragging.moved && !dragging.chord) openGridViewMenu(grid, event.clientX, event.clientY);
+      if (event.button === 2 && ["none", "swap-view"].includes(dragging.mode) &&
+          !dragging.moved && !dragging.chord) openPaneTools(surface, event.clientX, event.clientY);
       if (dragging.mode === "crosshair" && dragging.handle === "rotate") {
         if (dragging.rotation) rotateCrosshair(event, dragging, true);
         else if (Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) > 4) {
