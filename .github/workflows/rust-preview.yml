@@ -19,7 +19,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             artifact: PACSman-Rust-Windows-x64
             package: rust-dist/*.zip
-          - runner: macos-15
+          - runner: macos-26
             arch: arm64
             target: aarch64-apple-darwin
             artifact: PACSman-Rust-macOS-Apple-Silicon
