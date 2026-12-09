@@ -169,6 +169,7 @@ async function readLocalStudies(files, progress = () => {}, onImage = () => {}) 
 
     const fields = {
       "0020000D": study, "0020000E": series, "00080018": sop,
+      "00201209": data.string("x00201209"),
       "00200011": data.string("x00200011"), "00200013": data.string("x00200013"),
       "00081030": data.string("x00081030"), "0008103E": data.string("x0008103e"),
       "00181030": data.string("x00181030"), "00180015": data.string("x00180015"),

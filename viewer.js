@@ -679,7 +679,8 @@ function start() {
     const sidebar = seriesList.parentElement;
     seriesList.before(pending);
     const loadingSeries = new Map();
-    const possibleScouts = new Set();
+    const possibleScouts = new Map();
+    const completedThumbnails = new Map();
     const loadingPatients = new Map();
     const existingPatient = studyMetadata;
     let provisionalPatient;
@@ -739,14 +740,14 @@ function start() {
           summary.hidden = false;
           byId("study-empty").hidden = true;
         }
-        let imagesRead = 1;
+        const items = [item];
         if (isGrayscaleImage(item) && value(item, "00080060") === "CT") {
           // The first CT series may turn out to be an unlabeled single-image scout.
           if (!possibleScouts.has(key)) {
-            possibleScouts.add(key);
+            possibleScouts.set(key, item);
             return;
           }
-          imagesRead = 2;
+          items.unshift(possibleScouts.get(key));
           possibleScouts.delete(key);
         }
         const row = document.createElement("li");
@@ -757,25 +758,57 @@ function start() {
         title.textContent = value(item, "0008103E") || value(item, "00181030") ||
           "Series " + (number || loadingSeries.size + 1);
         bar.setAttribute("aria-label", "Reading " + title.textContent);
-        const preview = document.createElement("div");
+        const preview = document.createElement("canvas");
+        preview.width = preview.height = 112;
         preview.className = "series-thumb";
         preview.setAttribute("aria-hidden", "true");
         const caption = document.createElement("div");
-        count.textContent = imagesRead + (imagesRead === 1 ? " image read" : " images read");
+        count.textContent = items.length + (items.length === 1 ? " image read" : " images read");
         caption.append(title, count, bar);
         row.append(preview, caption);
         row.className = "series-import-row";
         patientRows(item).append(row);
-        entry = { count, images: imagesRead - 1 };
+        entry = { count, items, bar, preview, total: 0 };
         loadingSeries.set(key, entry);
+      } else {
+        entry.items.push(item);
       }
-      entry.images++;
+      const declaredTotal = Number(value(item, "00201209"));
+      if (Number.isInteger(declaredTotal) && declaredTotal > 0) entry.total = Math.max(entry.total, declaredTotal);
+      if (entry.items.length === entry.total) {
+        showCompletedThumbnail(key, entry);
+      } else if (completedThumbnails.delete(key)) {
+        entry.preview.getContext("2d").clearRect(0, 0, entry.preview.width, entry.preview.height);
+      }
+
       if (!updateFrame) updateFrame = requestAnimationFrame(() => {
         updateFrame = 0;
-        for (const { count, images } of loadingSeries.values()) {
-          count.textContent = images + (images === 1 ? " image read" : " images read");
+        for (const { count, items, bar, total } of loadingSeries.values()) {
+          count.textContent = items.length + (items.length === 1 ? " image read" : " images read");
+          if (total >= items.length) {
+            bar.max = total;
+            bar.value = items.length;
+          } else {
+            bar.removeAttribute("value");
+          }
         }
       });
+    }
+
+    async function showCompletedThumbnail(key, entry) {
+      const { items, preview, total } = entry;
+      const ordered = orderSeries(items).items;
+      const resource = openImage(ordered[Math.floor(ordered.length / 2)]);
+      try {
+        const image = await core.loadImage(resource.id);
+        if (!preview.isConnected || entry.total !== total || items.length !== total) return;
+        paintThumbnail(preview, image);
+        completedThumbnails.set(key, preview);
+      } catch {
+        // The normal thumbnail loader can retry after import.
+      } finally {
+        URL.revokeObjectURL(resource.url);
+      }
     }
 
     try {
@@ -798,7 +831,7 @@ function start() {
       }
       const studyOrder = [...new Set([...result.studies.keys(), ...openedLocalStudies.keys()])];
       const items = studyOrder.flatMap(uid => [...openedLocalStudies.get(uid).values()]);
-      openLocalStudy(items, studyOrder.length > 1 ? studyOrder : []);
+      openLocalStudy(items, studyOrder.length > 1 ? studyOrder : [], completedThumbnails);
       provisionalPatient = undefined;
     } catch (error) {
       importStatus.textContent = "Could not import files. " + (error.message || "The files could not be read.");
@@ -816,9 +849,9 @@ function start() {
     }
   }
 
-  function openLocalStudy(items, studyOrder = []) {
+  function openLocalStudy(items, studyOrder = [], completedThumbnails) {
     clearViewer();
-    displaySeries(items, studyOrder, { compare: false, preferMultiImage: true });
+    displaySeries(items, studyOrder, { compare: false, preferMultiImage: true, completedThumbnails });
   }
 
   async function json(url, options) {
@@ -951,7 +984,7 @@ function start() {
     return value(item, "0020000D") + "/" + seriesKey;
   }
 
-  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, append = false } = {}) {
+  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, append = false, completedThumbnails } = {}) {
     const previousSelection = series.value;
     const bySeries = new Map();
     for (const item of instances.filter(isDisplayImage)) {
@@ -1030,7 +1063,11 @@ function start() {
         items.length + (items.length === 1 ? " image" : " images")].filter(Boolean).join(" · ");
       caption.append(title, detail);
       button.append(thumb, caption);
-      if (!isAlwaysHiddenSeries(items)) previews.push({ canvas: thumb, items, group: number });
+      if (!isAlwaysHiddenSeries(items)) {
+        const completed = completedThumbnails?.get(displayedSeriesKey(item));
+        if (completed) thumb.getContext("2d").drawImage(completed, 0, 0);
+        previews.push({ canvas: thumb, items, group: number, completed });
+      }
       button.onclick = event => {
         if (event.ctrlKey || event.metaKey) {
           const activeGroup = Number(series.value);
@@ -2501,9 +2538,10 @@ function start() {
       .slice(0, maxWarmSeries).map(entry => entry.group) : []);
     const queue = [...previews].sort((a, b) => Number(warmGroups.has(b.group)) - Number(warmGroups.has(a.group)));
     if (firstImage) await firstImage;
-    for (const { canvas, items, group } of queue) {
+    for (const { canvas, items, group, completed } of queue) {
       if (ticket !== thumbnailGeneration) return;
       const warm = warmGroups.has(group) && !gridLayout && !document.hidden;
+      if (completed && !warm) continue;
       const ordered = warm ? orderSeries(items) : null;
       const item = ordered ? ordered.items[preferMpr && ordered.geometry ? Math.floor(items.length / 2) : 0]
         : items[Math.floor(items.length / 2)];
@@ -2511,7 +2549,7 @@ function start() {
       if (warm) warmedSeriesImages.set(item, resource);
       try {
         const image = warm ? await core.loadAndCacheImage(resource.id) : await core.loadImage(resource.id);
-        if (ticket === thumbnailGeneration) paintThumbnail(canvas, image);
+        if (ticket === thumbnailGeneration && !completed) paintThumbnail(canvas, image);
       } catch {
         canvas.classList.add("thumbnail-unavailable");
       } finally {
