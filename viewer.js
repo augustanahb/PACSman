@@ -441,6 +441,8 @@ function start() {
 
   let groups = [];
   const inferredSurviews = new Set();
+  let layoutHistory = [];
+  let restoredPlanes;
   let stack = [];
   let stackItems = [];
   let index = 0;
@@ -1046,6 +1048,7 @@ function start() {
     stack = [];
     stackItems = [];
     groups = [];
+    layoutHistory = [];
     stopLiveComparison();
     inferredSurviews.clear();
     index = 0;
@@ -1167,6 +1170,7 @@ function start() {
       bySeries.get(key).push(item);
     }
     const rank = item => studyOrder.indexOf(value(item, "0020000D"));
+    layoutHistory = [];
     groups = [...bySeries.values()].sort((a, b) =>
       rank(a[0]) - rank(b[0]) ||
       Number(value(a[0], "00200011")) - Number(value(b[0], "00200011")) ||
@@ -1367,7 +1371,7 @@ function start() {
     }
   }
 
-  function selectSeries() {
+  function selectSeries(saved) {
     if (series.value === "" || !groups[Number(series.value)]) return;
     if (gridLayout) {
       const state = gridPanes.get(activeSurface.id) ?? gridPanes.get("grid1");
@@ -1393,7 +1397,9 @@ function start() {
       if (resource.url) localUrls.push(resource.url);
       return resource.id;
     });
-    const firstImage = show(preferMpr && currentGeometry ? Math.floor(stack.length / 2) : 0, false);
+    restoredPlanes = saved?.views;
+    const firstImage = show(savedIndex(restoredPlanes?.axial, items, items.length,
+      preferMpr && currentGeometry ? Math.floor(stack.length / 2) : 0), false, restoredPlanes?.axial);
     if (preferMpr) prepareMpr();
     return firstImage;
   }
@@ -1442,6 +1448,7 @@ function start() {
       state.pendingAxial = null;
       state.displayedAxial = null;
       state.axialWarmup = null;
+      state.restoredView = undefined;
       setGridLoading(state);
       for (const url of state.urls.values()) URL.revokeObjectURL(url);
       state.urls.clear();
@@ -1461,7 +1468,7 @@ function start() {
     }
   }
 
-  function startComparison(count, picked = [], focused = 0) {
+  function startComparison(count, picked = [], focused = 0, snapshots = []) {
     if (performanceLogging) recordPerformance("compare-start", { panes: count });
     const retained = new Map();
     if (count >= 3 && comparison?.columns.length >= 3) {
@@ -1512,13 +1519,13 @@ function start() {
     });
     comparison = { columns, byPane };
     columns.forEach((column, i) => {
-      if (picked[i] !== undefined) assignComparisonSeries(column, picked[i], retained.get(picked[i]));
+      if (picked[i] !== undefined) assignComparisonSeries(column, picked[i], retained.get(picked[i]), snapshots[i]);
     });
     selectSurface(columns[focused].states[0].surface);
     reportTools();
   }
 
-  function assignComparisonSeries(column, group, retained) {
+  function assignComparisonSeries(column, group, retained, saved) {
     if (!groups[group]) return;
     column.revision++;
     clearTimeout(column.timer);
@@ -1548,7 +1555,8 @@ function start() {
       state.items = items;
       if (retained) state.view = retained.view;
       state.cutIndex = null;
-      state.index = retained?.index ?? Math.floor(gridLength(state) / 2);
+      state.restoredView = saved?.views[state.view];
+      state.index = savedIndex(saved?.views[state.view], items, gridLength(state), retained?.index ?? Math.floor(gridLength(state) / 2));
       const surface = state.surface;
       surface.closest(".pane").hidden = state !== column.states[0] && !geometry;
       core.disable(surface);
@@ -1640,6 +1648,8 @@ function start() {
       state.cutIndex = index;
       core.displayImage(state.surface, image, settings);
       if (!settings) core.reset(state.surface);
+      restoreViewport(state.surface, state.restoredView);
+      state.restoredView = undefined;
       state.surface.classList.add("has-image");
     };
     for (const state of column.states) {
@@ -2265,7 +2275,7 @@ function start() {
     }));
   }
 
-  function assignGridSeries(state, group, forceAxial = false) {
+  function assignGridSeries(state, group, forceAxial = false, saved) {
     const column = comparison?.byPane.get(state);
     if (column) {
       assignComparisonSeries(column, group);
@@ -2281,13 +2291,15 @@ function start() {
     state.items = state.geometry?.items || groups[group].slice().sort((a, b) =>
       Number(value(a, "00200013")) - Number(value(b, "00200013")) ||
       value(a, "00080018").localeCompare(value(b, "00080018")));
-    state.index = 0;
+    if (saved && state.geometry) state.view = saved.primary;
+    state.restoredView = saved?.views[state.view];
+    state.index = savedIndex(saved?.views[state.view], state.items, gridLength(state), 0);
     updateGridLabel(state);
     if (state.surface === activeSurface) {
       series.value = String(group);
       markSeries(group);
     }
-    showGridSlice(state, 0, false);
+    showGridSlice(state, state.index, false);
   }
 
   async function showGridSlice(state, position, preserve = true) {
@@ -2426,6 +2438,8 @@ function start() {
         : core.getImage(state.surface) && core.getViewport(state.surface)) || undefined;
       core.displayImage(state.surface, image, settings);
       if (!settings) core.reset(state.surface);
+      restoreViewport(state.surface, state.restoredView);
+      state.restoredView = undefined;
       state.surface.classList.add("has-image");
       if (profile) recordPerformance("slice-display", { pane: state.surface.id, submitMs: ms(performance.now() - decoded) });
       if (column && !column.building && !column.volume && comparison.columns.length >= 3 &&
@@ -2471,6 +2485,10 @@ function start() {
       gridVolumeRequest.panes.set(state, revision);
       setGridLoading(state, "Preparing reformat…", gridVolumeRequest.count, state.items.length);
       return gridVolumeRequest.promise;
+    }
+    if (gridVolumeRequest) {
+      return gridVolumeRequest.promise.catch(() => null).then(() =>
+        state.revision === revision ? getGridVolume(state, revision) : null);
     }
     const request = { group, panes: new Map([[state, revision]]), count: 0 };
     gridVolume = null;
@@ -2740,7 +2758,7 @@ function start() {
     projection.value = projection.disabled ? "slice" : projectionMode;
   }
 
-  async function show(position, preserve = true) {
+  async function show(position, preserve = true, saved) {
     if (!stack.length || position < 0 || position >= stack.length) return;
     const ticket = ++generation;
     index = position;
@@ -2763,7 +2781,7 @@ function start() {
       const settings = preserve && core.getImage(viewport) ? core.getViewport(viewport) : undefined;
       core.displayImage(viewport, image, settings);
       if (!settings) core.reset(viewport);
-      if (!preserve) core.reset(viewport);
+      restoreViewport(viewport, saved);
       viewport.classList.add("has-image");
       updateControls(!!core.getImage(activeSurface));
       reportTools();
@@ -3004,6 +3022,7 @@ function start() {
   }
 
   function resetMpr() {
+    restoredPlanes = undefined;
     exitVolumeRendering();
     setLoading("mpr");
     setLoading("first-image");
@@ -3055,10 +3074,11 @@ function start() {
       const enabled = core.getEnabledElements().some(entry => entry.element === surface);
       if (!enabled) {
         core.enable(surface);
-        positions[plane] = Math.floor(planeLength(plane) / 2);
+        positions[plane] = savedIndex(restoredPlanes?.[plane], [], planeLength(plane), Math.floor(planeLength(plane) / 2));
       }
       pane.querySelector(".plane-label").textContent = planeName(plane) + (incomplete ? " · Preview" : "");
       showReformat(plane, enabled);
+      if (!enabled) restoreViewport(surface, restoredPlanes?.[plane]);
     }
     updateControls(!!core.getImage(activeSurface));
   }
@@ -3801,6 +3821,112 @@ function start() {
   }
 
   series.addEventListener("change", selectSeries);
+
+  function savedIndex(saved, items, length, fallback) {
+    const matching = saved?.item ? items.indexOf(saved.item) : -1;
+    return Math.max(0, Math.min(length - 1, matching >= 0 ? matching : saved?.index ?? fallback));
+  }
+
+  function saveView(surface, index, item) {
+    const image = core.getImage(surface);
+    const settings = image && core.getViewport(surface);
+    if (!settings) return { index, item };
+    const fit = core.getDefaultViewportForImage(surface, image).scale;
+    return { index, item, settings, zoom: fit > 0 ? settings.scale / fit : 1 };
+  }
+
+  function restoreViewport(surface, saved) {
+    if (!saved?.settings) return;
+    const fit = core.getDefaultViewportForImage(surface, core.getImage(surface)).scale;
+    core.setViewport(surface, { ...saved.settings, scale: fit * saved.zoom });
+  }
+
+  function rememberLayout() {
+    const entries = [];
+    let selected;
+    if (gridLayout) {
+      const visible = gridSurfaces.filter(surface => !surface.closest(".pane").hidden);
+      visible.sort((a, b) => {
+        const first = a.getBoundingClientRect(), second = b.getBoundingClientRect();
+        return first.top - second.top || first.left - second.left;
+      });
+      const byColumn = new Map();
+      for (const surface of visible) {
+        const state = gridPanes.get(surface.id);
+        if (state.group == null) continue;
+        const column = comparison?.byPane.get(state);
+        let entry = byColumn.get(column);
+        if (!entry) {
+          entry = { group: state.group, primary: state.view, views: {} };
+          entries.push(entry);
+          if (column) byColumn.set(column, entry);
+        }
+        entry.views[state.view] = saveView(surface, state.index, state.view === "axial" ? state.items[state.index] : undefined);
+        if (surface === activeSurface) selected = entry;
+      }
+    } else if (series.value !== "" && stackItems.length) {
+      const views = { ...restoredPlanes, axial: saveView(viewport, index, stackItems[index]) };
+      if (volume || previewVolume) {
+        for (const plane of ["coronal", "sagittal"]) views[plane] = saveView(byId(plane), positions[plane]);
+      }
+      selected = { group: Number(series.value), primary: "axial", views };
+      entries.push(selected);
+    }
+    for (const entry of entries) {
+      const previous = layoutHistory.find(saved => saved.group === entry.group);
+      entry.views = { ...previous?.views, ...entry.views };
+    }
+    if (entries.length > 1) {
+      layoutHistory = [...entries, ...layoutHistory.filter(saved => !entries.some(entry => entry.group === saved.group))];
+    } else if (entries.length) {
+      const [entry] = entries;
+      const slot = layoutHistory.findIndex(saved => saved.group === entry.group);
+      if (slot < 0) layoutHistory.unshift(entry);
+      else layoutHistory[slot] = entry;
+    }
+    return selected ?? entries[0];
+  }
+
+  function changeLayout(layout) {
+    if (layout === gridLayout || (layout === "1x1" && !gridLayout && preferMpr)) return;
+    const selected = rememberLayout();
+    stopLiveComparison();
+    generation++;
+    if (layout === "1x2" || layout.startsWith("compare")) {
+      const count = layout === "1x2" ? 2 : Number(layout.slice("compare".length));
+      const entries = layoutHistory.slice(0, count);
+      if (selected && !entries.includes(selected)) entries[count - 1] = selected;
+      startComparison(count, entries.map(entry => entry.group), Math.max(0, entries.indexOf(selected)), entries);
+      return;
+    }
+    clearGrid();
+    if (layout === "1x1") {
+      gridLayout = "";
+      preferMpr = true;
+      updateLayoutChoice();
+      if (selected) {
+        series.value = String(selected.group);
+        selectSeries(selected);
+      } else {
+        resetMpr();
+        series.value = "";
+        updateControls(false);
+      }
+      return;
+    }
+    resetMpr();
+    gridLayout = layout;
+    preferMpr = false;
+    updateLayoutChoice();
+    showGridLayout();
+    const [rows, columns] = layout.split("x").map(Number);
+    const entries = layoutHistory.slice(0, rows * columns);
+    if (selected && !entries.includes(selected)) entries[entries.length - 1] = selected;
+    entries.forEach((entry, i) => assignGridSeries(gridPanes.get(gridSurfaces[i].id), entry.group, false, entry));
+    selectSurface(gridSurfaces[Math.max(0, entries.indexOf(selected))]);
+    reportTools();
+  }
+
   function updateLayoutChoice() {
     byId("toggle-mpr").setAttribute("aria-pressed", preferMpr);
     const choice = gridLayout || (preferMpr ? "" : "1x1");
@@ -3815,9 +3941,7 @@ function start() {
   for (const button of document.querySelectorAll("[data-compare]")) {
     button.onclick = () => {
       button.closest(".menu").open = false;
-      stopLiveComparison();
-      generation++;
-      startComparison(Number(button.dataset.compare));
+      changeLayout("compare" + button.dataset.compare);
     };
   }
   function previewLayout(value) {
@@ -3847,56 +3971,13 @@ function start() {
     button.onclick = () => {
       byId("layout-menu").open = false;
       byId("layout-menu").querySelector("summary").focus();
-      stopLiveComparison();
-      generation++;
-      if (button.dataset.layout === "1x1") {
-        gridLayout = "";
-        clearGrid();
-        resetMpr();
-        preferMpr = true;
-        series.value = "";
-        markSeries(null);
-        core.disable(viewport);
-        core.enable(viewport);
-        viewport.classList.remove("has-image");
-        stack = [];
-        stackItems = [];
-        updateLayoutChoice();
-        updateControls(false);
-        return;
-      }
-      if (button.dataset.layout === "1x2") {
-        startComparison(2);
-        return;
-      }
-      clearMprCache();
-      clearGrid();
-      resetMpr();
-      gridLayout = button.dataset.layout;
-      preferMpr = false;
-      updateLayoutChoice();
-      showGridLayout();
-      reportTools();
+      changeLayout(button.dataset.layout);
     };
   }
   byId("toggle-mpr").onclick = () => {
     stopLiveComparison();
     if (gridLayout) {
-      const selected = series.value;
-      gridLayout = "";
-      clearGrid();
-      activeSurface = viewport;
-      preferMpr = true;
-      updateLayoutChoice();
-      if (selected !== "") {
-        series.value = selected;
-        selectSeries();
-      } else {
-        core.disable(viewport);
-        core.enable(viewport);
-        viewport.classList.remove("has-image");
-        updateControls(false);
-      }
+      changeLayout("1x1");
       return;
     }
     preferMpr = !preferMpr;
@@ -3981,11 +4062,8 @@ function start() {
 
   function viewDropTarget(event, source) {
     const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".pane");
-    if (!target || target === source) return null;
-    if (comparison) {
-      const first = comparisonViewSlot(source), second = comparisonViewSlot(target);
-      return first >= 0 && second >= 0 && first !== second ? target : null;
-    }
+    if (!target || target === source || target.hidden) return null;
+    if (gridLayout) return target.classList.contains("grid-pane") ? target : null;
     return volume && mprSurfaces.some(surface => surface.closest(".pane") === target) ? target : null;
   }
 
@@ -3993,6 +4071,29 @@ function start() {
     const state = gridPanes.get(pane.querySelector(".imaging-surface")?.id);
     const column = comparison?.byPane.get(state);
     return column?.states.length > 1 && column.states[0].geometry ? column.states.indexOf(state) : -1;
+  }
+
+  function swapGridPanes(source, target) {
+    const first = gridPanes.get(source.dataset.plane);
+    const second = gridPanes.get(target.dataset.plane);
+    const column = comparison?.byPane.get(first);
+    if (column?.states.length > 1 && column === comparison.byPane.get(second) &&
+        comparisonViewSlot(source) >= 0 && comparisonViewSlot(target) >= 0) {
+      swapComparisonViews(source, target);
+      return;
+    }
+    const width = Number(dropZone.style.getPropertyValue("--grid-columns"));
+    const visible = gridSurfaces.map(surface => surface.closest(".pane")).filter(pane => !pane.hidden);
+    // Pin the auto-placed cells so the remaining panes keep their positions.
+    const areas = visible.map((pane, i) => {
+      const area = getComputedStyle(pane).gridArea;
+      return area !== "auto" ? area : (Math.floor(i / width) + 1) + " / " + (i % width + 1);
+    });
+    visible.forEach((pane, i) => { pane.style.gridArea = areas[i]; });
+    const area = source.style.gridArea;
+    source.style.gridArea = target.style.gridArea;
+    target.style.gridArea = area;
+    requestAnimationFrame(() => [first, second].forEach(({ surface }) => core.resize(surface, true)));
   }
 
   function swapComparisonViews(source, target) {
@@ -4108,7 +4209,7 @@ function start() {
       const resize = !label && event.button === 0 ? rulerHandleAt(event, surface, activeTool !== "measure") : null;
       const handle = !label && !resize && event.button === 0 && activeTool === "scroll"
         ? (grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface)) : null;
-      const rightDrag = (volume && !grid) || comparisonViewSlot(pane) >= 0 ? "swap-view" : "none";
+      const rightDrag = grid || volume ? "swap-view" : "none";
       const mode = label ? "measurement-label" : resize ? "measure" : handle ? (grid ? "comparison-guide" : "crosshair") : [activeTool, "level", rightDrag, "pan", "measure"][event.button];
       if (!mode || (mode === "ellipse" && byId("ellipse").disabled)) return;
       event.preventDefault();
@@ -4256,7 +4357,7 @@ function start() {
         dragging.swapTarget?.classList.remove("is-drop-target");
         const target = viewDropTarget(event, pane);
         if (dragging.moved && target) {
-          if (comparison) swapComparisonViews(pane, target);
+          if (grid) swapGridPanes(pane, target);
           else swapPanes(pane, target);
         }
       }
