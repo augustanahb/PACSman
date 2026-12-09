@@ -17,7 +17,7 @@
   const references = {
     bronchopulmonary: { author: "Peter Jenvey", case: "54511", slices: 93 },
     liver: { author: "Jeffrey Hocking", case: "45972", slices: 27 },
-    hounsfield: { author: "Francis Fortin", case: "hounsfield-scale-diagram", slices: 1, file: "./hounsfield-scale.jpeg" },
+    hounsfield: { author: "Francis Fortin", case: "hounsfield-scale-diagram", slices: 1, file: "./References/hounsfield-scale/hounsfield-scale.jpeg" },
   };
   const selectedReferences = new Map();
   let active;

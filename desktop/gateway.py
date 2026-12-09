@@ -808,9 +808,9 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/css"
         elif name == "pacsman-icon.svg":
             kind = "image/svg+xml"
-        elif re.fullmatch(r"(bronchopulmonary|liver-segments)-[0-9]{3}\.png", name):
+        elif re.fullmatch(r"References/(bronchopulmonary|liver-segments)/\1-[0-9]{3}\.png", name):
             kind = "image/png"
-        elif name == "hounsfield-scale.jpeg":
+        elif name == "References/hounsfield-scale/hounsfield-scale.jpeg":
             kind = "image/jpeg"
         else:
             raise Problem(404, "Unknown endpoint.")
