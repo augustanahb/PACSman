@@ -679,9 +679,7 @@ function start() {
     const sidebar = seriesList.parentElement;
     seriesList.before(pending);
     const loadingSeries = new Map();
-    const firstSlices = new Map();
-    const importedThumbnails = new Map();
-    let previewQueue = Promise.resolve();
+    const possibleScouts = new Set();
     const loadingPatients = new Map();
     const existingPatient = studyMetadata;
     let provisionalPatient;
@@ -741,17 +739,15 @@ function start() {
           summary.hidden = false;
           byId("study-empty").hidden = true;
         }
-        let firstSlice = item;
         let imagesRead = 1;
         if (isGrayscaleImage(item) && value(item, "00080060") === "CT") {
           // The first CT series may turn out to be an unlabeled single-image scout.
-          if (!firstSlices.has(key)) {
-            firstSlices.set(key, item);
+          if (!possibleScouts.has(key)) {
+            possibleScouts.add(key);
             return;
           }
           imagesRead = 2;
-          firstSlice = firstSlices.get(key);
-          firstSlices.delete(key);
+          possibleScouts.delete(key);
         }
         const row = document.createElement("li");
         const title = document.createElement("strong");
@@ -761,8 +757,7 @@ function start() {
         title.textContent = value(item, "0008103E") || value(item, "00181030") ||
           "Series " + (number || loadingSeries.size + 1);
         bar.setAttribute("aria-label", "Reading " + title.textContent);
-        const preview = document.createElement("canvas");
-        preview.width = preview.height = 112;
+        const preview = document.createElement("div");
         preview.className = "series-thumb";
         preview.setAttribute("aria-hidden", "true");
         const caption = document.createElement("div");
@@ -773,21 +768,6 @@ function start() {
         patientRows(item).append(row);
         entry = { count, images: imagesRead - 1 };
         loadingSeries.set(key, entry);
-        previewQueue = previewQueue.then(async () => {
-          if (!preview.isConnected) return;
-          const resource = openImage(firstSlice);
-          try {
-            const image = await core.loadImage(resource.id);
-            if (preview.isConnected) {
-              paintThumbnail(preview, image);
-              importedThumbnails.set(firstSlice, preview);
-            }
-          } catch {
-            preview.classList.add("thumbnail-unavailable");
-          } finally {
-            if (resource.url) URL.revokeObjectURL(resource.url);
-          }
-        });
       }
       entry.images++;
       if (!updateFrame) updateFrame = requestAnimationFrame(() => {
@@ -818,7 +798,7 @@ function start() {
       }
       const studyOrder = [...new Set([...result.studies.keys(), ...openedLocalStudies.keys()])];
       const items = studyOrder.flatMap(uid => [...openedLocalStudies.get(uid).values()]);
-      openLocalStudy(items, studyOrder.length > 1 ? studyOrder : [], importedThumbnails);
+      openLocalStudy(items, studyOrder.length > 1 ? studyOrder : []);
       provisionalPatient = undefined;
     } catch (error) {
       importStatus.textContent = "Could not import files. " + (error.message || "The files could not be read.");
@@ -836,9 +816,9 @@ function start() {
     }
   }
 
-  function openLocalStudy(items, studyOrder = [], importedThumbnails) {
+  function openLocalStudy(items, studyOrder = []) {
     clearViewer();
-    displaySeries(items, studyOrder, { compare: false, preferMultiImage: true, importedThumbnails });
+    displaySeries(items, studyOrder, { compare: false, preferMultiImage: true });
   }
 
   async function json(url, options) {
@@ -971,7 +951,7 @@ function start() {
     return value(item, "0020000D") + "/" + seriesKey;
   }
 
-  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, append = false, importedThumbnails } = {}) {
+  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, append = false } = {}) {
     const previousSelection = series.value;
     const bySeries = new Map();
     for (const item of instances.filter(isDisplayImage)) {
@@ -1050,12 +1030,7 @@ function start() {
         items.length + (items.length === 1 ? " image" : " images")].filter(Boolean).join(" · ");
       caption.append(title, detail);
       button.append(thumb, caption);
-      if (!isAlwaysHiddenSeries(items)) {
-        const first = orderSeries(items).items[0];
-        const imported = importedThumbnails?.get(first);
-        if (imported) thumb.getContext("2d").drawImage(imported, 0, 0);
-        previews.push({ canvas: thumb, items, group: number, first, imported });
-      }
+      if (!isAlwaysHiddenSeries(items)) previews.push({ canvas: thumb, items, group: number });
       button.onclick = event => {
         if (event.ctrlKey || event.metaKey) {
           const activeGroup = Number(series.value);
@@ -2526,12 +2501,14 @@ function start() {
       .slice(0, maxWarmSeries).map(entry => entry.group) : []);
     const queue = [...previews].sort((a, b) => Number(warmGroups.has(b.group)) - Number(warmGroups.has(a.group)));
     if (firstImage) await firstImage;
-    for (const { canvas, group, first, imported } of queue) {
+    for (const { canvas, items, group } of queue) {
       if (ticket !== thumbnailGeneration) return;
       const warm = warmGroups.has(group) && !gridLayout && !document.hidden;
-      if (imported && !warm) continue;
-      const resource = openImage(first);
-      if (warm) warmedSeriesImages.set(first, resource);
+      const ordered = warm ? orderSeries(items) : null;
+      const item = ordered ? ordered.items[preferMpr && ordered.geometry ? Math.floor(items.length / 2) : 0]
+        : items[Math.floor(items.length / 2)];
+      const resource = openImage(item);
+      if (warm) warmedSeriesImages.set(item, resource);
       try {
         const image = warm ? await core.loadAndCacheImage(resource.id) : await core.loadImage(resource.id);
         if (ticket === thumbnailGeneration) paintThumbnail(canvas, image);
