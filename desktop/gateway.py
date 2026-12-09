@@ -590,6 +590,22 @@ def downloaded_studies():
     return sorted(result, key=study_order, reverse=True)
 
 
+def export_study_labels(path):
+    dataset = dcmread(path, stop_before_pixels=True, specific_tags=[
+        "PatientName", "PatientID", "StudyDate", "StudyTime",
+    ])
+    def component(value, limit):
+        return re.sub(r"[^\w-]+", "_", str(value)).strip("_-")[:limit]
+
+    name = component(str(dataset.get("PatientName", "")).split("=")[0], 96) or "Unknown_Patient"
+    patient_id = component(dataset.get("PatientID", ""), 48) or "Unknown_ID"
+    date = str(dataset.get("StudyDate", ""))
+    date = f"{date[:4]}-{date[4:6]}-{date[6:8]}" if re.fullmatch(r"[0-9]{8}", date) else "Unknown_date"
+    clock = str(dataset.get("StudyTime", "")).split(".")[0]
+    clock = clock.ljust(6, "0") if re.fullmatch(r"[0-9]{2}([0-9]{2}){0,2}", clock) else "Unknown_time"
+    return f"{name} {patient_id}", f"{date} {clock}"
+
+
 def export_downloads(body):
     entries = body.get("entries")
     folder = body.get("folder")
@@ -610,15 +626,23 @@ def export_downloads(body):
             if file.resolve() != CACHE_BASE.absolute() / key / study / file.parent.name / file.name:
                 raise Problem(400, "A cached DICOM file redirects outside its expected location.")
         studies[study, key] = paths
+    labeled = [(*export_study_labels(paths[0]), paths) for paths in studies.values()]
+    patients = {patient for patient, _, _ in labeled}
+    multiple_patients = len(patients) > 1
+    output_name = (time.strftime("PACSman-%Y%m%d-%H%M%S-") + uuid4().hex[:8]
+                   if multiple_patients else next(iter(patients)))
     sources = {}
-    for study_number, paths in enumerate(studies.values(), 1):
-        # Keep single-study exports flat and separate studies in a batch.
-        directory = Path(f"Study-{study_number:03d}") if len(studies) > 1 else Path()
+    study_directories = set()
+    for patient, study_label, paths in labeled:
+        parent = Path(patient) if multiple_patients else Path()
+        directory = parent / study_label
+        suffix = 2
+        while directory in study_directories:
+            directory = parent / f"{study_label} ({suffix})"
+            suffix += 1
+        study_directories.add(directory)
         for image_number, file in enumerate(paths, 1):
             sources[file] = directory / f"Image-{image_number:06d}.dcm"
-    if not sources:
-        raise Problem(404, "There are no DICOM files to export.")
-    output_name = time.strftime("PACSman-%Y%m%d-%H%M%S-") + uuid4().hex[:8]
     with tempfile.TemporaryDirectory(prefix=".pacsman-export-", dir=destination) as temporary:
         staging = Path(temporary) / output_name
         if zipped:
@@ -631,7 +655,12 @@ def export_downloads(body):
                 target = staging / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
+        extension = ".zip" if zipped else ""
         output = destination / staging.name
+        suffix = 2
+        while output.exists():
+            output = destination / f"{output_name} ({suffix}){extension}"
+            suffix += 1
         staging.rename(output)
     return {"path": str(output), "instances": len(sources)}
 
