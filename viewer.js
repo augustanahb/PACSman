@@ -68,7 +68,7 @@ function start() {
   const core = window.cornerstone;
   loader.external.cornerstone = core;
   loader.external.dicomParser = window.dicomParser;
-  loader.configure({ useWebWorkers: true });
+  loader.configure({ useWebWorkers: true, beforeSend: (xhr, imageId) => window.pacsmanDesktop?.dicomHeaders?.(imageId) });
   loader.webWorkerManager.initialize({
     maxWebWorkers: Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)),
     startWebWorkersOnDemand: true,
@@ -869,7 +869,7 @@ function start() {
   }
 
   async function json(url, options) {
-    const response = await fetch(url, options);
+    const response = await (window.pacsmanDesktop?.request || fetch)(url, options);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "The gateway returned an error.");
     return data;
@@ -2526,8 +2526,9 @@ function start() {
       const url = URL.createObjectURL(item.blob);
       return { id: "wadouri:" + url, url };
     }
-    return { id: "wadouri:" + studyUrl(value(item, "0020000D"), cachedImageSources.get(item)) +
-      "/series/" + value(item, "0020000E") + "/instances/" + value(item, "00080018") + "/file" };
+    const url = studyUrl(value(item, "0020000D"), cachedImageSources.get(item)) +
+      "/series/" + value(item, "0020000E") + "/instances/" + value(item, "00080018") + "/file";
+    return { id: "wadouri:" + (window.pacsmanDesktop?.dicomUrl?.(url) || url) };
   }
 
   function orderSeries(group) {

@@ -53,7 +53,7 @@ async function* readDroppedEntries(entries) {
 }
 
 async function readDesktopZip(file, reserve, accept) {
-  const storage = await navigator.storage.getDirectory();
+  const storage = await (window.pacsmanDesktop?.prepareZipStorage?.() ?? navigator.storage.getDirectory());
   const directory = await storage.getDirectoryHandle(crypto.randomUUID(), { create: true });
   let nextFile = 0;
   let operations = [];

@@ -26,7 +26,7 @@
   let current = null; // id of the server shown in the editor
 
   async function api(url, body) {
-    const response = await fetch(url, body === undefined ? undefined : {
+    const response = await (window.pacsmanDesktop?.request || fetch)(url, body === undefined ? undefined : {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

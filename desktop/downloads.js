@@ -26,7 +26,7 @@ function updateActions(selected = table.selection()) {
 }
 
 async function request(url, data) {
-  const response = await fetch(url, data && {
+  const response = await (window.pacsmanDesktop?.request || fetch)(url, data && {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
   });
   const result = await response.json();

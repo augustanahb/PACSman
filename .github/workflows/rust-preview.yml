@@ -1,4 +1,4 @@
-name: Build PACSman Rust Preview
+name: Build PACSman Rust
 
 on:
   push:
@@ -9,8 +9,27 @@ permissions:
   contents: read
 
 jobs:
-  windows:
-    runs-on: windows-2025
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+            artifact: PACSman-Rust-Windows-x64
+            package: rust-dist/*.zip
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+            artifact: PACSman-Rust-macOS-Apple-Silicon
+            package: rust-preview/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          - runner: macos-15-intel
+            arch: x64
+            target: x86_64-apple-darwin
+            artifact: PACSman-Rust-macOS-Intel
+            package: rust-preview/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -18,12 +37,32 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+          architecture: ${{ matrix.arch }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          architecture: ${{ matrix.arch }}
+      - run: python -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt
+      - run: npm run bundle:gateway
       - run: node rust-preview/stage-viewer.mjs
-      - run: cargo build --manifest-path rust-preview/Cargo.toml --release --target x86_64-pc-windows-msvc
-      - name: Name the portable executable
-        run: Copy-Item rust-preview/target/x86_64-pc-windows-msvc/release/pacsman-rust-preview.exe PACSman-Rust-Preview-Windows-x64.exe
+      - run: rustup target add ${{ matrix.target }}
+      - name: Build the Windows app
+        if: runner.os == 'Windows'
+        run: cargo build --manifest-path rust-preview/Cargo.toml --release --target x86_64-pc-windows-msvc
+      - name: Create portable Windows ZIP
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory rust-dist/PACSman | Out-Null
+          Copy-Item rust-preview/target/x86_64-pc-windows-msvc/release/pacsman-rust-preview.exe rust-dist/PACSman/PACSman.exe
+          Copy-Item -Recurse build/gateway-dist/pacsman-gateway rust-dist/PACSman/gateway
+          Compress-Archive -LiteralPath rust-dist/PACSman -DestinationPath rust-dist/PACSman-0.2.0-Windows-x64-Portable.zip
+      - name: Build the Mac disk image
+        if: runner.os == 'macOS'
+        working-directory: rust-preview
+        run: npx --yes --package @tauri-apps/cli@2.13.0 tauri build --bundles dmg --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v7
         with:
-          name: PACSman-Rust-Preview-Windows-x64
-          path: PACSman-Rust-Preview-Windows-x64.exe
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.package }}
           if-no-files-found: error
+          compression-level: 0

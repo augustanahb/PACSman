@@ -1,21 +1,185 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+mod gateway;
+
+use gateway::{Connection, GatewayState, message};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{collections::HashMap, sync::{Mutex, atomic::{AtomicU32, Ordering}}, time::Duration};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+static NEXT_VIEWER: AtomicU32 = AtomicU32::new(2);
+
+#[derive(Default)]
+struct PendingStudies(Mutex<HashMap<String, Value>>);
+
+fn window_builder<'a>(app: &'a AppHandle, label: &str, page: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+        .disable_drag_drop_handler()
+        .use_https_scheme(true)
+        .on_navigation(|url| url.host_str().is_some_and(|host| {
+            (host == "tauri.localhost" && url.scheme() == "https") ||
+                (host == "localhost" && url.scheme() == "tauri")
+        }))
+}
+
+fn viewer(app: &AppHandle, label: &str, visible: bool) -> tauri::Result<WebviewWindow> {
+    window_builder(app, label, "index.html")
+        .title("PACSman - DICOM Viewer")
+        .inner_size(1440.0, 900.0)
+        .visible(visible)
+        .build()
+}
+
+fn viewer_label(label: &str) -> bool {
+    label.strip_prefix("viewer-").is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn owner_label(window: &WebviewWindow) -> Result<&str, String> {
+    let label = window.label();
+    ["search-", "downloads-"].iter().find_map(|prefix| label.strip_prefix(prefix))
+        .filter(|owner| viewer_label(owner)).ok_or_else(|| "Unknown PACSman tool window.".into())
+}
+
+#[tauri::command]
+async fn pacs_connection(window: WebviewWindow, app: AppHandle) -> Result<Connection, String> {
+    if !viewer_label(window.label()) {
+        owner_label(&window)?;
+    }
+    tauri::async_runtime::spawn_blocking(move || app.state::<GatewayState>().connection(&app))
+        .await.map_err(message)?
+}
+
+#[tauri::command]
+async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> Result<(), String> {
+    if !viewer_label(window.label()) {
+        return Err("Open the tool from a PACSman viewer.".into());
+    }
+    let (page, title) = match tool.as_str() {
+        "search" => ("desktop/search.html", "PACSman Search"),
+        "downloads" => ("desktop/downloads.html", "PACSman Downloads"),
+        _ => return Err("Unknown PACSman tool.".into()),
+    };
+    let label = format!("{tool}-{}", window.label());
+    if let Some(tool_window) = app.get_webview_window(&label) {
+        tool_window.show().map_err(message)?;
+        return tool_window.set_focus().map_err(message);
+    }
+    window_builder(&app, &label, page)
+        .title(title)
+        .inner_size(1020.0, 615.0)
+        .min_inner_size(650.0, 400.0)
+        .parent(&window).map_err(message)?
+        .build().map_err(message)?;
+    Ok(())
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct Study {
+    study: String,
+    cache: String,
+}
+
+fn validate_entries(entries: &[Study]) -> Result<(), String> {
+    if entries.is_empty() || entries.len() > 3000 {
+        return Err("Select up to 3,000 studies.".into());
+    }
+    if entries.iter().any(|entry| {
+        entry.study.len() > 64 || !entry.study.contains('.') ||
+            entry.study.split('.').any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit())) ||
+            entry.cache.len() != 16 ||
+            !entry.cache.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }) {
+        return Err("Invalid cached study.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn pacs_take_studies(window: WebviewWindow, app: AppHandle) -> Result<Option<Value>, String> {
+    if !viewer_label(window.label()) {
+        return Err("Unknown PACSman viewer.".into());
+    }
+    Ok(app.state::<PendingStudies>().0.lock().map_err(message)?.remove(window.label()))
+}
+
+#[tauri::command]
+async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, target: String) -> Result<(), String> {
+    let owner = owner_label(&window)?;
+    validate_entries(&entries)?;
+    let destination = match target.as_str() {
+        "new" => {
+            let label = format!("viewer-{}", NEXT_VIEWER.fetch_add(1, Ordering::Relaxed));
+            let pending = app.state::<PendingStudies>();
+            pending.0.lock().map_err(message)?.insert(label.clone(), json!({ "entries": entries, "append": false }));
+            match viewer(&app, &label, false) {
+                Ok(destination) => destination,
+                Err(error) => {
+                    pending.0.lock().map_err(message)?.remove(&label);
+                    return Err(message(error));
+                }
+            }
+        }
+        "parent" | "add" => {
+            let destination = app.get_webview_window(owner).ok_or("The viewer window is unavailable.")?;
+            app.emit_to(owner, "pacsman-cached-studies", json!({ "entries": entries, "append": target == "add" })).map_err(message)?;
+            destination
+        }
+        _ => return Err("Unknown PACSman view action.".into()),
+    };
+    window.hide().map_err(message)?;
+    destination.show().map_err(message)?;
+    destination.set_focus().map_err(message)
+}
+
+#[tauri::command]
+async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool) -> Result<Option<Value>, String> {
+    if !window.label().starts_with("downloads-") {
+        return Err("Export from the Downloads window.".into());
+    }
+    owner_label(&window)?;
+    validate_entries(&entries)?;
+    let Some(folder) = rfd::AsyncFileDialog::new().set_title("Choose a folder for the DICOM export").pick_folder().await else {
+        return Ok(None);
+    };
+    let folder = folder.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (connection, export_token) = app.state::<GatewayState>().export_credentials(&app)?;
+        let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(900)).build().map_err(message)?;
+        let response = client.post(format!("{}/api/downloads/export", connection.origin))
+            .header("Origin", connection.origin.as_str())
+            .header("X-PACSman-Session", connection.token.as_str())
+            .header("X-PACSman-Export", export_token)
+            .json(&json!({ "entries": entries, "zip": zip, "folder": folder }))
+            .send().map_err(message)?;
+        let status = response.status();
+        let data: Value = response.json().map_err(message)?;
+        if status.is_success() { Ok(Some(data)) } else {
+            Err(data["error"].as_str().unwrap_or("DICOM export failed.").into())
+        }
+    }).await.map_err(message)?
+}
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("viewer-1") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .manage(GatewayState::default())
+        .manage(PendingStudies::default())
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_export])
         .setup(|app| {
-            WebviewWindowBuilder::new(app, "preview", WebviewUrl::App("index.html".into()))
-                .title("PACSman - Rust Preview")
-                .inner_size(1440.0, 900.0)
-                .disable_drag_drop_handler()
-                .use_https_scheme(true)
-                .on_navigation(|url| {
-                    url.host_str() == Some("tauri.localhost") && url.scheme() == "https"
-                })
-                .build()?;
+            viewer(app.handle(), "viewer-1", true)?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("PACSman Rust Preview could not start");
+        .build(tauri::generate_context!())
+        .expect("PACSman could not start")
+        .run(|app, event| {
+            if matches!(event, RunEvent::Exit) {
+                app.state::<GatewayState>().stop();
+            }
+        });
 }

@@ -6,7 +6,7 @@ const status = byId("status");
 const searchButton = byId("search").querySelector("button[type=submit]");
 
 async function json(url, options) {
-  const response = await fetch(url, options);
+  const response = await (window.pacsmanDesktop?.request || fetch)(url, options);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "The gateway returned an error.");
   return data;
@@ -116,7 +116,7 @@ async function retrieveSelected(action, selected = searchResults.selection()) {
   status.textContent = "Downloading selected studies…";
   pacsTransfer("Starting PACS downloads…", "");
   try {
-    const response = await fetch("/api/retrieve", {
+    const response = await (window.pacsmanDesktop?.request || fetch)("/api/retrieve", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
       body: JSON.stringify({

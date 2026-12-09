@@ -28,6 +28,7 @@ ROOT = Path(os.environ.get("PACSMAN_ASSETS", Path(__file__).resolve().parent.par
 DATA = Path(os.environ["PACSMAN_DATA"])
 SESSION_TOKEN = os.environ["PACSMAN_GATEWAY_TOKEN"]
 EXPORT_TOKEN = os.environ.get("PACSMAN_EXPORT_TOKEN")
+RUST_VIEWER = os.environ.get("PACSMAN_TAURI") == "1"
 STORAGE = [sop.CTImageStorage, sop.MRImageStorage, sop.SecondaryCaptureImageStorage,
            sop.ComputedRadiographyImageStorage, sop.DigitalXRayImageStorageForPresentation,
            sop.UltrasoundImageStorage]
@@ -697,6 +698,32 @@ def delete_downloads(body):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def rust_origin(self):
+        origin = self.headers.get("Origin")
+        # WKWebView may serialize the local custom-protocol origin as "null".
+        return origin if RUST_VIEWER and origin in (
+            "https://tauri.localhost", "tauri://localhost", "null",
+        ) else None
+
+    def end_headers(self):
+        origin = self.rust_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        super().end_headers()
+
+    def do_OPTIONS(self):
+        if not self.rust_origin() or not self.path.startswith(("/api/", "/dicomweb/")):
+            self.send_error(403)
+            return
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Accept, Content-Type, Range, X-PACSman-Session")
+        if self.headers.get("Access-Control-Request-Private-Network") == "true":
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Access-Control-Max-Age", "300")
+        self.end_headers()
+
     # Avoid logging query strings, which can contain patient identifiers.
     def log_message(self, *_):
         pass
@@ -737,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def read_json(self, limit):
         if self.headers.get("Origin") not in (
-            f"http://127.0.0.1:{CONFIG['http_port']}", f"http://localhost:{CONFIG['http_port']}"):
+            f"http://127.0.0.1:{CONFIG['http_port']}", f"http://localhost:{CONFIG['http_port']}") and not self.rust_origin():
             raise Problem(403, "Use the viewer on this gateway.")
         if self.headers.get_content_type() != "application/json":
             raise Problem(415, "Expected JSON.")
