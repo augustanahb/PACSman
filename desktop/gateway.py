@@ -24,7 +24,7 @@ from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian
 from pynetdicom import AE, build_role, evt
 from pynetdicom import sop_class as sop
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get("PACSMAN_ASSETS", Path(__file__).resolve().parent.parent))
 DATA = Path(os.environ["PACSMAN_DATA"])
 SESSION_TOKEN = os.environ["PACSMAN_GATEWAY_TOKEN"]
 EXPORT_TOKEN = os.environ.get("PACSMAN_EXPORT_TOKEN")

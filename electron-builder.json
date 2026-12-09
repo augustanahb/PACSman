@@ -1,0 +1,33 @@
+{
+  "appId": "io.github.augustanahb.pacsman",
+  "productName": "PACSman",
+  "directories": { "output": "dist" },
+  "files": ["desktop/main.cjs", "desktop/preload.cjs", "desktop/icons/pacsman.png", "package.json"],
+  "extraResources": [
+    { "from": "build/gateway-dist/pacsman-gateway", "to": "gateway" },
+    {
+      "from": ".",
+      "to": "viewer",
+      "filter": [
+        "*.js", "*.html", "*.css", "*.svg", "favicon.png", "*.txt", "*-ATTRIBUTION.md",
+        "References/**/*", "desktop/*.html", "desktop/*.js", "desktop/*.css"
+      ]
+    }
+  ],
+  "win": {
+    "target": "portable",
+    "icon": "desktop/icons/pacsman.ico",
+    "artifactName": "PACSman-${version}-Windows-${arch}-Portable.${ext}"
+  },
+  "portable": { "requestExecutionLevel": "user" },
+  "mac": {
+    "target": "dmg",
+    "icon": "desktop/icons/pacsman.icns",
+    "category": "public.app-category.medical",
+    "identity": "-",
+    "extendInfo": {
+      "NSLocalNetworkUsageDescription": "PACSman connects to the PACS servers you configure on your local network."
+    },
+    "artifactName": "PACSman-${version}-macOS-${arch}.${ext}"
+  }
+}

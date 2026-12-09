@@ -18,12 +18,23 @@ const exportToken = randomBytes(32).toString("hex");
 
 function launchGateway() {
   const desktop = __dirname;
-  const localPython = path.resolve(desktop, "..", ".venv", "Scripts", "python.exe");
-  const python = process.env.PACSMAN_PYTHON || (existsSync(localPython) ? localPython : "python");
-  gateway = spawn(python, ["-u", path.join(desktop, "gateway.py")], {
+  const windows = process.platform === "win32";
+  const localPython = path.resolve(desktop, "..", ".venv", windows ? "Scripts/python.exe" : "bin/python");
+  const python = process.env.PACSMAN_PYTHON || (existsSync(localPython) ? localPython : windows ? "python" : "python3");
+  const executable = app.isPackaged
+    ? path.join(process.resourcesPath, "gateway", windows ? "pacsman-gateway.exe" : "pacsman-gateway")
+    : python;
+  const args = app.isPackaged ? [] : ["-u", path.join(desktop, "gateway.py")];
+  gateway = spawn(executable, args, {
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, PACSMAN_GATEWAY_TOKEN: token, PACSMAN_EXPORT_TOKEN: exportToken, PACSMAN_DATA: app.getPath("userData") },
+    env: {
+      ...process.env,
+      PACSMAN_GATEWAY_TOKEN: token,
+      PACSMAN_EXPORT_TOKEN: exportToken,
+      PACSMAN_DATA: app.getPath("userData"),
+      PACSMAN_ASSETS: app.isPackaged ? path.join(process.resourcesPath, "viewer") : path.dirname(desktop),
+    },
   });
   gateway.stderr.pipe(process.stderr);
   const lines = readline.createInterface({ input: gateway.stdout });
@@ -67,6 +78,7 @@ async function createWindow(route, parent) {
     height: toolWindow ? 600 : 900,
     minWidth: toolWindow ? 650 : undefined,
     backgroundColor: "#101010",
+    icon: path.join(__dirname, "icons", "pacsman.png"),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -176,8 +188,10 @@ else {
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", () => gateway?.kill());
   app.whenReady().then(openDesktop).catch(error => {
-    dialog.showErrorBox("PACSman could not start",
-      error.message + "\n\nInstall Python and the gateway requirements, or set PACSMAN_PYTHON to the configured interpreter.");
+    const help = app.isPackaged
+      ? "Open a fresh copy of the PACSman package and try again."
+      : "Install Python and the gateway requirements, or set PACSMAN_PYTHON to the configured interpreter.";
+    dialog.showErrorBox("PACSman could not start", error.message + "\n\n" + help);
     app.quit();
   });
 }
