@@ -465,13 +465,13 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
   transform: translate(-50%, -50%);
 }
 
-#pane-tools-menu button { display: grid; grid-template-columns: 1rem 1fr auto; align-items: center; gap: .55rem; min-width: 10.5rem; }
+#pane-tools-menu { gap: 0; padding: .2rem; }
+#pane-tools-menu button { display: grid; grid-template-columns: .9rem 1fr auto; align-items: center; gap: .4rem; min-width: 10rem; min-height: 0; padding: .12rem .3rem; border-color: transparent; background: transparent; font-size: 11px; line-height: 1.25; }
+#pane-tools-menu button:hover:not(:disabled), #pane-tools-menu button[aria-pressed="true"] { background: #ffffff16; }
+#pane-tools-menu hr { width: 100%; margin: .18rem 0; border: 0; border-top: 1px solid var(--line); }
 #pane-tools-menu svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 #pane-tools-menu kbd { color: var(--muted); }
-#pane-tools-menu button:is([data-pane-tool="rotate-image"], [data-pane-tool="enhance"]) { margin-top: .2rem; }
 .pane-view { display: none; position: absolute; z-index: 3; top: 2.2rem; left: .65rem; min-height: 0; padding: .15rem .4rem; font-size: 11px; }
 .pane-view::after { content: "⌄"; margin-left: .4rem; }
-.grid-pane .imaging-surface.has-image ~ .pane-view,
-.mpr > .pane .imaging-surface.has-image ~ .pane-view { display: block; }
-.pane-main .imaging-surface.has-image ~ .pane-view,
+.image-stage:not(.has-comparison-reformats) > .grid-pane .imaging-surface.has-image ~ .pane-view { display: block; }
 .grid-pane.compare-axial .imaging-surface.has-image ~ .pane-view { top: 4.8rem; }

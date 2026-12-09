@@ -2470,7 +2470,11 @@ function start() {
   function updateGridLabel(state) {
     const title = series.options[state.group]?.textContent ?? "";
     const plane = state.view === "axial" ? (state.geometry ? "Axial" : "Original") : planeName(state.view);
-    state.surface.closest(".pane").querySelector(".plane-label").textContent = title + " · " + plane;
+    const pane = state.surface.closest(".pane");
+    pane.querySelector(".plane-label").textContent = title + " · " + plane;
+    const button = pane.querySelector(".pane-view");
+    button.textContent = plane;
+    button.setAttribute("aria-label", "View: " + plane);
   }
 
   function gridLength(state) {
@@ -2586,12 +2590,16 @@ function start() {
     return state?.view ?? surface.closest(".pane").dataset.plane;
   }
 
-  function openGridViewMenu(surface, trigger) {
+  function updateOrientationChoices(menu, surface) {
     const state = gridPanes.get(surface.id);
-    for (const button of gridViewMenu.querySelectorAll("[data-view]")) {
-      button.disabled = Boolean(state && button.dataset.view !== "axial" && !state.geometry);
+    for (const button of menu.querySelectorAll("[data-view]")) {
+      button.disabled = button.dataset.view !== "axial" && !(state ? state.geometry : volume);
       button.setAttribute("aria-pressed", button.dataset.view === paneView(surface));
     }
+  }
+
+  function openGridViewMenu(surface, trigger) {
+    updateOrientationChoices(gridViewMenu, surface);
     const { left, bottom } = trigger.getBoundingClientRect();
     openPaneMenu(gridViewMenu, surface, trigger, left, bottom + 4);
   }
@@ -2603,15 +2611,11 @@ function start() {
       button.disabled = tool !== "rotate-image" && byId(tool).disabled;
       button.setAttribute("aria-pressed", tool === activeTool);
     }
+    updateOrientationChoices(paneToolsMenu, surface);
     openPaneMenu(paneToolsMenu, surface, surface, x, y);
   }
 
-  gridViewMenu.addEventListener("click", event => {
-    const button = event.target.closest("[data-view]");
-    const surface = paneMenu?.surface;
-    if (!surface || !button || button.disabled) return;
-    const view = button.dataset.view;
-    closeGridViewMenu(true);
+  function selectPaneOrientation(surface, view) {
     if (view === paneView(surface)) return;
     const state = gridPanes.get(surface.id);
     const column = comparison?.byPane.get(state);
@@ -2627,16 +2631,17 @@ function start() {
     } else {
       chooseGridView(state, view);
     }
-  });
-
-  paneToolsMenu.addEventListener("click", event => {
-    const button = event.target.closest("[data-pane-tool]");
-    if (!button || button.disabled) return;
-    closeGridViewMenu(true);
-    setTool(button.dataset.paneTool);
-  });
+  }
 
   for (const menu of [gridViewMenu, paneToolsMenu]) {
+    menu.addEventListener("click", event => {
+      const button = event.target.closest("button");
+      const surface = paneMenu?.surface;
+      if (!surface || !button || button.disabled) return;
+      closeGridViewMenu(true);
+      if (button.dataset.view) selectPaneOrientation(surface, button.dataset.view);
+      else setTool(button.dataset.paneTool);
+    });
     menu.addEventListener("keydown", event => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -2653,7 +2658,9 @@ function start() {
     });
   }
   document.addEventListener("pointerdown", event => {
-    if (paneMenu && !paneMenu.menu.contains(event.target) && !paneMenu.trigger.contains(event.target)) closeGridViewMenu();
+    if (event.button !== 0 || !paneMenu || paneMenu.menu.contains(event.target)) return;
+    const trigger = paneMenu.trigger;
+    if (!trigger.classList.contains("pane-view") || !trigger.contains(event.target)) closeGridViewMenu();
   });
 
   function openImage(item) {
@@ -4096,6 +4103,14 @@ function start() {
     if (event.defaultPrevented || event.repeat || event.ctrlKey || event.altKey || event.metaKey ||
         event.target.closest?.("input, textarea, select, [contenteditable], dialog")) return;
     const key = event.key.toLowerCase();
+    const orientation = { a: "axial", c: "coronal", s: "sagittal" }[key];
+    const target = paneMenu?.surface ?? activeSurface;
+    if (!event.shiftKey && orientation && core.getImage(target) && (gridPanes.get(target.id)?.geometry || volume)) {
+      event.preventDefault();
+      closeGridViewMenu(true);
+      selectPaneOrientation(target, orientation);
+      return;
+    }
     if (!event.shiftKey && /^[0-9]$/.test(key) && applyWindowPreset(key)) {
       event.preventDefault();
       return;
@@ -4174,8 +4189,42 @@ function start() {
     gesture.rotationCenter = { x: left + width / 2, y: top + height / 2 };
     gesture.rotationStart = core.getViewport(gesture.surface).rotation || 0;
     gesture.rotationAngle = Math.atan2(gesture.point.y - gesture.rotationCenter.y, gesture.point.x - gesture.rotationCenter.x);
-    gesture.roll = gesture.point.y < top + height * .8;
-    gesture.rollStart = gesture.point.x;
+    const state = gridPanes.get(gesture.surface.id);
+    const column = comparison?.byPane.get(state);
+    const ready = state ? column?.volume : volume;
+    if (gesture.point.y >= top + height * .8 || !ready) return;
+    const frame = state ? column.oblique ?? comparisonCrosshairFrame(column)
+      : oblique ?? makeObliqueMpr(ready, crosshair ?? { x: positions.sagittal, y: positions.coronal, z: index });
+    const { h, v } = frame.views[paneView(gesture.surface)];
+    gesture.roll = {
+      frame, column, h, v, start: { ...gesture.point },
+      views: Object.entries(frame.views).map(([plane, basis]) => [plane, { ...basis }]),
+    };
+  }
+
+  function rollVolume(gesture, x, y, preview) {
+    const { frame, column, h, v, start, views } = gesture.roll;
+    if (column ? !comparison?.columns.includes(column) : !volume) return;
+    const yaw = (x - start.x) * .004;
+    const pitch = (y - start.y) * .004;
+    for (const [plane, basis] of views) {
+      for (const key of ["h", "v", "n"]) {
+        frame.views[plane][key] = rotateMprVector(rotateMprVector(basis[key], v, yaw), h, -pitch);
+      }
+    }
+    if (column) {
+      if (column.oblique !== frame) {
+        clearTimeout(column.timer);
+        column.revision++;
+        column.states.forEach(state => { state.revision++; });
+      }
+      column.oblique = frame;
+      renderComparisonOblique(column, preview);
+    } else {
+      oblique = frame;
+      byId("reset-planes").disabled = false;
+      renderOblique("", preview);
+    }
   }
 
   function startChord(event, gesture) {
@@ -4187,6 +4236,7 @@ function start() {
     gesture.zoomDelta = 0;
     gesture.swapTarget?.classList.remove("is-drop-target");
     gesture.measure = undefined;
+    gesture.label = undefined;
     gesture.mode = mode;
     gesture.chord = true;
     if (mode === "rotate-image") startRollRotate(gesture);
@@ -4326,6 +4376,8 @@ function start() {
       }
     });
     function move(event) {
+      startChord(event, dragging);
+      if (dragging.chord && event.cancelable) event.preventDefault();
       if (dragging.label) {
         const { line, field, x, y, baseX, baseY } = dragging.label;
         const dx = event.clientX - dragging.start.x, dy = event.clientY - dragging.start.y;
@@ -4335,8 +4387,6 @@ function start() {
         drawMeasurements(surface);
         return;
       }
-      startChord(event, dragging);
-      if (dragging.chord && event.cancelable) event.preventDefault();
       if (dragging.mode === "comparison-guide") {
         if (!dragging.moved && Math.hypot(event.clientX - dragging.start.x, event.clientY - dragging.start.y) < 4) return;
         dragging.moved = true;
@@ -4384,9 +4434,16 @@ function start() {
       } else if (dragging.mode === "rotate-image") {
         const center = dragging.rotationCenter;
         const angle = Math.atan2(event.clientY - center.y, event.clientX - center.x);
-        const degrees = dragging.roll ? (event.clientX - dragging.rollStart) * .5
-          : (angle - dragging.rotationAngle) * 180 / Math.PI;
-        changeViewport(settings => { settings.rotation = (dragging.rotationStart + degrees + 720) % 360; }, surface);
+        if (dragging.roll) {
+          const gesture = dragging;
+          if (gesture.moved && !gesture.frame) gesture.frame = requestAnimationFrame(() => {
+            gesture.frame = null;
+            if (dragging === gesture) rollVolume(gesture, gesture.point.x, gesture.point.y, true);
+          });
+        } else {
+          const degrees = (angle - dragging.rotationAngle) * 180 / Math.PI;
+          changeViewport(settings => { settings.rotation = (dragging.rotationStart + degrees + 720) % 360; }, surface);
+        }
       } else if (dragging.mode === "scroll") {
         dragging.remainder -= dy;
         const slices = Math.trunc(dragging.remainder / 8);
@@ -4440,6 +4497,10 @@ function start() {
         }
       }
       if (dragging.mode === "zoom") flushDragZoom(dragging);
+      if (dragging.roll && dragging.moved) {
+        cancelAnimationFrame(dragging.frame);
+        rollVolume(dragging, event.clientX, event.clientY, false);
+      }
       if (dragging.measure) {
         const { start, end, kind } = dragging.measure;
         const sufficient = kind === "ellipse" ? Math.abs(start.x - end.x) >= 1 && Math.abs(start.y - end.y) >= 1
@@ -4474,13 +4535,15 @@ function start() {
     surface.addEventListener("lostpointercapture", event => {
       if (dragging?.surface === surface) {
         if (dragging.chord && event.buttons) return;
+        const roll = dragging.roll && dragging.moved && dragging;
         const refine = oblique && dragging.mode === "crosshair";
         const column = dragging.mode === "comparison-guide" && comparison?.byPane.get(grid);
         cancelAnimationFrame(dragging.frame);
         cancelAnimationFrame(dragging.zoomFrame);
         dragging.swapTarget?.classList.remove("is-drop-target");
         dragging = undefined;
-        if (refine) renderOblique();
+        if (roll) rollVolume(roll, roll.point.x, roll.point.y, false);
+        else if (refine) renderOblique();
         else if (column?.oblique) renderComparisonOblique(column);
         else drawMeasurements(surface);
       }
