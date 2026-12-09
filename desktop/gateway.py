@@ -42,8 +42,8 @@ MODELS = {
 KEYS = ("StudyInstanceUID", "PatientID", "PatientName", "StudyDate", "StudyTime",
         "AccessionNumber", "StudyDescription", "ModalitiesInStudy", "StudyID")
 UID_PATTERN = r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+"
-CACHE_BASE = Path(tempfile.gettempdir()) / "PACSman Desktop" / sha256(str(DATA).encode()).hexdigest()[:16] / "cache"
-SESSION_CACHE = Path(os.environ["PACSMAN_SESSION_CACHE"]) if os.environ.get("PACSMAN_SESSION_CACHE") else None
+CACHE_BASE = Path(tempfile.gettempdir()).resolve() / "PACSman Desktop" / sha256(str(DATA).encode()).hexdigest()[:16] / "cache"
+SESSION_CACHE = Path(os.environ["PACSMAN_SESSION_CACHE"]).resolve() if os.environ.get("PACSMAN_SESSION_CACHE") else None
 SETTINGS_FILE = DATA / "pacs.json"
 PROTOCOLS = ("C-GET", "C-MOVE")
 MAX_SERVERS = 30
