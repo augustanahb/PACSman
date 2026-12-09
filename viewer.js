@@ -2256,10 +2256,11 @@ function start() {
     if (!state.items.length) return;
     state.index = position;
     const column = comparison?.byPane.get(state);
-    if (column && state.view === "axial" && (!column.volume || comparison.columns.length >= 3)) {
-      const paced = comparison.columns.length >= 3;
+    const regularAxialScroll = !column && state.view === "axial" && preserve;
+    if (regularAxialScroll || (column && state.view === "axial" && (!column.volume || comparison.columns.length >= 3))) {
+      const paced = Boolean(column && comparison.columns.length >= 3);
       if (performanceLogging && state.pendingAxial) recordPerformance("slice-queue-replaced", { pane: state.surface.id });
-      state.pendingAxial = { position, preserve, revision: paced ? state.revision : ++state.revision, paced };
+      state.pendingAxial = { position, preserve, revision: paced || regularAxialScroll ? state.revision : ++state.revision, paced };
       if (state.loadingAxial) return;
       state.loadingAxial = true;
       try {
@@ -2276,6 +2277,7 @@ function start() {
       }
       return;
     }
+    state.pendingAxial = null;
     await renderGridSlice(state, position, preserve, ++state.revision);
   }
 
@@ -2392,10 +2394,10 @@ function start() {
         void warmComparisonAxial(state, column, image, position);
       }
       if (comparison?.byPane.has(state)) refreshComparisonDisplay();
-      else {
+      else if (!preserve || !settings) {
         updateControls(!!core.getImage(activeSurface));
         reportTools();
-      }
+      } else updateViewportOverlays(state.surface.id);
     } catch {
       if (revision === state.revision) {
         core.disable(state.surface);
@@ -2612,9 +2614,10 @@ function start() {
     updateViewportOverlays();
   }
 
-  function updateViewportOverlays() {
+  function updateViewportOverlays(onlyPlane) {
     const formatTime = (time) => /^\d{4}/.test(time) ? time.slice(0, 2) + ":" + time.slice(2, 4) : "";
     for (const { plane, patient, study, count } of overlay) {
+      if (onlyPlane && plane !== onlyPlane) continue;
       const grid = gridPanes.get(plane);
       if (grid && grid.surface.closest(".pane").hidden) continue;
       const position = grid ? grid.displayedAxial ?? grid.index : plane === "axial" ? index : positions[plane];
@@ -4022,20 +4025,23 @@ function start() {
       }
     });
     surface.addEventListener("auxclick", event => event.preventDefault());
+    const wheel = grid ?? {};
     surface.addEventListener("wheel", event => {
       if (!core.getImage(surface) || !event.deltaY) return;
       event.preventDefault();
-      if (grid && comparison?.columns.length >= 3 && comparison.byPane.has(grid)) {
-        grid.wheelDirection = -Math.sign(event.deltaY);
-        if (!grid.wheelFrame) grid.wheelFrame = requestAnimationFrame(() => {
-          grid.wheelFrame = null;
-          if (surface !== activeSurface) selectSurface(surface);
-          step(surface, grid.wheelDirection);
-        });
-        return;
-      }
-      if (surface !== activeSurface) selectSurface(surface);
-      step(surface, -Math.sign(event.deltaY));
+      const direction = -Math.sign(event.deltaY);
+      const paced = grid && comparison?.columns.length >= 3 && comparison.byPane.has(grid);
+      wheel.wheelDelta = paced || !wheel.wheelFrame ? direction : wheel.wheelDelta + direction;
+      if (wheel.wheelFrame) return;
+      const layout = gridLayout;
+      const seriesAtInput = grid ? grid.items : stack;
+      wheel.wheelFrame = requestAnimationFrame(() => {
+        wheel.wheelFrame = null;
+        if (layout !== gridLayout || seriesAtInput !== (grid ? grid.items : stack) ||
+            !core.getImage(surface) || !wheel.wheelDelta) return;
+        if (surface !== activeSurface) selectSurface(surface);
+        step(surface, wheel.wheelDelta);
+      });
     }, { passive: false });
     surface.addEventListener("keydown", event => {
       if (event.key === "Delete" && core.getImage(surface)) {
