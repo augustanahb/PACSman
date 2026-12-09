@@ -599,16 +599,25 @@ def export_downloads(body):
     destination = Path(folder)
     if not destination.is_absolute() or not destination.is_dir():
         raise Problem(400, "The export folder is unavailable.")
-    sources = {}
+    studies = {}
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("study"), str) or \
                 not re.fullmatch(r"[a-f0-9]{16}", str(entry.get("cache", ""))):
             raise Problem(400, "Invalid cached study.")
         study, key = uid(entry["study"]), entry["cache"]
-        for file in cached(study, cache_key=key):
+        paths = cached(study, cache_key=key)
+        for file in paths:
             if file.resolve() != CACHE_BASE.absolute() / key / study / file.parent.name / file.name:
                 raise Problem(400, "A cached DICOM file redirects outside its expected location.")
-            sources[file] = Path(study + "-" + key) / file.parent.name / file.name
+        studies[study, key] = paths
+    sources = {}
+    for study_number, paths in enumerate(studies.values(), 1):
+        # Keep single-study exports flat and separate studies in a batch.
+        directory = Path(f"Study-{study_number:03d}") if len(studies) > 1 else Path()
+        for image_number, file in enumerate(paths, 1):
+            sources[file] = directory / f"Image-{image_number:06d}.dcm"
+    if not sources:
+        raise Problem(404, "There are no DICOM files to export.")
     output_name = time.strftime("PACSman-%Y%m%d-%H%M%S-") + uuid4().hex[:8]
     with tempfile.TemporaryDirectory(prefix=".pacsman-export-", dir=destination) as temporary:
         staging = Path(temporary) / output_name
