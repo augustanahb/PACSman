@@ -496,3 +496,8 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
 @media (prefers-reduced-motion: reduce) {
   .series-import-list progress:indeterminate { animation: none; background-position: 50% 0; }
 }
+
+.image-stage.mpr[data-mpr-expanded] > .pane:not(.is-mpr-expanded) { display: none; }
+.image-stage.mpr[data-mpr-expanded]:not([data-layout]) > .pane.is-mpr-expanded {
+  grid-area: 1 / 1 / -1 / -1;
+}
