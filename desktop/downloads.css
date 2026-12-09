@@ -1,0 +1,28 @@
+:root { color-scheme: dark; font: 13px system-ui, sans-serif; color: #eee; background: #141414; }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .7rem 1rem; border-bottom: 1px solid #393939; }
+h1, h2 { font-size: 1.1rem; margin: 0; }
+[role="toolbar"], .actions { display: flex; flex-wrap: wrap; gap: .3rem; }
+button { padding: .35rem .55rem; border: 1px solid #444; border-radius: .3rem; color: inherit; background: #252525; }
+button:enabled { cursor: pointer; }
+button:hover:enabled { background: #303e3c; }
+button:disabled { opacity: .45; }
+main { overflow: auto; }
+.study-table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+.study-table th { position: sticky; top: 0; background: #222; text-align: left; border: 1px solid #383838; }
+.study-table th button { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; background: transparent; }
+.study-table th[aria-sort="ascending"] button::after { content: " ▲"; }
+.study-table th[aria-sort="descending"] button::after { content: " ▼"; }
+.study-table td { padding: .35rem .55rem; border-bottom: 1px solid #2b2b2b; max-width: 18rem; overflow: hidden; text-overflow: ellipsis; }
+.study-table tbody tr { cursor: default; }
+.study-table tbody tr:hover { background: #222b2a; }
+.study-table tbody tr[aria-selected="true"] { background: #25433e; }
+.study-table tr:focus-visible { outline: 1px solid #82c5b8; outline-offset: -1px; }
+footer { border-top: 1px solid #393939; padding: .55rem 1rem; min-height: 2.3rem; overflow-wrap: anywhere; }
+dialog { color: inherit; background: #1c1c1c; border: 1px solid #555; border-radius: .4rem; min-width: 300px; }
+dialog::backdrop { background: #0008; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: .4rem 1rem; }
+dd { margin: 0; }
+dt { color: #b6b6b6; }
+.actions { justify-content: flex-end; margin-top: 1rem; }

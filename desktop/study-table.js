@@ -1,0 +1,187 @@
+"use strict";
+
+function studyField(study, tag) {
+  return study[tag]?.Value?.[0] ?? "";
+}
+
+function studyColumns(includeDownloadDetails = false) {
+  const columns = [
+    ["date", "Study date", study => String(studyField(study, "00080020")).replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3")],
+    ["patient", "Patient name", study => {
+      const name = studyField(study, "00100010");
+      return String(name.Alphabetic ?? name).replaceAll("^", " ").trim();
+    }],
+    ["id", "Patient ID", study => studyField(study, "00100020")],
+    ["description", "Study description", study => studyField(study, "00081030")],
+    ["modality", "Modality", study => (study.modalities ?? study["00080061"]?.Value ?? []).join(", ")],
+  ];
+  if (includeDownloadDetails) columns.push(
+    ["images", "Number of images", study => study.instances ?? 0],
+    ["size", "Size", study => study.size ?? 0, bytes => bytes >= 1024 ** 2
+      ? (bytes / 1024 ** 2).toFixed(1) + " MB" : (bytes / 1024).toFixed(1) + " KB"],
+  );
+  return columns;
+}
+
+function createStudyTable(table, columns, { reorder = false, onSelection = () => {}, onOpen, onContext } = {}) {
+  const header = table.tHead.rows[0];
+  const body = table.tBodies[0];
+  const selected = new Set();
+  const key = item => item.study + "|" + (item.cache ?? item.server ?? "");
+  let items = [];
+  let anchor;
+  let sort;
+  let dragged;
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+  function selection() {
+    return items.filter(item => selected.has(key(item)));
+  }
+
+  function paintSelection() {
+    for (const row of body.rows) row.setAttribute("aria-selected", String(selected.has(row.dataset.key)));
+    onSelection(selection());
+  }
+
+  function select(index, event) {
+    const id = key(items[index]);
+    if (event.shiftKey && items.some(item => key(item) === anchor)) {
+      const start = items.findIndex(item => key(item) === anchor);
+      if (!event.ctrlKey && !event.metaKey) selected.clear();
+      for (const item of items.slice(Math.min(start, index), Math.max(start, index) + 1)) selected.add(key(item));
+    } else {
+      if (!event.ctrlKey && !event.metaKey) selected.clear();
+      if (selected.has(id)) selected.delete(id);
+      else selected.add(id);
+      anchor = id;
+    }
+    paintSelection();
+  }
+
+  function drag(source, event) {
+    dragged = source;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", source.id);
+  }
+
+  function canDrop(kind, id) {
+    return dragged?.kind === kind && dragged.id !== id;
+  }
+
+  function allowDrop(kind, id, event) {
+    if (!canDrop(kind, id)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+  }
+
+  function move(list, from, to) {
+    const [item] = list.splice(from, 1);
+    list.splice(to, 0, item);
+  }
+
+  function render() {
+    header.replaceChildren();
+    columns.forEach(([id, label, read], index) => {
+      const cell = document.createElement("th");
+      cell.scope = "col";
+      if (!reorder) { cell.textContent = label; header.append(cell); return; }
+      cell.draggable = true;
+      if (sort?.id === id) cell.setAttribute("aria-sort", sort.direction > 0 ? "ascending" : "descending");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.onclick = () => {
+        sort = { id, direction: sort?.id === id ? -sort.direction : 1 };
+        items.sort((a, b) => sort.direction * collator.compare(read(a), read(b)));
+        render();
+        header.cells[index].querySelector("button").focus();
+      };
+      cell.ondragstart = event => drag({ kind: "column", id }, event);
+      cell.ondragover = event => allowDrop("column", id, event);
+      cell.ondrop = event => {
+        if (!canDrop("column", id)) return;
+        event.preventDefault();
+        move(columns, columns.findIndex(column => column[0] === dragged.id), index);
+        render();
+      };
+      cell.append(button);
+      header.append(cell);
+    });
+    body.replaceChildren();
+    items.forEach((item, index) => {
+      const row = body.insertRow();
+      const id = row.dataset.key = key(item);
+      row.tabIndex = 0;
+      for (const [, , read, format] of columns) {
+        const data = read(item);
+        const cell = row.insertCell();
+        cell.textContent = (format ? format(data) : data) || "—";
+        cell.title = cell.textContent;
+      }
+      row.onclick = event => select(index, event);
+      row.ondblclick = () => onOpen?.(selection());
+      row.oncontextmenu = event => {
+        if (!onContext) return;
+        event.preventDefault();
+        if (!selected.has(id)) select(index, {});
+        onContext(event, row);
+      };
+      row.onkeydown = event => {
+        if (event.key === " " || event.key === "Enter") {
+          event.preventDefault();
+          if (event.key === "Enter" && selected.has(id)) onOpen?.(selection());
+          else select(index, event);
+        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const next = index + (event.key === "ArrowDown" ? 1 : -1);
+          if (body.rows[next]) {
+            body.rows[next].focus();
+            if (event.shiftKey) select(next, event);
+          }
+        } else if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+          if (!onContext) return;
+          event.preventDefault();
+          if (!selected.has(id)) select(index, {});
+          onContext(null, row);
+        }
+      };
+      if (!reorder) return;
+      row.draggable = true;
+      row.ondragstart = event => drag({ kind: "row", id }, event);
+      row.ondragover = event => allowDrop("row", id, event);
+      row.ondrop = event => {
+        if (!canDrop("row", id)) return;
+        event.preventDefault();
+        move(items, items.findIndex(entry => key(entry) === dragged.id), index);
+        sort = undefined;
+        render();
+      };
+    });
+    paintSelection();
+  }
+
+  table.addEventListener("dragend", () => { dragged = undefined; });
+  return {
+    selection,
+    setItems(next, preserve = false) {
+      if (preserve) {
+        const remaining = new Map(next.map(item => [key(item), item]));
+        items = items.flatMap(item => {
+          const id = key(item), newest = remaining.get(id);
+          remaining.delete(id);
+          if (!newest) selected.delete(id);
+          return newest ? [newest] : [];
+        }).concat([...remaining.values()]);
+      } else {
+        items = [...next];
+        selected.clear();
+        anchor = undefined;
+      }
+      render();
+    },
+    deselect(item) {
+      selected.delete(key(item));
+      paintSelection();
+    },
+  };
+}

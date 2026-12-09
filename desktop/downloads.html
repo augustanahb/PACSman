@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PACSman Downloads</title>
+<link rel="stylesheet" href="/desktop/downloads.css">
+<script defer src="/desktop/study-table.js"></script>
+<script defer src="/desktop/downloads.js"></script>
+</head>
+<body>
+<header>
+  <h1>Downloads</h1>
+  <div role="toolbar" aria-label="Download actions">
+    <button id="open" disabled>Open</button>
+    <button id="export" disabled>Export</button>
+    <button id="refresh">Refresh</button>
+    <button id="delete" disabled>Delete selected</button>
+    <button id="delete-all" disabled>Delete all</button>
+  </div>
+</header>
+<main>
+  <table id="downloads" class="study-table" aria-label="Downloaded studies">
+    <thead><tr></tr></thead><tbody></tbody>
+  </table>
+</main>
+<footer id="status" role="status"></footer>
+<dialog id="export-dialog">
+  <form method="dialog">
+    <h2>Export images</h2>
+    <dl><dt>Export</dt><dd>Selected studies</dd><dt>Format</dt><dd>DICOM</dd></dl>
+    <label><input id="zip" type="checkbox"> Create ZIP archive</label>
+    <div class="actions">
+      <button value="cancel">Cancel</button>
+      <button value="export">Choose folder…</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

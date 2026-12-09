@@ -497,9 +497,7 @@ function start() {
   const importStatus = byId("import-status");
   const searchButton = byId("search").querySelector("button[type=submit]");
   const downloadsMenu = byId("downloads-menu");
-  const downloadsStatus = byId("downloads-status");
-  const downloadedStudies = byId("downloaded-studies");
-  const deleteAllDownloads = byId("delete-all-downloads");
+
   const seriesList = byId("series-list");
   const compareSeries = byId("compare-series");
   const comparisonSelection = new Set();
@@ -740,124 +738,88 @@ function start() {
     return data;
   }
 
-  let downloadsRevision = 0;
-  downloadsMenu.addEventListener("toggle", () => {
-    if (downloadsMenu.open) refreshDownloads();
-    else downloadsRevision++;
+  downloadsMenu.onclick = async () => {
+    byId("pacs-menu").open = false;
+    try { await window.pacsmanDesktop.showDownloads(); }
+    catch (error) { imageStatus.textContent = error.message; }
+  };
+
+  async function displayCachedStudies(entries, append = false) {
+    const loaded = [];
+    const imageItems = [];
+    const existing = new Set(append ? groups.map(items => value(items[0], "0020000D")) : []);
+    const seen = new Set();
+    for (const { study, cache } of entries) {
+      if (existing.has(study) || seen.has(study)) continue;
+      const instances = await json(studyUrl(study, cache) + "/metadata");
+      if (!instances.some(isDisplayImage)) continue;
+      for (const item of instances) cachedImageSources.set(item, cache);
+      imageItems.push(...instances);
+      loaded.push(study);
+      seen.add(study);
+    }
+    if (loaded.length) {
+      if (!append) {
+        gridLayout = "";
+        preferMpr = true;
+        openedLocalStudies.clear();
+        clearViewer();
+        updateLayoutChoice();
+      }
+      displaySeries(imageItems, loaded, { append: append && existing.size > 0, compare: false });
+    }
+    return loaded.length;
+  }
+
+  window.pacsmanDesktop.onCachedStudies(async entries => {
+    try {
+      if (!await displayCachedStudies(entries)) imageStatus.textContent = "No supported images in the selected studies.";
+    } catch (error) { imageStatus.textContent = error.message; }
   });
 
-  async function refreshDownloads(message = "") {
-    const revision = ++downloadsRevision;
-    downloadedStudies.replaceChildren();
-    deleteAllDownloads.disabled = true;
-    downloadsStatus.textContent = "Reading downloaded studies…";
-    try {
-      const entries = await json("/api/downloads");
-      if (revision !== downloadsRevision) return;
-      downloadsStatus.textContent = message || (entries.length ? "" : "No downloaded studies.");
-      for (const entry of entries) {
-        const row = document.createElement("li");
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = value(entry, "00081030") || name(entry) || "Downloaded study";
-        const details = document.createElement("span");
-        details.textContent = [name(entry), value(entry, "00100020"), formatDate(value(entry, "00080020"))]
-          .filter(Boolean).join(" · ");
-        if (details.textContent) button.append(details);
-        button.disabled = searchButton.disabled;
-        button.addEventListener("click", () => openDownloadedStudy(entry));
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "delete-download";
-        remove.textContent = "Delete";
-        remove.setAttribute("aria-label", "Delete cached copy of " + button.textContent);
-        remove.disabled = searchButton.disabled;
-        remove.addEventListener("click", () => removeDownloads({ study: entry.study, cache: entry.cache }));
-        row.append(button, remove);
-        downloadedStudies.append(row);
-      }
-      deleteAllDownloads.disabled = searchButton.disabled || !downloadedStudies.childElementCount;
-    } catch (error) {
-      if (revision === downloadsRevision) downloadsStatus.textContent = error.message;
+  const searchStudyMenu = byId("search-study-menu");
+  const searchResults = createStudyTable(studies, studyColumns(), {
+    onOpen: selected => retrieveSelected("open", selected),
+    onContext(event, row) {
+      if (searchButton.disabled) return;
+      const bounds = row.getBoundingClientRect();
+      searchStudyMenu.hidden = false;
+      const x = event?.clientX ?? bounds.left, y = event?.clientY ?? bounds.bottom;
+      searchStudyMenu.style.left = Math.max(0, Math.min(x, innerWidth - searchStudyMenu.offsetWidth - 5)) + "px";
+      searchStudyMenu.style.top = Math.max(0, Math.min(y, innerHeight - searchStudyMenu.offsetHeight - 5)) + "px";
+      searchStudyMenu.querySelector("button").focus();
+    },
+  });
+  searchStudyMenu.addEventListener("click", event => {
+    const action = event.target.closest("[data-action]")?.dataset.action;
+    if (!action) return;
+    searchStudyMenu.hidden = true;
+    retrieveSelected(action);
+  });
+  searchStudyMenu.addEventListener("keydown", event => {
+    if (!["ArrowDown", "ArrowUp", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      searchStudyMenu.hidden = true;
+      studies.querySelector('[aria-selected="true"]')?.focus();
+      return;
     }
-  }
+    const buttons = [...searchStudyMenu.querySelectorAll("button")];
+    const index = buttons.indexOf(document.activeElement);
+    buttons[(index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length].focus();
+  });
+  byId("pacs-menu").addEventListener("toggle", () => {
+    if (!byId("pacs-menu").open) searchStudyMenu.hidden = true;
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!searchStudyMenu.contains(event.target)) searchStudyMenu.hidden = true;
+  });
 
-  deleteAllDownloads.addEventListener("click", () => removeDownloads({ all: true }));
-
-  async function removeDownloads(selection) {
-    if (searchButton.disabled) return;
-    const question = selection.all ? "Delete all downloaded studies from this computer?"
-      : "Delete this downloaded study from this computer?";
-    if (!window.confirm(question + " Studies stored on PACS will stay available.")) return;
-    setBusy(true);
-    downloadsStatus.textContent = "Deleting cached studies…";
-    try {
-      const result = await json("/api/downloads/delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(selection),
-      });
-      const affected = groups.some(items => {
-        const item = items[0];
-        const source = cachedImageSources.get(item);
-        return !item.blob && result.deleted.some(entry =>
-          entry.study === value(item, "0020000D") && (!source || source === entry.cache));
-      });
-      if (affected) clearViewer();
-      if (result.deleted.length) core.imageCache.purgeCache();
-      const removed = result.deleted.length;
-      const message = result.failed ? `${removed} deleted. ${result.failed} could not be deleted.`
-        : removed ? `${removed} cached ${removed === 1 ? "study" : "studies"} deleted.` : "No cached studies to delete.";
-      if (downloadsMenu.open) await refreshDownloads(message);
-    } catch (error) {
-      downloadsStatus.textContent = error.message;
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function openDownloadedStudy(entry) {
-    if (searchButton.disabled) return;
-    setBusy(true);
-    downloadsStatus.textContent = "Opening downloaded study…";
-    try {
-      const instances = await json(studyUrl(entry.study, entry.cache) + "/metadata");
-      if (!instances.some(isDisplayImage)) throw Error("This study has no supported images.");
-      for (const item of instances) cachedImageSources.set(item, entry.cache);
-      gridLayout = "";
-      preferMpr = true;
-      clearViewer();
-      updateLayoutChoice();
-      displaySeries(instances);
-      downloadsMenu.open = false;
-    } catch (error) {
-      downloadsStatus.textContent = error.message;
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const openSelected = byId("open-selected");
-  const downloadSelected = byId("download-selected");
-  const worklistActions = openSelected.parentElement;
-  const openSelectedLabel = openSelected.querySelector("span");
-  const downloadSelectedLabel = downloadSelected.querySelector("span");
-  const selectableStudies = new Map();
-
-  function updateDownloadSelection() {
-    const count = studies.querySelectorAll("input:checked").length;
-    downloadSelected.disabled = openSelected.disabled = searchButton.disabled || count === 0;
-    openSelectedLabel.textContent = count ? "Open selected (" + count + ")" : "Open selected";
-    downloadSelectedLabel.textContent = count ? "Download selected (" + count + ")" : "Download selected";
-  }
-
-  studies.addEventListener("change", updateDownloadSelection);
   function setBusy(busy) {
-    searchButton.disabled = busy;
-    studies.querySelectorAll("button, input").forEach((control) => { control.disabled = busy; });
-    downloadedStudies.querySelectorAll("button").forEach(button => { button.disabled = busy; });
-    deleteAllDownloads.disabled = busy || !downloadedStudies.childElementCount;
-    updateDownloadSelection();
+    searchButton.disabled = busy || Boolean(searchButton.dataset.noServers);
+    studies.setAttribute("aria-busy", String(busy));
+    if (busy) searchStudyMenu.hidden = true;
   }
 
   const dateMode = byId("study-date-mode");
@@ -901,37 +863,16 @@ function start() {
       }
     } catch (error) { status.textContent = error.message; return; }
     setBusy(true);
-    studies.replaceChildren();
-    selectableStudies.clear();
-    worklistActions.hidden = true;
+    searchResults.setItems([]);
     status.textContent = "Searching PACS…";
     try {
       const result = await json("/dicomweb/studies?" + query);
-      status.textContent = result.length ? "Open a study or select studies to download." : "No matching studies.";
-      for (const item of result) {
-        const uid = value(item, "0020000D");
-        if (!uid) continue;
-        const li = document.createElement("li");
-        const button = document.createElement("button");
-        const checkbox = document.createElement("input");
-        const downloadState = document.createElement("span");
-        checkbox.type = "checkbox";
-        downloadState.className = "download-state";
-        downloadState.hidden = true;
-        button.type = "button";
-        button.textContent = value(item, "00081030") || "Unnamed study";
-        const details = document.createElement("span");
-        details.textContent = [name(item), value(item, "00100020"), value(item, "00080020"), value(item, "00080061")]
-          .filter(Boolean).join(" · ");
-        checkbox.setAttribute("aria-label", "Select " + [button.textContent, details.textContent].filter(Boolean).join(" · "));
-        button.append(details);
-        const server = query.get("server") || "";
-        button.addEventListener("click", () => openStudy(uid, value(item, "00100020"), server));
-        selectableStudies.set(checkbox, { study: uid, patient: value(item, "00100020"), server, downloadState });
-        li.append(checkbox, button, downloadState);
-        studies.append(li);
-      }
-      worklistActions.hidden = !selectableStudies.size;
+      status.textContent = result.length ? result.length + " matching studies" : "No matching studies.";
+      const server = query.get("server") || "";
+      searchResults.setItems(result.flatMap(item => {
+        const study = value(item, "0020000D");
+        return study ? [{ ...item, study, patient: value(item, "00100020"), server }] : [];
+      }));
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -939,20 +880,12 @@ function start() {
     }
   });
 
-  downloadSelected.addEventListener("click", () => retrieveSelected(false));
-  openSelected.addEventListener("click", () => retrieveSelected(true));
-
-  async function retrieveSelected(open) {
-    const selected = [...selectableStudies].filter(([checkbox]) => checkbox.checked);
+  async function retrieveSelected(action, selected = searchResults.selection()) {
     if (!selected.length || searchButton.disabled) return;
-    const pending = new Set(selected.map(([, entry]) => entry));
+    const pending = new Set(selected);
     const ready = [];
-    const mark = (entry, label) => {
-      entry.downloadState.hidden = false;
-      entry.downloadState.textContent = label;
-    };
+    let lastError;
     setBusy(true);
-    for (const entry of pending) mark(entry, "Queued");
     status.textContent = "Downloading selected studies…";
     pacsTransfer("Starting PACS downloads…", "");
     try {
@@ -960,8 +893,8 @@ function start() {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
         body: JSON.stringify({
-          server: selected[0][1].server,
-          studies: selected.map(([, { study, patient }]) => ({ study, patient })),
+          server: selected[0].server,
+          studies: selected.map(({ study, patient }) => ({ study, patient })),
         }),
       });
       if (!response.ok) throw Error((await response.json()).error || "PACS download failed.");
@@ -977,28 +910,22 @@ function start() {
           for (const line of lines.filter(Boolean)) {
             const event = JSON.parse(line);
             if (event.finished) finished = true;
-            const pair = selected[event.index];
-            if (!pair) continue;
-            const [checkbox, entry] = pair;
+            const entry = selected[event.index];
+            if (!entry) continue;
             const label = `Study ${event.index + 1} / ${selected.length}`;
             if (event.started) {
-              mark(entry, "Contacting PACS…");
               pacsTransfer(label + " · Contacting PACS…", "");
             }
-            if (event.phase === "cached") mark(entry, "Found in local cache");
-            if (event.phase === "downloading") mark(entry, "Downloading…");
             if (Number.isFinite(event.received_bytes)) {
               const speed = Number.isFinite(event.bytes_per_second) ? formatTransferBytes(event.bytes_per_second) + "/s" : "—";
               pacsTransfer(label + " · Downloading", formatTransferBytes(event.received_bytes) + " received · " + speed);
             }
             if (event.error) {
-              mark(entry, "Failed · " + event.error);
+              lastError = event.error;
               pending.delete(entry);
             } else if (Number.isInteger(event.instances)) {
-              mark(entry, `Ready in local cache · ${event.instances} images`);
-              if (!open) checkbox.checked = false;
               pending.delete(entry);
-              ready.push([checkbox, entry]);
+              ready.push({ study: entry.study, cache: event.cache });
             }
           }
         }
@@ -1006,39 +933,21 @@ function start() {
         reader.releaseLock();
       }
       if (!finished || pending.size) throw Error("The download connection ended before all studies reported a result.");
-      if (open) {
-        const images = [];
-        const opened = [];
-        pacsTransfer("Preparing selected studies…", "");
-        for (const [checkbox, entry] of ready) {
-          try {
-            const instances = await json(studyUrl(entry.study) + "/metadata");
-            if (!instances.some(isDisplayImage)) throw Error("No supported images.");
-            images.push(...instances);
-            opened.push(entry.study);
-            checkbox.checked = false;
-            mark(entry, "Opened");
-          } catch (error) {
-            mark(entry, "Could not open · " + error.message);
-          }
-        }
-        if (opened.length) {
-          clearViewer();
-          displaySeries(images, opened.length > 1 ? opened : []);
-          if (opened.length === selected.length) byId("pacs-menu").open = false;
-        }
-        const summary = opened.length + " of " + selected.length + " studies opened.";
-        status.textContent = summary;
-        pacsTransfer("PACS open complete", summary, true);
-        return;
+      let completed = ready.length;
+      if (ready.length && action === "new") {
+        await window.pacsmanDesktop.openCachedStudies(ready, "new");
+      } else if (ready.length && action !== "download") {
+        completed = await displayCachedStudies(ready, action === "add");
       }
-      const summary = `${ready.length} of ${selected.length} studies ready in local cache.`;
+      if (completed && action !== "download") byId("pacs-menu").open = false;
+      const result = action === "download" ? "downloaded" : action === "add" ? "added" : "opened";
+      const summary = completed + " of " + selected.length + " studies " + result + "." +
+        (lastError ? " " + lastError : "");
       status.textContent = summary;
-      pacsTransfer("PACS downloads finished", summary, true);
+      pacsTransfer("PACS transfer complete", summary, true);
     } catch (error) {
-      for (const entry of pending) mark(entry, "Download status unavailable");
       status.textContent = error.message;
-      pacsTransfer("PACS download interrupted", error.message, true);
+      pacsTransfer("PACS transfer interrupted", error.message, true);
     } finally {
       setBusy(false);
     }
@@ -1091,76 +1000,6 @@ function start() {
     updateControls(false);
   }
 
-  async function openStudy(uid, patientId, server = byId("pacs-server").value) {
-    setBusy(true);
-    byId("pacs-menu").open = false;
-    clearViewer();
-    status.textContent = "Retrieving study from PACS…";
-    imageStatus.textContent = "";
-    pacsTransfer("Contacting PACS…", "");
-    let cached = false;
-    let receivedBytes;
-    try {
-      const response = await fetch("/api/retrieve", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" },
-        body: JSON.stringify({ study: uid, patient: patientId, server }),
-      });
-      let result;
-      if (!response.headers.get("Content-Type")?.startsWith("application/x-ndjson")) {
-        result = await response.json();
-        if (!response.ok) throw Error(result.error || "Retrieval failed.");
-      } else {
-        let buffered = "";
-        const decoder = new TextDecoderStream();
-        const reader = response.body.pipeThrough(decoder).getReader();
-        try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            const lines = (buffered + value).split("\n");
-            buffered = lines.pop();
-            for (const line of lines.filter(Boolean)) {
-              const event = JSON.parse(line);
-              if (event.error) throw Error(event.error);
-              if (event.phase === "downloading") pacsTransfer("Downloading images from PACS…", "0 B received · —");
-              if (event.phase === "cached") {
-                cached = true;
-                pacsTransfer("Opening cached study…", "");
-              }
-              if (Number.isFinite(event.received_bytes)) {
-                receivedBytes = event.received_bytes;
-                const speed = Number.isFinite(event.bytes_per_second) ? formatTransferBytes(event.bytes_per_second) + "/s" : "—";
-                pacsTransfer(undefined, formatTransferBytes(receivedBytes) + " received · " + speed);
-              }
-              if (Number.isInteger(event.instances)) result = event;
-              if (Number.isInteger(event.completed)) {
-                const label = event.total ? `Downloading · ${event.completed} / ${event.total} images`
-                  : `Downloading · ${event.completed} images`;
-                pacsTransfer(label);
-              }
-            }
-          }
-        } finally {
-          reader.releaseLock();
-        }
-        if (!result) throw Error("The PACS download ended before it was complete.");
-      }
-      const summary = receivedBytes === undefined ? "" : formatTransferBytes(receivedBytes) + " received";
-      pacsTransfer(cached ? "Opening cached study…" : "Preparing downloaded images…", summary);
-      const instances = await json(studyUrl(uid) + "/metadata");
-      status.textContent = result.instances + " DICOM objects available.";
-      displaySeries(instances);
-      pacsTransfer(cached ? "Opened from local cache" : "PACS study ready", summary, true);
-    } catch (error) {
-      status.textContent = error.message;
-      imageStatus.textContent = error.message;
-      byId("pacs-transfer").hidden = true;
-    } finally {
-      setBusy(false);
-    }
-  }
-
   function ctGeometry(items) {
     return items.every(item => value(item, "00080060") === "CT") ? axialGeometry(items) : null;
   }
@@ -1191,7 +1030,8 @@ function start() {
     updateComparisonSelection();
   });
 
-  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false } = {}) {
+  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, append = false } = {}) {
+    const previousSelection = series.value;
     const bySeries = new Map();
     for (const item of instances.filter(isDisplayImage)) {
       const seriesKey = isGrayscaleImage(item) ? value(item, "0020000E") : value(item, "00080018");
@@ -1200,11 +1040,12 @@ function start() {
       bySeries.get(key).push(item);
     }
     const rank = item => studyOrder.indexOf(value(item, "0020000D"));
-    layoutHistory = [];
-    groups = [...bySeries.values()].sort((a, b) =>
+    if (!append) layoutHistory = [];
+    const newGroups = [...bySeries.values()].sort((a, b) =>
       rank(a[0]) - rank(b[0]) ||
       Number(value(a[0], "00200011")) - Number(value(b[0], "00200011")) ||
       Number(value(a[0], "00200013")) - Number(value(b[0], "00200013")));
+    groups = append ? groups.concat(newGroups) : newGroups;
     inferredSurviews.clear();
     const studyGroups = new Map();
     for (const items of groups) {
@@ -1305,7 +1146,7 @@ function start() {
     });
     const groupedPatients = patients.size > 1;
     seriesList.classList.toggle("has-patient-groups", groupedPatients);
-    showPatientDetails(instances.find(isGrayscaleImage) ?? instances[0]);
+    showPatientDetails((append && studyMetadata) || instances.find(isGrayscaleImage) || instances[0]);
     for (const patient of patients.values()) {
       if (groupedPatients) {
         const row = document.createElement("li");
@@ -1330,6 +1171,13 @@ function start() {
       }
     }
     series.disabled = false;
+    if (append) {
+      series.value = previousSelection;
+      markSeries(previousSelection === "" ? null : Number(previousSelection));
+      updateComparisonSelection();
+      loadThumbnails(previews, ++thumbnailGeneration);
+      return;
+    }
     stopLiveComparison();
     const first = groups.findIndex(visibleSeries);
     const best = preferMpr ? groups.findIndex(items =>

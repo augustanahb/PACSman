@@ -16,6 +16,7 @@ from pathlib import Path
 from threading import Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from pydicom import Dataset, dcmread, dcmwrite
 from pydicom.errors import InvalidDicomError
@@ -26,6 +27,7 @@ from pynetdicom import sop_class as sop
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ["PACSMAN_DATA"])
 SESSION_TOKEN = os.environ["PACSMAN_GATEWAY_TOKEN"]
+EXPORT_TOKEN = os.environ.get("PACSMAN_EXPORT_TOKEN")
 STORAGE = [sop.CTImageStorage, sop.MRImageStorage, sop.SecondaryCaptureImageStorage,
            sop.ComputedRadiographyImageStorage, sop.DigitalXRayImageStorageForPresentation,
            sop.UltrasoundImageStorage]
@@ -560,18 +562,69 @@ def cache_study_directories():
 def downloaded_studies():
     result = []
     for directory in cache_study_directories():
+        instances = 0
+        bytes_on_disk = 0
+        modalities = set()
+        item = None
+        series_seen = set()
         for path in directory.glob("*/*.dcm"):
             try:
-                item = dcmread(path, stop_before_pixels=True, specific_tags=[
-                    "PatientName", "PatientID", "StudyDescription", "StudyDate", "StudyTime",
-                ]).to_json_dict()
+                size = path.stat().st_size
+                if path.parent not in series_seen:
+                    ds = dcmread(path, stop_before_pixels=True, specific_tags=[
+                        "PatientName", "PatientID", "StudyDescription", "StudyDate", "StudyTime", "Modality",
+                    ])
+                    series_seen.add(path.parent)
+                    if ds.get("Modality"):
+                        modalities.add(str(ds.Modality))
+                    if item is None:
+                        item = ds.to_json_dict()
             except (OSError, ValueError, InvalidDicomError):
                 continue
-            item["study"] = directory.name
-            item["cache"] = directory.parent.name
+            instances += 1
+            bytes_on_disk += size
+        if item is not None:
+            item.update(study=directory.name, cache=directory.parent.name, instances=instances,
+                        size=bytes_on_disk, modalities=sorted(modalities))
             result.append(item)
-            break
     return sorted(result, key=study_order, reverse=True)
+
+
+def export_downloads(body):
+    entries = body.get("entries")
+    folder = body.get("folder")
+    zipped = body.get("zip")
+    if not isinstance(entries, list) or not entries or not isinstance(folder, str) or not isinstance(zipped, bool):
+        raise Problem(400, "Select studies and a destination folder.")
+    destination = Path(folder)
+    if not destination.is_absolute() or not destination.is_dir():
+        raise Problem(400, "The export folder is unavailable.")
+    sources = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("study"), str) or \
+                not re.fullmatch(r"[a-f0-9]{16}", str(entry.get("cache", ""))):
+            raise Problem(400, "Invalid cached study.")
+        study, key = uid(entry["study"]), entry["cache"]
+        for file in cached(study, cache_key=key):
+            if file.resolve() != CACHE_BASE.absolute() / key / study / file.parent.name / file.name:
+                raise Problem(400, "A cached DICOM file redirects outside its expected location.")
+            sources[file] = Path(study + "-" + key) / file.parent.name / file.name
+    output_name = time.strftime("PACSman-%Y%m%d-%H%M%S-") + uuid4().hex[:8]
+    with tempfile.TemporaryDirectory(prefix=".pacsman-export-", dir=destination) as temporary:
+        staging = Path(temporary) / output_name
+        if zipped:
+            staging = staging.with_suffix(".zip")
+            with ZipFile(staging, "x", compression=ZIP_DEFLATED, compresslevel=1) as archive:
+                for source, relative in sources.items():
+                    archive.write(source, relative.as_posix())
+        else:
+            for source, relative in sources.items():
+                target = staging / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+        output = destination / staging.name
+        staging.rename(output)
+    return {"path": str(output), "instances": len(sources)}
 
 
 def delete_downloads(body):
@@ -662,7 +715,14 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def post(self):
-        if self.path == "/api/downloads/delete":
+        if self.path == "/api/downloads/export":
+            if not EXPORT_TOKEN or not compare_digest(self.headers.get("X-PACSman-Export", "").encode(), EXPORT_TOKEN.encode()):
+                raise Problem(403, "Use the desktop export dialog.")
+            try:
+                self.json(200, export_downloads(self.read_json(1048576)))
+            except OSError:
+                raise Problem(400, "Could not write the export. Check the destination and available space.") from None
+        elif self.path == "/api/downloads/delete":
             self.json(200, delete_downloads(self.read_json(1024)))
         elif self.path == "/api/retrieve":
             body = self.read_json(8192)
@@ -738,7 +798,7 @@ class Handler(BaseHTTPRequestHandler):
                 emit({**event, "index": index})
             report({"started": True})
             try:
-                report({"instances": retrieve(study, patient, server, report)})
+                report({"instances": retrieve(study, patient, server, report), "cache": cache_root(server).name})
             except Problem as error:
                 report({"error": str(error)})
             except Exception as error:
@@ -796,15 +856,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(404, "Unknown endpoint.")
             return
         name = url.path.removeprefix("/") or "index.html"
-        if name == "desktop/pacs-settings.js":
+        if name in {"desktop/pacs-settings.js", "desktop/downloads.js", "desktop/study-table.js"}:
             kind = "text/javascript"
         elif name in {"viewer.js", "reference.js", "local-import.js", "mpr.js", "volume-renderer.js",
                       "registration-worker.js", "zip.js", "core.js", "loader.js", "parser.js",
                       "index.worker.bundle.min.worker.js"}:
             kind = "text/javascript"
-        elif name == "index.html":
+        elif name in {"index.html", "desktop/downloads.html"}:
             kind = "text/html; charset=utf-8"
-        elif name == "style.css":
+        elif name in {"style.css", "desktop/downloads.css"}:
             kind = "text/css"
         elif name == "pacsman-icon.svg":
             kind = "image/svg+xml"
