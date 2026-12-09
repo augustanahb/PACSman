@@ -4147,7 +4147,7 @@ function start() {
       return;
     }
     const tool = event.shiftKey ? ({ r: "reset", backspace: "delete-measurement" })[key]
-      : { m: "pan", d: "measure", e: "ellipse", b: "scroll", x: "level", z: "zoom", h: "enhance", f3: "crosshair" }[key];
+      : { m: "pan", d: "measure", e: "ellipse", b: "scroll", x: "level", r: "rotate-image", z: "zoom", h: "enhance", f3: "crosshair" }[key];
     if (!tool || byId(tool).disabled) return;
     event.preventDefault();
     if (tool === "reset" || tool === "crosshair" || tool === "delete-measurement") byId(tool).click();
