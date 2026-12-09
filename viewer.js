@@ -717,11 +717,9 @@ function start() {
         for (const [sop, item] of images) combined.set(sop, item);
         openedLocalStudies.set(uid, combined);
       }
-      if (!searchButton.disabled) {
-        const studyOrder = [...new Set([...result.studies.keys(), ...openedLocalStudies.keys()])];
-        const items = studyOrder.flatMap(uid => [...openedLocalStudies.get(uid).values()]);
-        openLocalStudy(items, studyOrder.length > 1 ? studyOrder : []);
-      }
+      const studyOrder = [...new Set([...result.studies.keys(), ...openedLocalStudies.keys()])];
+      const items = studyOrder.flatMap(uid => [...openedLocalStudies.get(uid).values()]);
+      openLocalStudy(items, studyOrder.length > 1 ? studyOrder : []);
     } catch (error) {
       importStatus.textContent = "Could not import files. " + (error.message || "The files could not be read.");
     } finally {
