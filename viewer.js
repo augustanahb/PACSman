@@ -527,6 +527,7 @@ function start() {
   const examSummaryToggle = byId("toggle-exam-summaries");
   const openedLocalStudies = new Map();
   const loading = new Map();
+  const loadingPanes = new Set();
   let pacsTransferTimer;
 
   function pacsTransfer(message, details, dismiss = false) {
@@ -551,10 +552,17 @@ function start() {
   function setLoading(task, text, completed, total) {
     if (text) loading.set(task, { text, completed, total });
     else loading.delete(task);
-    const current = loading.get("import") || loading.get("mpr");
+    updateLoadingPanel();
+  }
+
+  function updateLoadingPanel() {
+    const paneCount = loadingPanes.size;
+    const current = loading.get("import") || loading.get("first-image") || loading.get("mpr") ||
+      (paneCount ? { text: paneCount === 1 ? "Preparing images in 1 pane…" : "Preparing images in " + paneCount + " panes…" } : null);
     byId("dicom-loading").hidden = !current;
     if (!current) return;
-    byId("loading-label").textContent = current.text;
+    const label = byId("loading-label");
+    if (label.textContent !== current.text) label.textContent = current.text;
     const progress = byId("loading-progress");
     if (current.total) {
       progress.max = current.total;
@@ -1373,6 +1381,10 @@ function start() {
 
   function setGridLoading(state, message, completed, total) {
     const indicator = state.surface.closest(".pane").querySelector(".grid-loading");
+    const wasLoading = loadingPanes.has(state);
+    if (message) loadingPanes.add(state);
+    else loadingPanes.delete(state);
+    if (wasLoading !== Boolean(message)) updateLoadingPanel();
     if (!message) {
       indicator.hidden = true;
       return;
@@ -1531,7 +1543,8 @@ function start() {
       }
     }
     if (column.volume) scheduleComparisonCuts(column, 0);
-    else if (geometry) prepareComparisonVolume(column);
+    else if (geometry && column.states.length > 1) prepareComparisonVolume(column);
+    else if (geometry) scheduleComparisonCuts(column, 0);
     syncScroll.disabled = comparison.columns.filter(entry => entry.states[0].items.length > 1).length < 2;
     autoAlign.disabled = syncScroll.disabled;
     stopAutoAlignment();
@@ -2255,6 +2268,7 @@ function start() {
   async function showGridSlice(state, position, preserve = true) {
     if (!state.items.length) return;
     state.index = position;
+    if (!preserve && !loadingPanes.has(state)) setGridLoading(state, "Preparing first image…");
     const column = comparison?.byPane.get(state);
     const regularAxialScroll = !column && state.view === "axial" && preserve;
     if (regularAxialScroll || (column && state.view === "axial" && (!column.volume || comparison.columns.length >= 3))) {
@@ -2521,7 +2535,7 @@ function start() {
     gridViewMenu.hidden = false;
     gridViewMenu.style.left = Math.max(0, Math.min(x, window.innerWidth - gridViewMenu.offsetWidth - 4)) + "px";
     gridViewMenu.style.top = Math.max(0, Math.min(y, window.innerHeight - gridViewMenu.offsetHeight - 4)) + "px";
-    gridViewMenu.querySelector('[aria-pressed="true"]').focus();
+    gridViewMenu.querySelector('[aria-pressed="true"]')?.focus();
   }
 
   gridViewMenu.addEventListener("click", event => {
@@ -2705,6 +2719,7 @@ function start() {
     if (!stack.length || position < 0 || position >= stack.length) return;
     const ticket = ++generation;
     index = position;
+    if (!preserve || !core.getImage(viewport)) setLoading("first-image", "Preparing first image…");
     if (!core.getImage(viewport)) {
       updateControls(false);
       imageStatus.textContent = "Loading slice…";
@@ -2738,6 +2753,8 @@ function start() {
       updateControls(true);
       for (const key of ["level", "zoom", "pan", "measure", "invert", "reset"]) byId(key).disabled = true;
       imageStatus.textContent = "This slice could not be decoded. Try another slice or series.";
+    } finally {
+      if (ticket === generation) setLoading("first-image");
     }
   }
 
@@ -2964,6 +2981,7 @@ function start() {
   function resetMpr() {
     exitVolumeRendering();
     setLoading("mpr");
+    setLoading("first-image");
     alignmentStatus.textContent = "";
     volume = null;
     projectionMode = "slice";
@@ -4196,7 +4214,7 @@ function start() {
         dragging = undefined;
         return;
       }
-      if (grid && event.button === 2 && ["zoom", "swap-view"].includes(dragging.mode) &&
+      if (grid && event.button === 2 && ["none", "swap-view"].includes(dragging.mode) &&
           !dragging.moved && !dragging.chord) openGridViewMenu(grid, event.clientX, event.clientY);
       if (dragging.mode === "crosshair" && dragging.handle === "rotate") {
         if (dragging.rotation) rotateCrosshair(event, dragging, true);
