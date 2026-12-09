@@ -10,7 +10,7 @@
       "to": "viewer",
       "filter": [
         "*.js", "*.html", "*.css", "*.svg", "favicon.png", "*.txt", "*-ATTRIBUTION.md",
-        "References/**/*", "desktop/*.html", "desktop/*.js", "desktop/*.css"
+        "References/**/*", "desktop/*.html", "desktop/*.js", "desktop/*.css", "desktop/icons/pacsman.png"
       ]
     }
   ],

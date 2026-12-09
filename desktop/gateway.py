@@ -906,6 +906,8 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/css"
         elif name == "pacsman-icon.svg":
             kind = "image/svg+xml"
+        elif name == "desktop/icons/pacsman.png":
+            kind = "image/png"
         elif re.fullmatch(r"References/(bronchopulmonary|liver-segments)/\1-[0-9]{3}\.png", name):
             kind = "image/png"
         elif name == "References/hounsfield-scale/hounsfield-scale.jpeg":
