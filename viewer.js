@@ -6,7 +6,7 @@ const series = byId("series");
 const status = byId("status");
 const imageStatus = byId("image-status");
 const studies = byId("studies");
-const interactionTools = ["scroll", "level", "zoom", "pan", "measure", "ellipse", "enhance"];
+const interactionTools = ["scroll", "level", "rotate-image", "zoom", "pan", "measure", "ellipse", "enhance"];
 const controls = [...interactionTools, "invert", "reset"];
 const windowPresets = new Map([
   ["1", { name: "Default" }],
@@ -148,15 +148,25 @@ function start() {
     updateControls(!!core.getImage(activeSurface));
     volumeButton.focus();
   };
-  async function openOrCloseVolumeRendering() {
+  function volumeRenderingSeries() {
+    if (!gridLayout) return volume?.complete ? { source: volume } : null;
+    const state = gridPanes.get(activeSurface.id);
+    if (!state?.geometry || !core.getImage(state.surface)) return null;
+    const column = comparison?.byPane.get(state);
+    const source = column?.volume ?? (gridVolume?.group === state.group ? gridVolume.data : null)
+      ?? completedVolumes.get(groups[state.group])?.volume;
+    return { source, geometry: state.geometry, group: state.group };
+  }
+
+  async function openOrCloseVolumeRendering(reuse) {
     if (volumeRenderJob) {
       exitVolumeRendering();
       updateControls(!!core.getImage(activeSurface));
       return;
     }
-    if (!volume?.complete || gridLayout) return;
-    const source = volume;
-    const job = { native: byId("volume-quality").value === "native" };
+    const series = reuse?.source ? reuse : volumeRenderingSeries();
+    if (!series) return;
+    const job = { native: byId("volume-quality").value === "native", series };
     volumeRenderJob = job;
     recordVolumeEvent("3d-open", { build: "native-3d", native: job.native });
     volumePanel.hidden = false;
@@ -167,19 +177,40 @@ function start() {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (volumeRenderJob !== job) return;
     try {
-      job.dispose = createVolumeRenderer(volumePanel, source, recordVolumeEvent);
+      if (!series.source) {
+        const current = () => volumeRenderJob === job;
+        if (gridVolumeRequest?.group === series.group) {
+          series.source = await gridVolumeRequest.promise.catch(() => null);
+        }
+        if (!current()) return;
+        if (!series.source) {
+          const resources = series.geometry.items.map(openImage);
+          try {
+            series.source = await readMprVolume(loader.wadouri.loadImage, series.geometry,
+              resources.map(resource => resource.id), current, (done, total) => {
+                if (current()) status.textContent = "Preparing 3D volume… " + done + " / " + total;
+              }, volumeBudget);
+          } finally {
+            resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
+          }
+        }
+        if (!current() || !series.source) return;
+      }
+      job.dispose = createVolumeRenderer(volumePanel, series.source, recordVolumeEvent);
       status.textContent = "";
     } catch (error) {
+      if (volumeRenderJob !== job) return;
       recordVolumeEvent("3d-init-failed");
       status.textContent = error.message || "Could not open the 3D volume.";
     }
   }
-  volumeButton.onclick = openOrCloseVolumeRendering;
+  volumeButton.onclick = () => openOrCloseVolumeRendering();
   const volumeQuality = byId("volume-quality");
   volumeQuality.addEventListener("change", () => {
     if (!volumeRenderJob || volumeRenderJob.native === (volumeQuality.value === "native")) return;
+    const { series } = volumeRenderJob;
     exitVolumeRendering();
-    openOrCloseVolumeRendering();
+    openOrCloseVolumeRendering(series);
   });
   const performanceLog = [];
   const performanceLogLimit = 5000;
@@ -2608,7 +2639,7 @@ function start() {
     selectSurface(surface);
     for (const button of paneToolsMenu.querySelectorAll("[data-pane-tool]")) {
       const tool = button.dataset.paneTool;
-      button.disabled = tool !== "rotate-image" && byId(tool).disabled;
+      button.disabled = byId(tool).disabled;
       button.setAttribute("aria-pressed", tool === activeTool);
     }
     updateOrientationChoices(paneToolsMenu, surface);
@@ -2720,7 +2751,7 @@ function start() {
   }
 
   function updateControls(displayed) {
-    volumeButton.disabled = !volumeRenderJob && (!!gridLayout || !volume?.complete);
+    volumeButton.disabled = !volumeRenderJob && !volumeRenderingSeries();
     displayed &&= !volumeRenderJob;
     byId("close-study").disabled = !groups.length;
     for (const key of controls) byId(key).disabled = !displayed;

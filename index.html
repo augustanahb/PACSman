@@ -13,7 +13,7 @@
 <script defer src="./local-import.js?v=rigid-ct"></script>
 <script defer src="./mpr.js?v=compare-only-align"></script>
 <script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
-<script defer src="./viewer.js?v=compact-pane-menu"></script>
+<script defer src="./viewer.js?v=active-pane-3d"></script>
 <script defer src="./reference.js?v=hounsfield-scale"></script>
 </head>
 <body>
@@ -119,6 +119,10 @@
   <button id="level" class="shortcut-tool" type="button" disabled aria-label="Window / level" aria-keyshortcuts="X" title="Window / level (X)" aria-pressed="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M9 4v6m6 4v6"/></svg>
     <small>Window <kbd>X</kbd></small>
+  </button>
+  <button id="rotate-image" class="shortcut-tool" type="button" disabled aria-label="Rotate" title="Rotate: drag to tilt MPR, or drag near the bottom to rotate in 2D" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 7M4 5v6h6"/></svg>
+    <small>Rotate</small>
   </button>
   <button id="zoom" class="shortcut-tool" type="button" disabled aria-label="Zoom" aria-keyshortcuts="Z" title="Zoom (Z): drag up to zoom in, down to zoom out" aria-pressed="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10h4m-2-2v4m5 3 5 5m-3-10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></svg>
