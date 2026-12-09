@@ -178,7 +178,7 @@ header { position: relative; z-index: 5; }
 #image-status:empty { display: none; }
 .empty-viewport strong { font-size: 13px; }
 .empty-viewport p { font-size: 11px; }
-#dicom-loading { position: absolute; z-index: 4; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(260px, calc(100% - 1.3rem)); padding: .7rem .85rem; border: 1px solid var(--line); border-radius: .35rem; background: #171717eb; color: var(--text); font-size: 11px; pointer-events: none; }
+#dicom-loading { position: absolute; z-index: 4; right: .65rem; bottom: 1.65rem; width: min(260px, calc(100% - 1.3rem)); padding: .7rem .85rem; border: 1px solid var(--line); border-radius: .35rem; background: #171717eb; color: var(--text); font-size: 11px; pointer-events: none; }
 #dicom-loading { box-shadow: 0 .3rem 1rem #0009; }
 #loading-progress { display: block; width: 100%; height: 6px; margin-top: .35rem; accent-color: var(--accent); }
 #pacs-transfer { position: fixed; z-index: 8; top: 3.5rem; right: .8rem; width: min(270px, calc(100vw - 1.6rem)); padding: .65rem .8rem; border: 1px solid var(--accent); border-radius: .45rem; background: var(--panel); color: var(--text); box-shadow: 0 .35rem 1rem #0008; pointer-events: none; }
@@ -450,4 +450,17 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
   border: 0;
   border-radius: 50%;
   background: var(--accent);
+}
+
+.mpr-loading { display: none; }
+.mpr > .pane:not(.pane-main) > .mpr-loading:not([hidden]),
+.has-comparison-reformats > .grid-pane:not(.compare-axial) > .grid-loading:not([hidden]) {
+  display: block;
+  left: 50%;
+  top: 50%;
+  right: auto;
+  bottom: auto;
+  width: min(180px, calc(100% - .9rem));
+  margin: 0;
+  transform: translate(-50%, -50%);
 }

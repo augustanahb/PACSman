@@ -528,6 +528,19 @@ function start() {
   const openedLocalStudies = new Map();
   const loading = new Map();
   const loadingPanes = new Set();
+  const loadingPanel = byId("dicom-loading");
+  const mprLoadingIndicators = mprSurfaces.map(surface => {
+    const indicator = document.createElement("div");
+    indicator.className = "grid-loading mpr-loading";
+    indicator.hidden = true;
+    const label = document.createElement("span");
+    label.textContent = "Preparing MPR…";
+    const progress = document.createElement("progress");
+    progress.setAttribute("aria-label", "MPR loading progress");
+    indicator.append(label, progress);
+    surface.closest(".pane").append(indicator);
+    return { indicator, progress };
+  });
   let pacsTransferTimer;
 
   function pacsTransfer(message, details, dismiss = false) {
@@ -559,7 +572,19 @@ function start() {
     const paneCount = loadingPanes.size;
     const current = loading.get("import") || loading.get("first-image") || loading.get("mpr") ||
       (paneCount ? { text: paneCount === 1 ? "Preparing images in 1 pane…" : "Preparing images in " + paneCount + " panes…" } : null);
-    byId("dicom-loading").hidden = !current;
+    const mprLoading = loading.get("mpr");
+    for (const { indicator, progress } of mprLoadingIndicators) {
+      indicator.hidden = !mprLoading;
+      if (mprLoading?.total) {
+        progress.max = mprLoading.total;
+        progress.value = mprLoading.completed;
+      } else progress.removeAttribute("value");
+    }
+    loadingPanel.hidden = !current;
+    if (current) {
+      const host = (!gridLayout && dropZone.querySelector(".pane-main")) || dropZone;
+      if (loadingPanel.parentElement !== host) host.append(loadingPanel);
+    }
     if (!current) return;
     const label = byId("loading-label");
     if (label.textContent !== current.text) label.textContent = current.text;
