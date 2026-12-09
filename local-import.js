@@ -69,14 +69,15 @@ async function readZip(file, reserve, accept) {
     entry.start();
   });
   unzip.register(window.fflate.UnzipInflate);
-  for (let offset = 0; offset < file.size; offset += 32768) {
-    const chunk = new Uint8Array(await file.slice(offset, offset + 32768).arrayBuffer());
+  const readSize = 512 * 1024;
+  for (let offset = 0; offset < file.size; offset += readSize) {
+    const chunk = new Uint8Array(await file.slice(offset, offset + readSize).arrayBuffer());
     unzip.push(chunk, offset + chunk.length === file.size);
     for (const blob of pending.splice(0)) await accept(blob);
   }
 }
 
-async function readLocalStudies(files, progress = () => {}) {
+async function readLocalStudies(files, progress = () => {}, onImage = () => {}) {
   const studies = new Map();
   let zipBytes = 0;
   let count = 0;
@@ -93,7 +94,13 @@ async function readLocalStudies(files, progress = () => {}) {
   async function accept(blob) {
     let data;
     try {
-      data = window.dicomParser.parseDicom(new Uint8Array(await blob.arrayBuffer()), { untilTag: "x7fe00010" });
+      const parse = async source => window.dicomParser.parseDicom(
+        new Uint8Array(await source.arrayBuffer()), { untilTag: "x7fe00010" });
+      const headerSize = 16384;
+      if (blob.size > headerSize) {
+        data = await parse(blob.slice(0, headerSize)).catch(() => undefined);
+      }
+      if (!data?.elements.x7fe00010) data = await parse(blob);
     } catch {
       skipped++;
       return;
@@ -134,6 +141,8 @@ async function readLocalStudies(files, progress = () => {}) {
     if (!studies.has(study)) studies.set(study, new Map());
     const image = { ...item, blob };
     studies.get(study).set(sop, image);
+    onImage(image);
+    return true;
   }
 
   for await (const file of files) {
