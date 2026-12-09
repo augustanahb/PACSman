@@ -1,0 +1,13 @@
+.search-window { display: block; background: #101010; min-height: 0; height: 100dvh; }
+.search-window .search-layout { display: grid; grid-template-columns: clamp(205px, 31%, 310px) minmax(0, 1fr); gap: .55rem; height: 100%; min-height: 0; padding: .6rem; }
+.search-filters, .search-list { min-width: 0; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: .35rem; }
+.search-filters { align-self: start; max-height: 100%; overflow: auto; padding: .75rem; }
+.search-window #search { display: grid; gap: .65rem; }
+.search-window #search label { display: grid; gap: .3rem; }
+.search-window .modality-options label { display: flex !important; align-items: center; }
+.search-window #search button[type="submit"] { margin-top: .15rem; width: 100%; background: var(--accent); color: #102622; }
+.search-window #status { margin: .55rem 0 0; }
+.search-window #status:empty { display: none; }
+.search-results { height: 100%; overflow: auto; }
+.search-window #studies th { position: sticky; top: 0; background: var(--control); }
+.search-window #pacs-transfer { position: static; width: auto; margin-top: .65rem; box-shadow: none; }

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/svg+xml" href="./pacsman-icon.svg">
-<link rel="stylesheet" href="./style.css?v=desktop-study-windows">
+<link rel="stylesheet" href="./style.css?v=desktop-search-window">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
@@ -13,10 +13,8 @@
 <script defer src="./local-import.js?v=rigid-ct"></script>
 <script defer src="./mpr.js?v=compare-only-align"></script>
 <script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
-<script defer src="./desktop/study-table.js"></script>
-<script defer src="./viewer.js?v=desktop-study-windows"></script>
+<script defer src="./viewer.js?v=desktop-search-window"></script>
 <script defer src="./reference.js?v=reference-folders"></script>
-<script defer src="./desktop/pacs-settings.js"></script>
 </head>
 <body>
 <svg id="enhance-filters" class="enhance-filters" width="0" height="0" aria-hidden="true"></svg>
@@ -38,49 +36,9 @@
   <input id="local-zip" type="file" accept=".zip,application/zip" multiple hidden>
 </div>
 </details>
-<details class="menu" id="pacs-menu">
-<summary class="open-trigger" aria-controls="pacs-worklist" aria-label="Search" title="Search PACS">
+<button type="button" id="pacs-menu" class="open-trigger" aria-label="Search" title="Search PACS">
   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></svg>
-</summary>
-<aside class="menu-panel worklist-drawer" id="pacs-worklist" aria-label="PACS search">
-<div class="worklist-heading">
-  <h2>PACS search</h2>
-  <button id="open-pacs-settings" type="button" aria-label="PACS settings" title="PACS settings">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.6a7 7 0 0 0-2 1.2l-2.3-.9-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-.9a7 7 0 0 0 2 1.2l.4 2.6h4l.4-2.6a7 7 0 0 0 2-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/></svg>
-  </button>
-</div>
-<form id="search">
-<select id="pacs-server" name="server" hidden></select>
-<label>Patient <input id="worklist-patient" type="search" maxlength="64" placeholder="Name or patient ID" autocomplete="off"></label>
-<fieldset class="search-filter modality-options">
-<legend>Modality</legend>
-<label><input type="checkbox" name="modality" value="CR"> CR</label>
-<label><input type="checkbox" name="modality" value="US"> US</label>
-<label><input type="checkbox" name="modality" value="CT"> CT</label>
-<label><input type="checkbox" name="modality" value="MR"> MR</label>
-</fieldset>
-<label>Study date <select id="study-date-mode" aria-label="Study date">
-  <option value="today">Today</option><option value="last-two">Last 2 days</option>
-  <option value="specific">Specific date</option>
-  <option value="all" selected>All</option>
-</select></label>
-<label id="specific-date-field" hidden>Date <input id="study-date-specific" type="date"></label>
-<button type="submit">Search PACS</button>
-</form>
-<p id="status" role="status"></p>
-<div class="search-results">
-  <table id="studies" class="study-table" aria-label="PACS search results">
-    <thead><tr></tr></thead><tbody></tbody>
-  </table>
-</div>
-<div id="search-study-menu" role="group" aria-label="Selected study actions" hidden>
-  <button type="button" data-action="open">Open</button>
-  <button type="button" data-action="new">Open in a new window</button>
-  <button type="button" data-action="add">Add to the active window</button>
-  <button type="button" data-action="download">Download</button>
-</div>
-</aside>
-</details>
+</button>
 <button type="button" id="downloads-menu" class="open-trigger" aria-label="Downloads" title="Downloads">
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v8h4l-7 7-7-7h4zM5 21h14"/></svg>
 </button>
@@ -341,58 +299,6 @@
 <p id="image-status" role="status"></p>
 </section>
 </main>
-<aside id="pacs-transfer" hidden aria-label="PACS transfer">
-  <strong id="pacs-transfer-label" role="status"></strong>
-  <p id="pacs-transfer-details"></p>
-</aside>
-<dialog id="pacs-settings" aria-labelledby="pacs-settings-title">
-<form id="pacs-settings-form" method="dialog" novalidate>
-  <div class="dialog-head">
-    <h2 id="pacs-settings-title">PACS settings</h2>
-    <button id="settings-close" type="button" aria-label="Close" title="Close">×</button>
-  </div>
-  <fieldset>
-    <legend>This workstation</legend>
-    <div class="field-row">
-      <label>AE Title <input id="local-ae" maxlength="16" autocomplete="off" spellcheck="false"></label>
-      <label>Listener port <input id="listener-port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
-    </div>
-    <p id="listener-status" class="hint" role="status"></p>
-  </fieldset>
-  <fieldset>
-    <legend>PACS servers</legend>
-    <div class="server-manager">
-      <ul id="server-list" aria-label="Configured PACS servers"></ul>
-      <div class="server-buttons">
-        <button id="server-add" type="button">Add</button>
-        <button id="server-remove" type="button">Remove</button>
-      </div>
-    </div>
-    <div id="server-editor" class="server-editor">
-      <label>Description <input id="srv-description" maxlength="64" autocomplete="off"></label>
-      <div class="field-row">
-        <label class="grow">PACS IP address <input id="srv-host" maxlength="253" autocomplete="off" spellcheck="false"></label>
-        <label>PACS port <input id="srv-port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
-      </div>
-      <label>PACS AE Title <input id="srv-ae" maxlength="16" autocomplete="off" spellcheck="false"></label>
-      <label>Retrieve protocol
-        <select id="srv-retrieve"><option value="C-GET">C-GET</option><option value="C-MOVE">C-MOVE</option></select>
-      </label>
-      <p id="retrieve-hint" class="hint"></p>
-      <div class="verify-row">
-        <button id="server-verify" type="button">Verify (C-ECHO)</button>
-        <span id="verify-result" role="status"></span>
-      </div>
-    </div>
-    <p id="no-server" class="hint" hidden>No PACS servers yet. Click Add to create one.</p>
-  </fieldset>
-  <p id="settings-message" class="form-error" role="alert"></p>
-  <div class="dialog-actions">
-    <button id="settings-cancel" type="button">Cancel</button>
-    <button id="settings-save" type="submit" class="primary">Save</button>
-  </div>
-</form>
-</dialog>
 <div id="grid-view-menu" role="group" aria-label="Pane view" hidden>
   <button type="button" data-view="axial" aria-pressed="true">Axial</button>
   <button type="button" data-view="coronal" aria-pressed="false">Coronal</button>

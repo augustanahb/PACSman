@@ -12,7 +12,7 @@ let window;
 let gateway;
 let origin;
 let viewerSession;
-const downloadsWindows = new Map();
+const childWindows = new WeakMap();
 const token = randomBytes(32).toString("hex");
 const exportToken = randomBytes(32).toString("hex");
 
@@ -58,13 +58,14 @@ async function openDesktop() {
 }
 
 async function createWindow(route, parent) {
-  const downloads = Boolean(parent);
+  const search = route === "/desktop/search.html";
+  const toolWindow = Boolean(parent);
   const view = new BrowserWindow({
     parent,
-    title: downloads ? "PACSman Downloads" : "PACSman",
-    width: downloads ? 1050 : 1440,
-    height: downloads ? 600 : 900,
-    minWidth: downloads ? 650 : undefined,
+    title: search ? "PACSman Search" : toolWindow ? "PACSman Downloads" : "PACSman",
+    width: search ? 1000 : toolWindow ? 1050 : 1440,
+    height: toolWindow ? 600 : 900,
+    minWidth: toolWindow ? 650 : undefined,
     backgroundColor: "#101010",
     autoHideMenuBar: true,
     show: false,
@@ -106,33 +107,43 @@ function validatedEntries(entries) {
   });
 }
 
-ipcMain.handle("pacsman:downloads", async event => {
+async function showToolWindow(event, route) {
   const parent = authorizedWindow(event, "/");
-  let existing = downloadsWindows.get(parent);
-  if (!existing) {
-    existing = createWindow("/desktop/downloads.html", parent);
-    downloadsWindows.set(parent, existing);
-    try {
-      const child = await existing;
-      child.once("closed", () => downloadsWindows.delete(parent));
-    } catch (error) {
-      downloadsWindows.delete(parent);
-      throw error;
-    }
+  if (!childWindows.has(parent)) childWindows.set(parent, new Map());
+  const windows = childWindows.get(parent);
+  if (!windows.has(route)) {
+    const opening = createWindow(route, parent);
+    windows.set(route, opening);
+    opening.then(child => child.once("closed", () => windows.delete(route)), () => {});
   }
-  const child = await existing;
-  if (child.isMinimized()) child.restore();
-  child.focus();
-});
+  const existing = windows.get(route);
+  let child;
+  try { child = await existing; }
+  catch (error) {
+    if (windows.get(route) === existing) windows.delete(route);
+    throw error;
+  }
+  if (!child.isDestroyed()) {
+    if (child.isMinimized()) child.restore();
+    child.show();
+    child.focus();
+  }
+}
+
+ipcMain.handle("pacsman:downloads", event => showToolWindow(event, "/desktop/downloads.html"));
+ipcMain.handle("pacsman:search", event => showToolWindow(event, "/desktop/search.html"));
 
 ipcMain.handle("pacsman:open-cached", async (event, entries, target) => {
   entries = validatedEntries(entries);
-  const route = target === "parent" ? "/desktop/downloads.html" : "/";
+  const route = new URL(event.senderFrame.url).pathname;
+  const search = route === "/desktop/search.html";
+  if (!search && (route !== "/desktop/downloads.html" || target !== "parent")) throw Error("Unknown study action.");
+  if (!["parent", "add", "new"].includes(target)) throw Error("Unknown study action.");
   const sender = authorizedWindow(event, route);
-  const view = target === "parent" ? sender.getParentWindow()
-    : target === "new" ? await createWindow("/") : null;
+  const view = target === "new" ? await createWindow("/") : sender.getParentWindow();
   if (!view || view.isDestroyed()) throw Error("The viewer window is unavailable.");
-  view.webContents.send("pacsman:cached-studies", entries);
+  if (search && !sender.isDestroyed()) sender.hide();
+  view.webContents.send("pacsman:cached-studies", entries, target === "add");
   view.focus();
 });
 

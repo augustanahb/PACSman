@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PACSman Search</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/desktop/search.css">
+<script defer src="/desktop/study-table.js"></script>
+<script defer src="/desktop/pacs-settings.js"></script>
+<script defer src="/desktop/search.js"></script>
+</head>
+<body class="search-window">
+<main class="search-layout">
+  <aside class="search-filters" aria-label="PACS search filters">
+<div class="worklist-heading">
+  <h2>PACS search</h2>
+  <button id="open-pacs-settings" type="button" aria-label="PACS settings" title="PACS settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.6a7 7 0 0 0-2 1.2l-2.3-.9-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-.9a7 7 0 0 0 2 1.2l.4 2.6h4l.4-2.6a7 7 0 0 0 2-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/></svg>
+  </button>
+</div>
+<form id="search">
+<select id="pacs-server" name="server" hidden></select>
+<label>Patient <input id="worklist-patient" type="search" maxlength="64" placeholder="Name or patient ID" autocomplete="off"></label>
+<fieldset class="search-filter modality-options">
+<legend>Modality</legend>
+<label><input type="checkbox" name="modality" value="CR"> CR</label>
+<label><input type="checkbox" name="modality" value="US"> US</label>
+<label><input type="checkbox" name="modality" value="CT"> CT</label>
+<label><input type="checkbox" name="modality" value="MR"> MR</label>
+</fieldset>
+<label>Study date <select id="study-date-mode" aria-label="Study date">
+  <option value="today">Today</option><option value="last-two">Last 2 days</option>
+  <option value="specific">Specific date</option>
+  <option value="all" selected>All</option>
+</select></label>
+<label id="specific-date-field" hidden>Date <input id="study-date-specific" type="date"></label>
+<button type="submit">Search PACS</button>
+</form>
+<p id="status" role="status"></p>
+  <aside id="pacs-transfer" hidden aria-label="PACS transfer">
+    <strong id="pacs-transfer-label" role="status"></strong>
+    <p id="pacs-transfer-details"></p>
+  </aside>
+  </aside>
+  <section class="search-list" aria-label="Matching studies">
+<div class="search-results">
+  <table id="studies" class="study-table" aria-label="PACS search results">
+    <thead><tr></tr></thead><tbody></tbody>
+  </table>
+</div>
+<div id="search-study-menu" role="group" aria-label="Selected study actions" hidden>
+  <button type="button" data-action="open">Open</button>
+  <button type="button" data-action="new">Open in a new window</button>
+  <button type="button" data-action="add">Add to the active window</button>
+  <button type="button" data-action="download">Download</button>
+</div>
+  </section>
+</main>
+<dialog id="pacs-settings" aria-labelledby="pacs-settings-title">
+<form id="pacs-settings-form" method="dialog" novalidate>
+  <div class="dialog-head">
+    <h2 id="pacs-settings-title">PACS settings</h2>
+    <button id="settings-close" type="button" aria-label="Close" title="Close">×</button>
+  </div>
+  <fieldset>
+    <legend>This workstation</legend>
+    <div class="field-row">
+      <label>AE Title <input id="local-ae" maxlength="16" autocomplete="off" spellcheck="false"></label>
+      <label>Listener port <input id="listener-port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+    </div>
+    <p id="listener-status" class="hint" role="status"></p>
+  </fieldset>
+  <fieldset>
+    <legend>PACS servers</legend>
+    <div class="server-manager">
+      <ul id="server-list" aria-label="Configured PACS servers"></ul>
+      <div class="server-buttons">
+        <button id="server-add" type="button">Add</button>
+        <button id="server-remove" type="button">Remove</button>
+      </div>
+    </div>
+    <div id="server-editor" class="server-editor">
+      <label>Description <input id="srv-description" maxlength="64" autocomplete="off"></label>
+      <div class="field-row">
+        <label class="grow">PACS IP address <input id="srv-host" maxlength="253" autocomplete="off" spellcheck="false"></label>
+        <label>PACS port <input id="srv-port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+      </div>
+      <label>PACS AE Title <input id="srv-ae" maxlength="16" autocomplete="off" spellcheck="false"></label>
+      <label>Retrieve protocol
+        <select id="srv-retrieve"><option value="C-GET">C-GET</option><option value="C-MOVE">C-MOVE</option></select>
+      </label>
+      <p id="retrieve-hint" class="hint"></p>
+      <div class="verify-row">
+        <button id="server-verify" type="button">Verify (C-ECHO)</button>
+        <span id="verify-result" role="status"></span>
+      </div>
+    </div>
+    <p id="no-server" class="hint" hidden>No PACS servers yet. Click Add to create one.</p>
+  </fieldset>
+  <p id="settings-message" class="form-error" role="alert"></p>
+  <div class="dialog-actions">
+    <button id="settings-cancel" type="button">Cancel</button>
+    <button id="settings-save" type="submit" class="primary">Save</button>
+  </div>
+</form>
+</dialog>
+</body>
+</html>

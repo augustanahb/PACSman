@@ -137,7 +137,6 @@
     renderListenerStatus();
     renderList();
     renderEditor();
-    byId("pacs-menu").open = false;
     dialog.showModal();
   }
 
@@ -246,7 +245,6 @@
       fillPicker(current);
       dialog.close();
       byId("status").textContent = saved.listener.state === "error" ? saved.listener.message : "PACS settings saved.";
-      byId("pacs-menu").open = true;
     } catch (error) {
       message.textContent = error.message;
     } finally {

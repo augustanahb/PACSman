@@ -894,15 +894,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(404, "Unknown endpoint.")
             return
         name = url.path.removeprefix("/") or "index.html"
-        if name in {"desktop/pacs-settings.js", "desktop/downloads.js", "desktop/study-table.js"}:
+        if name in {"desktop/pacs-settings.js", "desktop/downloads.js", "desktop/search.js", "desktop/study-table.js"}:
             kind = "text/javascript"
         elif name in {"viewer.js", "reference.js", "local-import.js", "mpr.js", "volume-renderer.js",
                       "registration-worker.js", "zip.js", "core.js", "loader.js", "parser.js",
                       "index.worker.bundle.min.worker.js"}:
             kind = "text/javascript"
-        elif name in {"index.html", "desktop/downloads.html"}:
+        elif name in {"index.html", "desktop/downloads.html", "desktop/search.html"}:
             kind = "text/html; charset=utf-8"
-        elif name in {"style.css", "desktop/downloads.css"}:
+        elif name in {"style.css", "desktop/downloads.css", "desktop/search.css"}:
             kind = "text/css"
         elif name == "pacsman-icon.svg":
             kind = "image/svg+xml"

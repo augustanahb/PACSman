@@ -66,7 +66,7 @@ header { position: relative; z-index: 5; }
 .study-menus { position: relative; display: grid; grid-template-columns: max-content minmax(0, 1fr) 30px 30px; gap: .2rem; align-items: center; align-self: stretch; padding: .25rem .45rem; border-right: 1px solid var(--line); }
 .app-brand { display: flex; align-items: center; gap: .35rem; font-weight: 700; white-space: nowrap; }
 .app-brand img { display: block; }
-.study-menus :is(#pacs-menu .open-trigger, #downloads-menu) svg { flex-basis: 15px; width: 15px; height: 15px; }
+.study-menus :is(#pacs-menu, #downloads-menu) svg { flex-basis: 15px; width: 15px; height: 15px; }
 .study-menus .open-trigger { display: flex; align-items: center; justify-content: center; gap: .18rem; padding: 0 .2rem; height: 30px; min-height: 30px; }
 .study-menus .open-trigger svg { flex: 0 0 13px; width: 13px; }
 .menu { position: relative; }
@@ -78,8 +78,7 @@ header { position: relative; z-index: 5; }
 .open-trigger svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
 .menu-panel { position: absolute; top: calc(100% + .35rem); left: 0; width: min(310px, 78vw); max-height: 70vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: .5rem; padding: .85rem; box-shadow: 0 .65rem 1.5rem #0008; }
 .file-menu { display: grid; gap: .4rem; }
-.study-menus #pacs-menu { position: static; }
-.study-menus :is(#pacs-menu summary, #downloads-menu) { width: 30px; }
+.study-menus :is(#pacs-menu, #downloads-menu) { width: 30px; }
 .worklist-drawer { left: 0; top: 100%; width: min(680px, 96vw); height: calc(100dvh - 43px); max-height: none; border-radius: 0 .45rem 0 0; }
 .view-menu dl { margin-bottom: 0; display: grid; grid-template-columns: max-content 1fr; gap: .35rem .65rem; }
 .view-menu dd { margin: 0; color: var(--muted); }
