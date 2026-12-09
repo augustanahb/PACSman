@@ -706,6 +706,7 @@ function start() {
     const loadingSeries = new Map();
     const possibleScouts = new Map();
     const completedThumbnails = new Map();
+    let currentSeriesKey;
     const loadingPatients = new Map();
     const existingPatient = studyMetadata;
     let provisionalPatient;
@@ -755,6 +756,14 @@ function start() {
 
     function updateSeriesProgress(item) {
       const key = displayedSeriesKey(item);
+      if (currentSeriesKey !== key) {
+        const previous = loadingSeries.get(currentSeriesKey);
+        if (previous && !previous.complete && (!previous.total || previous.items.length >= previous.total)) {
+          completeSeries(currentSeriesKey, previous);
+        }
+        currentSeriesKey = key;
+      }
+      scheduleSeriesProgress();
       let entry = loadingSeries.get(key);
       if (!entry) {
         if (!visibleSeries([item])) return;
@@ -793,25 +802,28 @@ function start() {
         row.append(preview, caption);
         row.className = "series-import-row";
         patientRows(item).append(row);
-        entry = { count, items, bar, preview, total: 0 };
+        entry = { count, items, bar, preview, total: 0, complete: false };
         loadingSeries.set(key, entry);
       } else {
         entry.items.push(item);
+        if (entry.complete) {
+          entry.complete = false;
+          completedThumbnails.delete(key);
+          entry.preview.getContext("2d").clearRect(0, 0, entry.preview.width, entry.preview.height);
+        }
       }
       const declaredTotal = Number(value(item, "00201209"));
       if (Number.isInteger(declaredTotal) && declaredTotal > 0) entry.total = Math.max(entry.total, declaredTotal);
-      if (entry.items.length === entry.total) {
-        showCompletedThumbnail(key, entry);
-      } else if (completedThumbnails.delete(key)) {
-        entry.preview.getContext("2d").clearRect(0, 0, entry.preview.width, entry.preview.height);
-      }
+      if (entry.items.length === entry.total) completeSeries(key, entry);
+    }
 
+    function scheduleSeriesProgress() {
       if (!updateFrame) updateFrame = requestAnimationFrame(() => {
         updateFrame = 0;
-        for (const { count, items, bar, total } of loadingSeries.values()) {
+        for (const { count, items, bar, total, complete } of loadingSeries.values()) {
           count.textContent = items.length + (items.length === 1 ? " image read" : " images read");
-          if (total >= items.length) {
-            bar.max = total;
+          if (complete || total >= items.length) {
+            bar.max = complete ? items.length : total;
             bar.value = items.length;
           } else {
             bar.removeAttribute("value");
@@ -820,13 +832,15 @@ function start() {
       });
     }
 
-    async function showCompletedThumbnail(key, entry) {
-      const { items, preview, total } = entry;
+    async function completeSeries(key, entry) {
+      entry.complete = true;
+      const { items, preview } = entry;
+      const completedCount = items.length;
       const ordered = orderSeries(items).items;
       const resource = openImage(ordered[Math.floor(ordered.length / 2)]);
       try {
         const image = await core.loadImage(resource.id);
-        if (!preview.isConnected || entry.total !== total || items.length !== total) return;
+        if (!preview.isConnected || !entry.complete || items.length !== completedCount) return;
         paintThumbnail(preview, image);
         completedThumbnails.set(key, preview);
       } catch {
