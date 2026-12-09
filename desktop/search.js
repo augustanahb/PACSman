@@ -35,12 +35,31 @@ function formatTransferBytes(bytes) {
 }
 
 
-const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), retrieveSelected);
+const exportDialog = byId("search-export-dialog");
+let exportSelection;
+const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), action => {
+  if (action === "export") {
+    exportSelection = searchResults.selection();
+    if (!exportSelection.length) return;
+    byId("search-export-zip").checked = false;
+    exportDialog.returnValue = "";
+    exportDialog.showModal();
+  } else retrieveSelected(action);
+});
 const searchResults = createStudyTable(studies, studyColumns(), {
+  openOnClick: true,
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {
     if (!searchButton.disabled) searchStudyMenu.show(event, row);
   },
+});
+
+exportDialog.addEventListener("close", () => {
+  const selected = exportSelection;
+  exportSelection = undefined;
+  if (exportDialog.returnValue === "export") {
+    retrieveSelected("export", selected, byId("search-export-zip").checked);
+  }
 });
 
 function setBusy(busy) {
@@ -52,7 +71,17 @@ function setBusy(busy) {
 const dateMode = byId("study-date-mode");
 dateMode.onchange = () => {
   byId("specific-date-field").hidden = dateMode.value !== "specific";
+  byId("date-range-field").hidden = dateMode.value !== "range";
 };
+const allModalities = byId("modality-all");
+const modalityFilters = [...document.querySelectorAll("[name=modality]")];
+allModalities.onchange = () => {
+  for (const input of modalityFilters) input.checked = false;
+  allModalities.checked = true;
+};
+for (const input of modalityFilters) {
+  input.onchange = () => { allModalities.checked = !modalityFilters.some(option => option.checked); };
+}
 
 function dateQuery() {
   const compact = date => date.replaceAll("-", "");
@@ -67,6 +96,13 @@ function dateQuery() {
     const date = byId("study-date-specific").value;
     if (!date) throw Error("Choose a study date.");
     return compact(date);
+  }
+  if (mode === "range") {
+    const from = byId("study-date-from").value;
+    const to = byId("study-date-to").value;
+    if (!from || !to) throw Error("Choose both dates.");
+    if (from > to) throw Error("The start date must be on or before the end date.");
+    return compact(from) + "-" + compact(to);
   }
   return mode === "last-two" ? day(-1) + "-" + day(0) : day(0);
 }
@@ -107,20 +143,21 @@ byId("search").addEventListener("submit", async (event) => {
   }
 });
 
-async function retrieveSelected(action, selected = searchResults.selection()) {
+async function retrieveSelected(action, selected = searchResults.selection(), zip = false) {
   if (!selected.length || searchButton.disabled) return;
   const pending = new Set(selected);
   const ready = [];
   let lastError;
   setBusy(true);
-  status.textContent = "Downloading selected studies…";
-  pacsTransfer("Starting PACS downloads…", "");
+  status.textContent = "Retrieving selected studies…";
+  pacsTransfer("Starting PACS transfer…", "");
   try {
     const response = await (window.pacsmanDesktop?.request || fetch)("/api/retrieve", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
       body: JSON.stringify({
         server: selected[0].server,
+        temporary: action !== "download",
         studies: selected.map(({ study, patient }) => ({ study, patient })),
       }),
     });
@@ -161,10 +198,18 @@ async function retrieveSelected(action, selected = searchResults.selection()) {
     }
     if (!finished || pending.size) throw Error("The download connection ended before all studies reported a result.");
     const completed = ready.length;
+    if (completed && action === "export") {
+      const exported = await window.pacsmanDesktop.exportStudies(ready, zip);
+      status.textContent = exported
+        ? "Exported " + exported.instances + " DICOM files to " + exported.path + (lastError ? " " + lastError : "")
+        : "Export canceled.";
+      pacsTransfer("PACS transfer complete", status.textContent, true);
+      return;
+    }
     if (completed && action !== "download") {
       await window.pacsmanDesktop.openCachedStudies(ready, action === "open" ? "parent" : action);
     }
-    const result = action === "download" ? "downloaded" : action === "add" ? "added" : "opened";
+    const result = { download: "downloaded", add: "added", export: "exported" }[action] || "opened";
     const summary = completed + " of " + selected.length + " studies " + result + "." +
       (lastError ? " " + lastError : "");
     status.textContent = summary;

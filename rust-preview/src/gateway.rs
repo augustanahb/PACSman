@@ -19,6 +19,7 @@ struct Gateway {
     child: Child,
     connection: Connection,
     export_token: String,
+    _session_cache: tempfile::TempDir,
 }
 
 impl Drop for Gateway {
@@ -85,11 +86,13 @@ fn gateway_executable(app: &AppHandle) -> Result<PathBuf, String> {
 fn start(app: &AppHandle) -> Result<Gateway, String> {
     let token = token()?;
     let export_token = self::token()?;
+    let session_cache = tempfile::Builder::new().prefix("pacsman-studies-").tempdir().map_err(message)?;
     let mut command = Command::new(gateway_executable(app)?);
     command
         .env("PACSMAN_DATA", app.path().app_data_dir().map_err(message)?)
         .env("PACSMAN_GATEWAY_TOKEN", &token)
         .env("PACSMAN_EXPORT_TOKEN", &export_token)
+        .env("PACSMAN_SESSION_CACHE", session_cache.path())
         .env("PACSMAN_TAURI", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -119,6 +122,7 @@ fn start(app: &AppHandle) -> Result<Gateway, String> {
             child,
             connection: Connection { origin: format!("http://127.0.0.1:{port}"), token },
             export_token,
+            _session_cache: session_cache,
         }),
         Err(_) => {
             let _ = child.kill();

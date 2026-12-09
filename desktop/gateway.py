@@ -43,6 +43,7 @@ KEYS = ("StudyInstanceUID", "PatientID", "PatientName", "StudyDate", "StudyTime"
         "AccessionNumber", "StudyDescription", "ModalitiesInStudy", "StudyID")
 UID_PATTERN = r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+"
 CACHE_BASE = Path(tempfile.gettempdir()) / "PACSman Desktop" / sha256(str(DATA).encode()).hexdigest()[:16] / "cache"
+SESSION_CACHE = Path(os.environ["PACSMAN_SESSION_CACHE"]) if os.environ.get("PACSMAN_SESSION_CACHE") else None
 SETTINGS_FILE = DATA / "pacs.json"
 PROTOCOLS = ("C-GET", "C-MOVE")
 MAX_SERVERS = 30
@@ -400,10 +401,12 @@ def start_listener():
 
 # --------------------------------------------------------------- retrieval
 
-def cache_root(server):
+def cache_root(server, temporary=False):
     # Same inputs as before multi-server support, so existing caches stay valid.
     endpoint = [server["host"], server["port"], server["ae_title"], CONFIG["local"]["ae_title"], CONFIG["model"]]
-    return CACHE_BASE / sha256(json.dumps(endpoint).encode()).hexdigest()[:16]
+    base = SESSION_CACHE if temporary and SESSION_CACHE is not None else CACHE_BASE
+    key = sha256(json.dumps(endpoint + (["session"] if base == SESSION_CACHE else [])).encode()).hexdigest()[:16]
+    return base / key
 
 
 def count_objects(stage):
@@ -497,13 +500,24 @@ def identifier(study, patient):
     return request
 
 
-def retrieve(study, patient, server, progress=lambda _: None):
-    root = cache_root(server)
+def retrieve(study, patient, server, progress=lambda _: None, temporary=False):
+    persistent_root = cache_root(server)
+    root = cache_root(server, temporary) if not (persistent_root / study).is_dir() else persistent_root
     destination = root / study
     if destination.is_dir():
         STUDY_DIRS[study] = destination
         progress({"phase": "cached"})
-        return count_objects(destination)
+        return count_objects(destination), root.name
+    session_study = cache_root(server, True) / study
+    if root == persistent_root and session_study != destination and session_study.is_dir():
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="promote-", dir=root) as temporary_dir:
+            staged = Path(temporary_dir) / study
+            shutil.copytree(session_study, staged)
+            staged.rename(destination)
+        STUDY_DIRS[study] = destination
+        progress({"phase": "cached"})
+        return count_objects(destination), root.name
     if CONFIG["model"] == "patient" and (not patient or "*" in patient or "?" in patient or "\\" in patient):
         raise Problem(400, "Patient Root retrieval requires the exact Patient ID.")
     root.mkdir(parents=True, exist_ok=True)
@@ -515,7 +529,7 @@ def retrieve(study, patient, server, progress=lambda _: None):
         receipt.finish()
         stage.rename(destination)
         STUDY_DIRS[study] = destination
-        return count
+        return count, root.name
     finally:
         if stage.exists():
             shutil.rmtree(stage)
@@ -531,9 +545,16 @@ def study_directory(study):
     return CACHE_BASE / "none" / study
 
 
+def cached_directory(study, cache_key):
+    persistent = CACHE_BASE / cache_key / study
+    if SESSION_CACHE is not None and not persistent.is_dir():
+        return SESSION_CACHE / cache_key / study
+    return persistent
+
+
 def cached(study, series=None, instance=None, cache_key=None):
     study = uid(study)
-    directory = CACHE_BASE / cache_key / study if cache_key else study_directory(study)
+    directory = cached_directory(study, cache_key) if cache_key else study_directory(study)
     if series:
         directory /= uid(series)
     if instance:
@@ -622,9 +643,10 @@ def export_downloads(body):
                 not re.fullmatch(r"[a-f0-9]{16}", str(entry.get("cache", ""))):
             raise Problem(400, "Invalid cached study.")
         study, key = uid(entry["study"]), entry["cache"]
+        expected = cached_directory(study, key).absolute()
         paths = cached(study, cache_key=key)
         for file in paths:
-            if file.resolve() != CACHE_BASE.absolute() / key / study / file.parent.name / file.name:
+            if file.resolve() != expected / file.parent.name / file.name:
                 raise Problem(400, "A cached DICOM file redirects outside its expected location.")
         studies[study, key] = paths
     labeled = [(*export_study_labels(paths[0]), paths) for paths in studies.values()]
@@ -807,7 +829,8 @@ class Handler(BaseHTTPRequestHandler):
                 emit = self.transfer_emitter()
                 try:
                     emit({"started": True})
-                    emit({"instances": retrieve(study, patient, server, emit)})
+                    instances, _ = retrieve(study, patient, server, emit)
+                    emit({"instances": instances})
                 except Problem as error:
                     emit({"error": str(error)})
                 except (BrokenPipeError, ConnectionResetError):
@@ -816,7 +839,8 @@ class Handler(BaseHTTPRequestHandler):
                     print(f"Retrieval error: {type(error).__name__}", flush=True)
                     emit({"error": "Unexpected retrieval error."})
             else:
-                self.json(200, {"instances": retrieve(study, patient, server)})
+                instances, _ = retrieve(study, patient, server)
+                self.json(200, {"instances": instances})
         elif self.path == "/api/settings":
             self.json(200, save_settings(self.read_json(65536)))
         elif self.path == "/api/echo":
@@ -844,8 +868,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def retrieve_batch(self, body):
         entries, server_id = body.get("studies"), body.get("server", "")
+        temporary = body.get("temporary", False)
         if not isinstance(entries, list) or not 1 <= len(entries) <= 30 or not isinstance(server_id, str):
             raise Problem(400, "Select between 1 and 30 studies.")
+        if not isinstance(temporary, bool):
+            raise Problem(400, "Invalid download mode.")
         targets = []
         for entry in entries:
             if not isinstance(entry, dict) or not isinstance(entry.get("study"), str) or \
@@ -863,7 +890,8 @@ class Handler(BaseHTTPRequestHandler):
                 emit({**event, "index": index})
             report({"started": True})
             try:
-                report({"instances": retrieve(study, patient, server, report), "cache": cache_root(server).name})
+                instances, cache = retrieve(study, patient, server, report, temporary)
+                report({"instances": instances, "cache": cache})
             except Problem as error:
                 report({"error": str(error)})
             except Exception as error:

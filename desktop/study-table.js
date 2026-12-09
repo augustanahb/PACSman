@@ -23,7 +23,7 @@ function studyColumns(includeDownloadDetails = false) {
   return columns;
 }
 
-function createStudyTable(table, columns, { reorder = false, onSelection = () => {}, onOpen, onContext } = {}) {
+function createStudyTable(table, columns, { reorder = false, onSelection = () => {}, onOpen, onContext, openOnClick = false } = {}) {
   const header = table.tHead.rows[0];
   const body = table.tBodies[0];
   const selected = new Set();
@@ -118,8 +118,11 @@ function createStudyTable(table, columns, { reorder = false, onSelection = () =>
         cell.textContent = (format ? format(data) : data) || "—";
         cell.title = cell.textContent;
       }
-      row.onclick = event => select(index, event);
-      row.ondblclick = () => onOpen?.(selection());
+      row.onclick = event => {
+        select(index, event);
+        if (openOnClick && event.detail <= 1 && !event.ctrlKey && !event.metaKey && !event.shiftKey) onOpen?.(selection());
+      };
+      if (!openOnClick) row.ondblclick = () => onOpen?.(selection());
       row.oncontextmenu = event => {
         if (!onContext) return;
         event.preventDefault();

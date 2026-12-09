@@ -6,7 +6,7 @@ use gateway::{Connection, GatewayState, message};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::{Mutex, atomic::{AtomicU32, Ordering}}, time::Duration};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 static NEXT_VIEWER: AtomicU32 = AtomicU32::new(2);
 
@@ -61,17 +61,29 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
         _ => return Err("Unknown PACSman tool.".into()),
     };
     let label = format!("{tool}-{}", window.label());
-    if let Some(tool_window) = app.get_webview_window(&label) {
-        tool_window.show().map_err(message)?;
-        return tool_window.set_focus().map_err(message);
+    let tool_window = match app.get_webview_window(&label) {
+        Some(tool_window) => tool_window,
+        None => window_builder(&app, &label, page)
+            .title(title)
+            .inner_size(1020.0, 615.0)
+            .min_inner_size(650.0, 400.0)
+            .visible(false)
+            .parent(&window).map_err(message)?
+            .build().map_err(message)?,
+    };
+    let origin = window.outer_position().map_err(message)?;
+    let owner_size = window.outer_size().map_err(message)?;
+    let tool_size = tool_window.outer_size().map_err(message)?;
+    let mut x = origin.x + (owner_size.width as i32 - tool_size.width as i32) / 2;
+    let mut y = origin.y + (owner_size.height as i32 - tool_size.height as i32) / 2;
+    if let Some(monitor) = window.current_monitor().map_err(message)? {
+        let area = monitor.work_area();
+        x = x.clamp(area.position.x, area.position.x + area.size.width.saturating_sub(tool_size.width) as i32);
+        y = y.clamp(area.position.y, area.position.y + area.size.height.saturating_sub(tool_size.height) as i32);
     }
-    window_builder(&app, &label, page)
-        .title(title)
-        .inner_size(1020.0, 615.0)
-        .min_inner_size(650.0, 400.0)
-        .parent(&window).map_err(message)?
-        .build().map_err(message)?;
-    Ok(())
+    tool_window.set_position(PhysicalPosition::new(x, y)).map_err(message)?;
+    tool_window.show().map_err(message)?;
+    tool_window.set_focus().map_err(message)
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -134,9 +146,6 @@ async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<S
 
 #[tauri::command]
 async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool) -> Result<Option<Value>, String> {
-    if !window.label().starts_with("downloads-") {
-        return Err("Export from the Downloads window.".into());
-    }
     owner_label(&window)?;
     validate_entries(&entries)?;
     let Some(folder) = rfd::AsyncFileDialog::new().set_title("Choose a folder for the DICOM export").pick_folder().await else {

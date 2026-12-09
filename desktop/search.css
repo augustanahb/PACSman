@@ -11,3 +11,9 @@
 .search-results { height: 100%; overflow: auto; }
 .search-window #studies th { position: sticky; top: 0; background: var(--control); }
 .search-window #pacs-transfer { position: static; width: auto; margin-top: .65rem; box-shadow: none; }
+
+.search-window .modality-options { gap: .45rem; }
+.search-window #date-range-field:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .45rem; }
+.search-window #date-range-field input { min-width: 0; width: 100%; }
+.search-window #search-export-dialog { min-width: min(300px, 90vw); }
+.search-window #search-export-dialog .dialog-actions { padding-bottom: 0; }

@@ -24,6 +24,7 @@
 <label>Patient <input id="worklist-patient" type="search" maxlength="64" placeholder="Name or patient ID" autocomplete="off"></label>
 <fieldset class="search-filter modality-options">
 <legend>Modality</legend>
+<label><input type="checkbox" id="modality-all" checked> All</label>
 <label><input type="checkbox" name="modality" value="CR"> CR</label>
 <label><input type="checkbox" name="modality" value="US"> US</label>
 <label><input type="checkbox" name="modality" value="CT"> CT</label>
@@ -32,9 +33,14 @@
 <label>Study date <select id="study-date-mode" aria-label="Study date">
   <option value="today">Today</option><option value="last-two">Last 2 days</option>
   <option value="specific">Specific date</option>
+  <option value="range">Date range</option>
   <option value="all" selected>All</option>
 </select></label>
 <label id="specific-date-field" hidden>Date <input id="study-date-specific" type="date"></label>
+<div id="date-range-field" hidden>
+  <label>From <input id="study-date-from" type="date"></label>
+  <label>To <input id="study-date-to" type="date"></label>
+</div>
 <button type="submit">Search PACS</button>
 </form>
 <p id="status" role="status"></p>
@@ -54,9 +60,21 @@
   <button type="button" data-action="new">Open in a new window</button>
   <button type="button" data-action="add">Add to the active window</button>
   <button type="button" data-action="download">Download</button>
+  <button type="button" data-action="export">Export…</button>
 </div>
   </section>
 </main>
+<dialog id="search-export-dialog">
+  <form method="dialog">
+    <h2>Export images</h2>
+    <p>Selected studies · DICOM</p>
+    <label><input id="search-export-zip" type="checkbox"> Create ZIP archive</label>
+    <div class="dialog-actions">
+      <button value="cancel">Cancel</button>
+      <button value="export">Choose folder…</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="pacs-settings" aria-labelledby="pacs-settings-title">
 <form id="pacs-settings-form" method="dialog" novalidate>
   <div class="dialog-head">
