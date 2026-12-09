@@ -674,10 +674,103 @@ function start() {
     importStatus.textContent = "Reading local files…";
     const total = Array.isArray(files) && files.every(file => !/\.zip$/i.test(file.name)) ? files.length : undefined;
     setLoading("import", "Reading local files…", 0, total);
+    const pending = document.createElement("ul");
+    pending.className = "series-import-list";
+    pending.setAttribute("aria-label", "Series being imported");
+    const sidebar = seriesList.parentElement;
+    seriesList.before(pending);
+    const loadingSeries = new Map();
+    const loadingPatients = new Map();
+    const existingPatient = studyMetadata;
+    let provisionalPatient;
+    let updateFrame = 0;
+
+    function patientRows(item) {
+      const key = patientIdentity(item);
+      let list = loadingPatients.get(key);
+      if (list) return studyRows(list, item);
+      const group = document.createElement("li");
+      list = document.createElement("ul");
+      list.className = "series-import-list";
+      if (!existingPatient && !provisionalPatient) {
+        provisionalPatient = item;
+        const summary = byId("patient-summary");
+        fillPatientSummary(summary, item);
+        summary.hidden = false;
+        byId("study-empty").hidden = true;
+      } else if (key !== patientIdentity(existingPatient || provisionalPatient) ||
+          seriesList.classList.contains("has-patient-groups")) {
+        const summary = byId("patient-summary").cloneNode(true);
+        summary.removeAttribute("id");
+        summary.querySelectorAll("[id]").forEach(node => node.removeAttribute("id"));
+        summary.hidden = false;
+        fillPatientSummary(summary, item);
+        group.append(summary);
+      }
+      group.append(list);
+      pending.append(group);
+      const patient = { list, studies: new Map() };
+      loadingPatients.set(key, patient);
+      return studyRows(patient, item);
+    }
+
+    function studyRows(patient, item) {
+      const uid = value(item, "0020000D");
+      let study = patient.studies.get(uid);
+      if (study) return study.rows;
+      const group = document.createElement("li");
+      const heading = document.createElement("div");
+      heading.className = "series-study-heading";
+      heading.textContent = [formatDate(value(item, "00080020")), value(item, "00081030")]
+        .filter(Boolean).join(" · ") || "Study details unavailable";
+      const rows = document.createElement("ul");
+      rows.className = "series-import-list";
+      group.append(heading, rows);
+      patient.list.append(group);
+      study = { heading, rows };
+      patient.studies.set(uid, study);
+      for (const entry of patient.studies.values()) entry.heading.hidden = patient.studies.size === 1;
+      return rows;
+    }
+
+    function updateSeriesProgress(item) {
+      const key = value(item, "0020000D") + "/" + value(item, "0020000E");
+      let entry = loadingSeries.get(key);
+      if (!entry) {
+        if (!visibleSeries([item])) return;
+        const row = document.createElement("li");
+        const title = document.createElement("strong");
+        const count = document.createElement("span");
+        const bar = document.createElement("progress");
+        const number = value(item, "00200011");
+        title.textContent = value(item, "0008103E") || value(item, "00181030") ||
+          "Series " + (number || loadingSeries.size + 1);
+        bar.setAttribute("aria-label", "Reading " + title.textContent);
+        const preview = document.createElement("div");
+        preview.className = "series-thumb";
+        preview.setAttribute("aria-hidden", "true");
+        const caption = document.createElement("div");
+        count.textContent = "1 image read";
+        caption.append(title, count, bar);
+        row.append(preview, caption);
+        row.className = "series-import-row";
+        patientRows(item).append(row);
+        entry = { count, images: 0 };
+        loadingSeries.set(key, entry);
+      }
+      entry.images++;
+      if (!updateFrame) updateFrame = requestAnimationFrame(() => {
+        updateFrame = 0;
+        for (const { count, images } of loadingSeries.values()) {
+          count.textContent = images + (images === 1 ? " image read" : " images read");
+        }
+      });
+    }
+
     try {
       const result = await readLocalStudies(files, count => {
         setLoading("import", "Reading local files · " + count + (total ? " / " + total : ""), count, total);
-      });
+      }, updateSeriesProgress);
       if (!result.studies.size) {
         importStatus.textContent = result.count
           ? "No supported images found. The viewer accepts single-frame grayscale or RGB DICOM in uncompressed or JPEG Lossless SV1 format."
@@ -695,9 +788,18 @@ function start() {
       const studyOrder = [...new Set([...result.studies.keys(), ...openedLocalStudies.keys()])];
       const items = studyOrder.flatMap(uid => [...openedLocalStudies.get(uid).values()]);
       openLocalStudy(items, studyOrder.length > 1 ? studyOrder : []);
+      provisionalPatient = undefined;
     } catch (error) {
       importStatus.textContent = "Could not import files. " + (error.message || "The files could not be read.");
     } finally {
+      cancelAnimationFrame(updateFrame);
+      const sidebarScroll = sidebar.scrollTop;
+      pending.remove();
+      sidebar.scrollTop = sidebarScroll;
+      if (provisionalPatient && !studyMetadata) {
+        byId("patient-summary").hidden = true;
+        byId("study-empty").hidden = false;
+      }
       importing = false;
       setLoading("import");
     }
@@ -876,10 +978,7 @@ function start() {
     groups.forEach((items, number) => {
       const item = items[0];
       const uid = value(item, "0020000D");
-      const identity = [value(item, "00100020"), name(item), value(item, "00100030"), value(item, "00100040")]
-        .map(part => String(part).trim().toUpperCase());
-      if (!identity[0] && !identity[1]) identity.push(uid);
-      const patientKey = JSON.stringify(identity);
+      const patientKey = patientIdentity(item);
       if (!patients.has(patientKey)) patients.set(patientKey, { item, studies: new Map() });
       const { studies } = patients.get(patientKey);
       if (!studies.has(uid)) studies.set(uid, { item, rows: [] });
@@ -1015,6 +1114,13 @@ function start() {
       imageStatus.textContent = "Exam Summary series are hidden. Use the View menu to show them.";
     }
     loadThumbnails(previews, ++thumbnailGeneration, gridLayout ? -1 : Number(series.value), firstImage);
+  }
+
+  function patientIdentity(item) {
+    const identity = [value(item, "00100020"), name(item), value(item, "00100030"), value(item, "00100040")]
+      .map(part => String(part).trim().toUpperCase());
+    if (!identity[0] && !identity[1]) identity.push(value(item, "0020000D"));
+    return JSON.stringify(identity);
   }
 
   function showPatientDetails(item) {

@@ -58,6 +58,7 @@ async function readDesktopZip(file, reserve, accept) {
   let nextFile = 0;
   let operations = [];
   let writer;
+  let inflatedBytes = 0;
   const queue = operation => operations.push(operation);
   const unzip = new window.fflate.Unzip(entry => {
     if (entry.name.endsWith("/")) return;
@@ -70,7 +71,10 @@ async function readDesktopZip(file, reserve, accept) {
     });
     entry.ondata = (error, chunk, final) => {
       if (error) throw error;
-      if (chunk.length) queue(() => writer.write(chunk));
+      if (chunk.length) {
+        inflatedBytes += chunk.length;
+        queue(() => writer.write(chunk));
+      }
       if (final) queue(async () => {
         await writer.close();
         writer = undefined;
@@ -81,12 +85,17 @@ async function readDesktopZip(file, reserve, accept) {
   });
   unzip.register(window.fflate.UnzipInflate);
   try {
-    // Drain writes before inflating more data so memory use is bounded by a chunk.
-    for (let offset = 0; offset < file.size; offset += 32768) {
-      const bytes = new Uint8Array(await file.slice(offset, offset + 32768).arrayBuffer());
-      unzip.push(bytes, offset + bytes.length === file.size);
+    // Use larger reads for typical DICOM data, stepping down for highly compressed archives.
+    const maxReadSize = 512 * 1024;
+    let readSize = 32768;
+    for (let offset = 0; offset < file.size;) {
+      const bytes = new Uint8Array(await file.slice(offset, offset + readSize).arrayBuffer());
+      offset += bytes.length;
+      inflatedBytes = 0;
+      unzip.push(bytes, offset === file.size);
       for (const operation of operations) await operation();
       operations = [];
+      readSize = inflatedBytes > 8 * 1024 * 1024 ? 32768 : Math.min(readSize * 2, maxReadSize);
     }
   } catch (error) {
     await writer?.abort().catch(() => {});
@@ -121,7 +130,7 @@ async function readZip(file, reserve, accept) {
   }
 }
 
-async function readLocalStudies(files, progress = () => {}) {
+async function readLocalStudies(files, progress = () => {}, onImage = () => {}) {
   const studies = new Map();
   let zipBytes = 0;
   let count = 0;
@@ -138,7 +147,13 @@ async function readLocalStudies(files, progress = () => {}) {
   async function accept(blob) {
     let data;
     try {
-      data = window.dicomParser.parseDicom(new Uint8Array(await blob.arrayBuffer()), { untilTag: "x7fe00010" });
+      const parse = async source => window.dicomParser.parseDicom(
+        new Uint8Array(await source.arrayBuffer()), { untilTag: "x7fe00010" });
+      const headerSize = 16384;
+      if (blob.size > headerSize) {
+        data = await parse(blob.slice(0, headerSize)).catch(() => undefined);
+      }
+      if (!data?.elements.x7fe00010) data = await parse(blob);
     } catch {
       skipped++;
       return;
@@ -179,6 +194,7 @@ async function readLocalStudies(files, progress = () => {}) {
     if (!studies.has(study)) studies.set(study, new Map());
     const image = { ...item, blob };
     studies.get(study).set(sop, image);
+    onImage(image);
     return true;
   }
 

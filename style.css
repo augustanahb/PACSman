@@ -475,3 +475,10 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
 #search-study-menu { position: fixed; z-index: 12; display: grid; min-width: 150px; padding: .2rem; background: var(--panel); border: 1px solid var(--line); border-radius: .35rem; box-shadow: 0 .5rem 1rem #0009; }
 #search-study-menu button { padding: .28rem .45rem; min-height: 22px; text-align: left; border-color: transparent; background: transparent; }
 #search-study-menu button:hover, #search-study-menu button:focus-visible { background: var(--control); }
+
+.series-import-list { display: grid; gap: 3px; list-style: none; margin: 0; padding: 0; }
+.series-import-list:empty, .series-import-list [hidden] { display: none; }
+.series-import-row { display: grid; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; }
+.series-import-list strong { display: block; font-size: 11px; font-weight: 580; line-height: 1.2; overflow-wrap: anywhere; }
+.series-import-list span { font-size: 10px; }
+.series-import-list progress { display: block; margin-top: 3px; width: 100%; height: 4px; accent-color: var(--accent); }
