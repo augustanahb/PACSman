@@ -507,7 +507,6 @@ function start() {
 
   function updateComparisonSelection() {
     const count = comparisonSelection.size;
-    compareSeries.hidden = !groups.some(visibleSeries);
     compareSeries.disabled = !liveComparison && count < 2;
     compareSeries.setAttribute("aria-pressed", String(liveComparison));
     for (const [group, button] of [...seriesList.querySelectorAll("button")].entries()) {
