@@ -52,8 +52,53 @@ async function* readDroppedEntries(entries) {
   }
 }
 
+async function readDesktopZip(file, reserve, accept) {
+  const storage = await navigator.storage.getDirectory();
+  const directory = await storage.getDirectoryHandle(crypto.randomUUID(), { create: true });
+  let nextFile = 0;
+  let operations = [];
+  let writer;
+  const queue = operation => operations.push(operation);
+  const unzip = new window.fflate.Unzip(entry => {
+    if (entry.name.endsWith("/")) return;
+    reserve(0, 1);
+    const name = String(++nextFile);
+    let handle;
+    queue(async () => {
+      handle = await directory.getFileHandle(name, { create: true });
+      writer = await handle.createWritable();
+    });
+    entry.ondata = (error, chunk, final) => {
+      if (error) throw error;
+      if (chunk.length) queue(() => writer.write(chunk));
+      if (final) queue(async () => {
+        await writer.close();
+        writer = undefined;
+        if (!await accept(await handle.getFile())) await directory.removeEntry(name);
+      });
+    };
+    entry.start();
+  });
+  unzip.register(window.fflate.UnzipInflate);
+  try {
+    // Drain writes before inflating more data so memory use is bounded by a chunk.
+    for (let offset = 0; offset < file.size; offset += 32768) {
+      const bytes = new Uint8Array(await file.slice(offset, offset + 32768).arrayBuffer());
+      unzip.push(bytes, offset + bytes.length === file.size);
+      for (const operation of operations) await operation();
+      operations = [];
+    }
+  } catch (error) {
+    await writer?.abort().catch(() => {});
+    await storage.removeEntry(directory.name, { recursive: true }).catch(() => {});
+    if (error.name === "QuotaExceededError") throw new Error("The ZIP exceeded the available space for temporary DICOM files.");
+    throw error;
+  }
+}
+
 async function readZip(file, reserve, accept) {
   if (!window.fflate) throw new Error("ZIP support is missing. Install the viewer dependencies and reload.");
+  if (window.pacsmanDesktop?.diskBackedZip) return readDesktopZip(file, reserve, accept);
   if (file.size > importLimit) throw new Error("The ZIP exceeds the 256 MB import limit.");
   const pending = [];
   const unzip = new window.fflate.Unzip((entry) => {
@@ -134,6 +179,7 @@ async function readLocalStudies(files, progress = () => {}) {
     if (!studies.has(study)) studies.set(study, new Map());
     const image = { ...item, blob };
     studies.get(study).set(sop, image);
+    return true;
   }
 
   for await (const file of files) {

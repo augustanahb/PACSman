@@ -1,0 +1,12 @@
+{
+  "name": "pacsman-desktop",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "private": true,
+  "devDependencies": {
+    "electron": "45.6.2"
+  },
+  "version": "0.1.0"
+}

@@ -15,6 +15,7 @@
 <script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
 <script defer src="./viewer.js?v=rotate-shortcut"></script>
 <script defer src="./reference.js?v=hounsfield-scale"></script>
+<script defer src="./desktop/pacs-settings.js"></script>
 </head>
 <body>
 <svg id="enhance-filters" class="enhance-filters" width="0" height="0" aria-hidden="true"></svg>
@@ -36,18 +37,7 @@
   <input id="local-zip" type="file" accept=".zip,application/zip" multiple hidden>
 </div>
 </details>
-<details class="menu" id="downloads-menu" hidden>
-  <summary class="open-trigger" aria-controls="downloads-panel">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v11zM12 10v6m-3-3 3 3 3-3"/></svg>
-    Downloads
-  </summary>
-  <div class="menu-panel downloads-panel" id="downloads-panel" aria-label="Downloaded studies">
-    <button id="delete-all-downloads" type="button" disabled>Delete all</button>
-    <p id="downloads-status" role="status"></p>
-    <ul id="downloaded-studies"></ul>
-  </div>
-</details>
-<details class="menu" id="pacs-menu" hidden>
+<details class="menu" id="pacs-menu">
 <summary class="open-trigger" aria-controls="pacs-worklist">Search</summary>
 <aside class="menu-panel worklist-drawer" id="pacs-worklist" aria-label="PACS search">
 <div class="worklist-heading">
@@ -86,6 +76,17 @@
   </button>
 </div>
 <ul id="studies"></ul></aside>
+</details>
+<details class="menu" id="downloads-menu">
+  <summary class="open-trigger" aria-controls="downloads-panel">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v11zM12 10v6m-3-3 3 3 3-3"/></svg>
+    Downloads
+  </summary>
+  <div class="menu-panel downloads-panel" id="downloads-panel" aria-label="Downloaded studies">
+    <button id="delete-all-downloads" type="button" disabled>Delete all</button>
+    <p id="downloads-status" role="status"></p>
+    <ul id="downloaded-studies"></ul>
+  </div>
 </details>
 </nav>
 <div class="toolbar" role="toolbar" aria-label="Image controls">
