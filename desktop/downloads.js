@@ -6,10 +6,17 @@ const dialog = byId("export-dialog");
 let busy = false;
 let all = [];
 let revision = 0;
+const studyMenu = connectStudyMenu(byId("downloads-study-menu"), action => {
+  if (action === "download") showExport();
+  else openStudies(table.selection(), action === "open" ? "parent" : action);
+});
 const table = createStudyTable(byId("downloads"), studyColumns(true), {
   reorder: true,
   onSelection: updateActions,
   onOpen: openStudies,
+  onContext(event, row) {
+    if (!busy) studyMenu.show(event, row);
+  },
 });
 
 function updateActions(selected = table.selection()) {
@@ -40,9 +47,9 @@ async function refresh(message) {
   }
 }
 
-async function openStudies(selected) {
+async function openStudies(selected, target = "parent") {
   if (busy || !selected.length) return;
-  try { await window.pacsmanDesktop.openCachedStudies(selected, "parent"); }
+  try { await window.pacsmanDesktop.openCachedStudies(selected, target); }
   catch (error) { status.textContent = error.message; }
 }
 
@@ -65,11 +72,13 @@ async function deleteStudies(everything) {
 }
 
 byId("open").onclick = () => openStudies(table.selection());
-byId("export").onclick = () => {
+function showExport() {
+  if (busy || !table.selection().length) return;
   byId("zip").checked = false;
   dialog.returnValue = "";
   dialog.showModal();
-};
+}
+byId("export").onclick = showExport;
 dialog.addEventListener("close", async () => {
   const selected = table.selection();
   if (dialog.returnValue !== "export" || !selected.length) return;

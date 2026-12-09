@@ -185,3 +185,49 @@ function createStudyTable(table, columns, { reorder = false, onSelection = () =>
     },
   };
 }
+
+function connectStudyMenu(menu, onAction) {
+  const buttons = [...menu.querySelectorAll("button")];
+  let sourceRow;
+  function hide() {
+    menu.hidden = true;
+  }
+
+  menu.addEventListener("click", event => {
+    const action = event.target.closest("[data-action]")?.dataset.action;
+    if (!action) return;
+    hide();
+    sourceRow?.focus();
+    onAction(action);
+  });
+  menu.addEventListener("keydown", event => {
+    if (!["ArrowDown", "ArrowUp", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      hide();
+      sourceRow?.focus();
+      return;
+    }
+    const index = buttons.indexOf(document.activeElement);
+    buttons[(index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length].focus();
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!menu.contains(event.target)) hide();
+  });
+  window.addEventListener("blur", hide);
+
+  return {
+    hide,
+    show(event, row) {
+      sourceRow = row;
+      const bounds = row.getBoundingClientRect();
+      menu.hidden = false;
+      const x = event?.clientX ?? bounds.left;
+      const y = event?.clientY ?? bounds.bottom;
+      menu.style.left = Math.max(0, Math.min(x, innerWidth - menu.offsetWidth - 5)) + "px";
+      menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight - 5)) + "px";
+      buttons[0].focus();
+    },
+  };
+}

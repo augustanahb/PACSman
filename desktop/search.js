@@ -35,46 +35,18 @@ function formatTransferBytes(bytes) {
 }
 
 
-const searchStudyMenu = byId("search-study-menu");
+const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), retrieveSelected);
 const searchResults = createStudyTable(studies, studyColumns(), {
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {
-    if (searchButton.disabled) return;
-    const bounds = row.getBoundingClientRect();
-    searchStudyMenu.hidden = false;
-    const x = event?.clientX ?? bounds.left, y = event?.clientY ?? bounds.bottom;
-    searchStudyMenu.style.left = Math.max(0, Math.min(x, innerWidth - searchStudyMenu.offsetWidth - 5)) + "px";
-    searchStudyMenu.style.top = Math.max(0, Math.min(y, innerHeight - searchStudyMenu.offsetHeight - 5)) + "px";
-    searchStudyMenu.querySelector("button").focus();
+    if (!searchButton.disabled) searchStudyMenu.show(event, row);
   },
-});
-searchStudyMenu.addEventListener("click", event => {
-  const action = event.target.closest("[data-action]")?.dataset.action;
-  if (!action) return;
-  searchStudyMenu.hidden = true;
-  retrieveSelected(action);
-});
-searchStudyMenu.addEventListener("keydown", event => {
-  if (!["ArrowDown", "ArrowUp", "Escape"].includes(event.key)) return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (event.key === "Escape") {
-    searchStudyMenu.hidden = true;
-    studies.querySelector('[aria-selected="true"]')?.focus();
-    return;
-  }
-  const buttons = [...searchStudyMenu.querySelectorAll("button")];
-  const index = buttons.indexOf(document.activeElement);
-  buttons[(index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length].focus();
-});
-document.addEventListener("pointerdown", event => {
-  if (!searchStudyMenu.contains(event.target)) searchStudyMenu.hidden = true;
 });
 
 function setBusy(busy) {
   searchButton.disabled = busy || Boolean(searchButton.dataset.noServers);
   studies.setAttribute("aria-busy", String(busy));
-  if (busy) searchStudyMenu.hidden = true;
+  if (busy) searchStudyMenu.hide();
 }
 
 const dateMode = byId("study-date-mode");

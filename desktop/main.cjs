@@ -136,13 +136,12 @@ ipcMain.handle("pacsman:search", event => showToolWindow(event, "/desktop/search
 ipcMain.handle("pacsman:open-cached", async (event, entries, target) => {
   entries = validatedEntries(entries);
   const route = new URL(event.senderFrame.url).pathname;
-  const search = route === "/desktop/search.html";
-  if (!search && (route !== "/desktop/downloads.html" || target !== "parent")) throw Error("Unknown study action.");
+  if (!["/desktop/search.html", "/desktop/downloads.html"].includes(route)) throw Error("Unknown study action.");
   if (!["parent", "add", "new"].includes(target)) throw Error("Unknown study action.");
   const sender = authorizedWindow(event, route);
   const view = target === "new" ? await createWindow("/") : sender.getParentWindow();
   if (!view || view.isDestroyed()) throw Error("The viewer window is unavailable.");
-  if (search && !sender.isDestroyed()) sender.hide();
+  if (!sender.isDestroyed()) sender.hide();
   view.webContents.send("pacsman:cached-studies", entries, target === "add");
   view.focus();
 });
