@@ -1,12 +1,14 @@
 # PACSman Desktop
 
-This branch runs the viewer in Electron on Windows and macOS and starts a private local PACS gateway. The browser-only site is maintained on the main branch.
+The Rust desktop viewer uses Tauri on Windows and macOS and starts a private local PACS gateway. The browser-only site is maintained on the main branch.
 
 ## Packaged apps
 
-The **Build PACSman Desktop** workflow on the `electron-desktop` branch produces a Windows x64 portable EXE and separate DMGs for Apple Silicon and Intel Macs. Download the matching artifact from the workflow run. Open the EXE directly on Windows or open the DMG and drag PACSman to Applications on macOS. The apps include the PACS gateway and its Python runtime. PACS settings are stored in the operating system's app-data directory.
+The **Build PACSman Rust** workflow produces a standalone Windows x64 EXE and separate DMGs for Apple Silicon and Intel Macs. On Windows, run the EXE directly. Search and Downloads unpack the embedded gateway into a per-user runtime directory on first use and reuse it on subsequent launches. On macOS, open the DMG and drag PACSman to Applications.
 
 The Windows package has no publisher signature. The macOS packages are ad hoc signed and are not notarized.
+
+## Legacy Electron build
 
 To build on your own machine, use Node.js 24 and a Python 3.14 environment for the target architecture. Run these commands from the repository root with that Python environment active:
 

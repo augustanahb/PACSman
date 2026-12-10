@@ -66,6 +66,7 @@ if (!window.cornerstone || !window.dicomParser || !loader) {
 
 function start() {
   const core = window.cornerstone;
+  let preferences = viewerPreferences.read();
   const desktopMemory = window.pacsmanDesktop?.memoryBudget;
   const mib = 1024 * 1024;
   loader.external.cornerstone = core;
@@ -455,7 +456,7 @@ function start() {
   let prefetchTimer;
   let prefetching = false;
   let activeSurface = viewport;
-  let preferMpr = true;
+  let preferMpr = preferences.layout === "mpr";
   let volume;
   const completedVolumes = new Map();
   const mprJobs = new Map();
@@ -492,7 +493,7 @@ function start() {
   let crosshair = null;
   let oblique = null;
   let obliqueRevision = 0;
-  let crosshairEnabled = true;
+  let crosshairEnabled = preferences.crosshair;
   let thumbnailGeneration = 0;
 
   let groups = [];
@@ -694,7 +695,7 @@ function start() {
     if (fresh) {
       openedLocalStudies.clear();
       gridLayout = "";
-      preferMpr = true;
+      preferMpr = preferences.layout === "mpr";
       clearViewer();
       updateLayoutChoice();
     }
@@ -981,7 +982,7 @@ function start() {
     if (loaded.length) {
       if (!append) {
         gridLayout = "";
-        preferMpr = true;
+        preferMpr = preferences.layout === "mpr";
         openedLocalStudies.clear();
         clearViewer();
         updateLayoutChoice();
@@ -1001,7 +1002,7 @@ function start() {
     if (importing) return;
     openedLocalStudies.clear();
     gridLayout = "";
-    preferMpr = true;
+    preferMpr = preferences.layout === "mpr";
     clearViewer();
     activeSurface = viewport;
     importStatus.textContent = "";
@@ -4139,18 +4140,60 @@ function start() {
     }
   };
   const annotationToggle = byId("toggle-annotations");
-  annotationToggle.addEventListener("click", () => {
+  const crosshairToggle = byId("crosshair");
+  annotationToggle.setAttribute("aria-pressed", preferences.annotations);
+  crosshairToggle.setAttribute("aria-pressed", crosshairEnabled);
+  annotationToggle.onclick = () => {
     annotationToggle.setAttribute("aria-pressed", annotationToggle.getAttribute("aria-pressed") !== "true");
-  });
-  byId("crosshair").onclick = () => {
-    crosshairEnabled = !crosshairEnabled;
-    byId("crosshair").setAttribute("aria-pressed", crosshairEnabled);
-    if (crosshairEnabled && volume) centerCrosshair();
+  };
+  crosshairToggle.onclick = () => setCrosshairEnabled(!crosshairEnabled);
+
+  function setCrosshairEnabled(enabled) {
+    crosshairEnabled = enabled;
+    crosshairToggle.setAttribute("aria-pressed", enabled);
+    if (enabled && volume) centerCrosshair();
     else {
       crosshair = null;
       surfaces.forEach(drawMeasurements);
     }
     reportTools();
+  }
+
+  const settings = byId("viewer-settings");
+  const settingsForm = settings.querySelector("form");
+  const settingsError = settings.querySelector(".settings-error");
+  byId("open-viewer-settings").onclick = () => {
+    for (const [name, value] of Object.entries(preferences)) {
+      const field = settingsForm.elements.namedItem(name);
+      if (typeof value === "boolean") field.checked = value;
+      else field.value = value;
+    }
+    settingsError.hidden = true;
+    settings.showModal();
+  };
+  settingsForm.querySelector("[data-cancel]").onclick = () => settings.close();
+  settingsForm.onsubmit = event => {
+    event.preventDefault();
+    const data = new FormData(settingsForm);
+    const next = {
+      layout: data.get("layout"), exportFormat: data.get("exportFormat"),
+      crosshair: data.has("crosshair"), annotations: data.has("annotations"),
+    };
+    try {
+      viewerPreferences.save(next);
+    } catch {
+      settingsError.textContent = "Could not save settings on this device.";
+      settingsError.hidden = false;
+      return;
+    }
+    preferences = next;
+    if (!groups.length && !importing && !gridLayout) {
+      preferMpr = next.layout === "mpr";
+      updateLayoutChoice();
+    }
+    annotationToggle.setAttribute("aria-pressed", next.annotations);
+    if (crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
+    settings.close();
   };
   function setTool(tool) {
     activeTool = tool;
@@ -4658,4 +4701,5 @@ function start() {
       drawMeasurements(surface);
     }).observe(surface);
   }
+  updateLayoutChoice();
 }

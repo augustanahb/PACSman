@@ -313,14 +313,26 @@ header { position: relative; z-index: 5; }
 .verify-row { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
 .dialog-actions { position: sticky; bottom: 0; z-index: 2; display: flex; justify-content: flex-end; gap: .5rem; padding: .6rem 0 1rem; background: var(--panel); }
 
-header:has(.reference-menu) .toolbar { padding-right: 6.4rem; }
-header .reference-menu { position: absolute; right: .45rem; top: 50%; transform: translateY(-50%); }
+header:has(.header-actions) .toolbar { padding-right: 8.5rem; }
+header .header-actions { display: flex; align-items: center; gap: .25rem; position: absolute; right: .45rem; top: 50%; transform: translateY(-50%); }
 .reference-menu summary { display: flex; align-items: center; gap: .25rem; padding-inline: .4rem; }
 .reference-menu summary svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
 @media (max-width: 780px) {
-  header:has(.reference-menu) .toolbar { padding-right: .35rem; }
-  header .reference-menu { top: .25rem; transform: none; }
+  header:has(.header-actions) .toolbar { padding-right: .35rem; }
+  header .header-actions { top: .25rem; transform: none; }
 }
+#open-viewer-settings { display: inline-grid; place-items: center; width: 29px; padding: 0; }
+#open-viewer-settings svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+#viewer-settings { width: min(340px, calc(100vw - 2rem)); padding: 1rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel); color: var(--text); }
+#viewer-settings::backdrop { background: #000a; }
+#viewer-settings form { display: grid; gap: .75rem; }
+#viewer-settings h2 { margin: 0; font-size: 14px; }
+#viewer-settings label { display: flex; align-items: center; gap: .5rem; }
+#viewer-settings label:has(select) { justify-content: space-between; }
+#viewer-settings select { width: auto; }
+#viewer-settings input[type="checkbox"] { width: auto; min-height: 0; accent-color: var(--accent); }
+#viewer-settings .settings-actions { display: flex; justify-content: flex-end; gap: .4rem; }
+#viewer-settings [type="submit"] { background: var(--accent); color: #102622; }
 .reference-menu .menu-panel { right: 0; left: auto; width: max-content; padding: .3rem; }
 .toolbar #reference-options button { display: block; width: 100%; padding-inline: .5rem; text-align: left; border-color: transparent; }
 .toolbar #reference-options button:hover, .toolbar #reference-options button[aria-pressed="true"] { border-color: var(--accent); }

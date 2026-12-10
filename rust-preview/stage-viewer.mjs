@@ -4,7 +4,7 @@ const root = new URL("../", import.meta.url);
 const output = new URL("./viewer-assets/", import.meta.url);
 const files = [
   "core.js", "parser.js", "loader.js", "zip.js", "local-import.js", "mpr.js",
-  "volume-renderer.js", "viewer.js", "reference.js", "registration-worker.js",
+  "volume-renderer.js", "viewer-preferences.js", "viewer.js", "reference.js", "registration-worker.js",
   "index.worker.bundle.min.worker.js", "style.css", "desktop/icons/pacsman.png",
   "desktop/downloads.css", "desktop/downloads.js", "desktop/search.css",
   "desktop/export-dialog.js", "desktop/export-dialog.css", "desktop/search.js", "desktop/study-table.js", "desktop/pacs-settings.js",

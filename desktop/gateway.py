@@ -982,7 +982,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(404, "Unknown endpoint.")
             return
         name = url.path.removeprefix("/") or "index.html"
-        if name in {"desktop/pacs-settings.js", "desktop/downloads.js", "desktop/search.js", "desktop/study-table.js", "desktop/export-dialog.js"}:
+        if name in {"viewer-preferences.js", "desktop/pacs-settings.js", "desktop/downloads.js", "desktop/search.js", "desktop/study-table.js", "desktop/export-dialog.js"}:
             kind = "text/javascript"
         elif name in {"viewer.js", "reference.js", "local-import.js", "mpr.js", "volume-renderer.js",
                       "registration-worker.js", "zip.js", "core.js", "loader.js", "parser.js",

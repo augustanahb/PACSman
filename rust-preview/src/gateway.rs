@@ -89,20 +89,50 @@ fn token() -> Result<String, String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+#[cfg(windows)]
 fn gateway_executable(app: &AppHandle) -> Result<PathBuf, String> {
-    let directory = if cfg!(windows) {
-        std::env::current_exe().map_err(message)?.parent().ok_or("Missing app directory.")?.to_path_buf()
-    } else {
-        app.path().resource_dir().map_err(message)?
+    use flate2::read::GzDecoder;
+    use std::fs;
+
+    const ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gateway.tar.gz"));
+    const EXECUTABLE: &str = "pacsman-gateway.exe";
+    let root = app.path().app_local_data_dir().map_err(message)?.join("gateway-runtime");
+    let version = root.join(env!("PACSMAN_GATEWAY_HASH"));
+    let executable = version.join(EXECUTABLE);
+    let ready = || executable.is_file() && version.join("_internal").is_dir();
+    if ready() {
+        return Ok(executable);
+    }
+
+    let install = || -> std::io::Result<()> {
+        fs::create_dir_all(&root)?;
+        let staging = tempfile::Builder::new().prefix("unpacking-").tempdir_in(&root)?;
+        tar::Archive::new(GzDecoder::new(ARCHIVE)).unpack(staging.path())?;
+        if !staging.path().join(EXECUTABLE).is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Gateway executable missing from archive"));
+        }
+        // Publish only after a complete extraction. Another instance may win this race.
+        match fs::rename(staging.path(), &version) {
+            Ok(()) => Ok(()),
+            Err(_) if ready() => Ok(()),
+            Err(error) => Err(error),
+        }
     };
-    Ok(directory.join("gateway").join(if cfg!(windows) { "pacsman-gateway.exe" } else { "pacsman-gateway" }))
+    install().map_err(|error| format!("Could not prepare the bundled PACS gateway: {error}"))?;
+    Ok(executable)
+}
+
+#[cfg(not(windows))]
+fn gateway_executable(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().resource_dir().map_err(message)?.join("gateway").join("pacsman-gateway"))
 }
 
 fn start(app: &AppHandle) -> Result<Gateway, String> {
     let token = token()?;
     let export_token = self::token()?;
     let session_cache = tempfile::Builder::new().prefix("pacsman-studies-").tempdir().map_err(message)?;
-    let mut command = Command::new(gateway_executable(app)?);
+    let executable = gateway_executable(app)?;
+    let mut command = Command::new(&executable);
     command
         .env("PACSMAN_DATA", app.path().app_data_dir().map_err(message)?)
         .env("PACSMAN_GATEWAY_TOKEN", &token)
@@ -115,6 +145,9 @@ fn start(app: &AppHandle) -> Result<Gateway, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        if let Some(directory) = executable.parent() {
+            command.current_dir(directory);
+        }
         command.creation_flags(0x08000000);
     }
 

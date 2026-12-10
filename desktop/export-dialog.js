@@ -35,6 +35,7 @@ function createExportDialog(onChoose) {
     if (!selected.length || dialog.open) return;
     studies = selected;
     form.reset();
+    form.elements.format.value = viewerPreferences.read().exportFormat;
     dialog.returnValue = "";
     dialog.showModal();
   };
