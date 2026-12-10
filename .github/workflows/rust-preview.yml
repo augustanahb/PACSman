@@ -55,7 +55,7 @@ jobs:
           New-Item -ItemType Directory rust-dist/PACSman | Out-Null
           Copy-Item rust-preview/target/x86_64-pc-windows-msvc/release/pacsman-rust-preview.exe rust-dist/PACSman/PACSman.exe
           Copy-Item -Recurse build/gateway-dist/pacsman-gateway rust-dist/PACSman/gateway
-          Compress-Archive -LiteralPath rust-dist/PACSman -DestinationPath rust-dist/PACSman-0.2.2-Windows-x64-Portable.zip
+          Compress-Archive -LiteralPath rust-dist/PACSman -DestinationPath rust-dist/PACSman-0.2.3-Windows-x64-Portable.zip
       - name: Build the Mac disk image
         if: runner.os == 'macOS'
         working-directory: rust-preview

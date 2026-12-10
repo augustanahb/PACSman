@@ -66,6 +66,8 @@ if (!window.cornerstone || !window.dicomParser || !loader) {
 
 function start() {
   const core = window.cornerstone;
+  const desktopMemory = window.pacsmanDesktop?.memoryBudget;
+  const mib = 1024 * 1024;
   loader.external.cornerstone = core;
   loader.external.dicomParser = window.dicomParser;
   loader.configure({ useWebWorkers: true, beforeSend: (xhr, imageId) => window.pacsmanDesktop?.dicomHeaders?.(imageId) });
@@ -456,7 +458,29 @@ function start() {
   const completedVolumes = new Map();
   const mprJobs = new Map();
   let runningMprJob;
-  const volumeBudget = 768 * 1024 * 1024;
+  let volumeBudget = 768 * mib;
+  let comparisonBudget = 0;
+  let maxRetainedVolumes = 3;
+  let appliedMemoryBudget;
+  if (desktopMemory) {
+    const refreshCacheBudget = async () => {
+      try {
+        const limit = await desktopMemory();
+        if (!Number.isFinite(limit) || limit === appliedMemoryBudget) return;
+        appliedMemoryBudget = limit;
+        const decoded = Math.max(96, Math.floor(limit / 4));
+        core.imageCache.setMaximumSizeBytes(decoded * mib);
+        volumeBudget = (limit - decoded) * mib;
+        comparisonBudget = volumeBudget;
+        maxRetainedVolumes = volumeBudget > 768 * mib ? 6 : 3;
+        trimRetainedVolumes();
+      } catch {
+        // Keep the previous limits if the desktop memory query fails.
+      }
+    };
+    setTimeout(refreshCacheBudget, 0);
+    setInterval(refreshCacheBudget, 30_000);
+  }
   let projectionMode = "slice";
   const thicknessOverrides = new Map();
   let previewVolume;
@@ -489,6 +513,7 @@ function start() {
     "/studies/" + encodeURIComponent(uid);
   const cachedImageSources = new WeakMap();
   let localUrls = [];
+  const desktopStackUrls = new Map();
   const warmedSeriesImages = new Map();
   let importing = false;
   const dropZone = byId("drop-zone");
@@ -955,6 +980,9 @@ function start() {
     resetMpr();
     localUrls.forEach((url) => URL.revokeObjectURL(url));
     localUrls = [];
+    for (const url of desktopStackUrls.values()) URL.revokeObjectURL(url);
+    desktopStackUrls.clear();
+    if (desktopMemory) core.imageCache.purgeCache();
     clearWarmedSeries();
     stack = [];
     stackItems = [];
@@ -1255,6 +1283,14 @@ function start() {
     stack = items.map(item => {
       const warmed = warmedSeriesImages.get(item);
       if (warmed) return warmed.id;
+      if (desktopMemory && item.blob) {
+        let url = desktopStackUrls.get(item);
+        if (!url) {
+          url = URL.createObjectURL(item.blob);
+          desktopStackUrls.set(item, url);
+        }
+        return "wadouri:" + url;
+      }
       const resource = openImage(item);
       if (resource.url) localUrls.push(resource.url);
       return resource.id;
@@ -1453,9 +1489,11 @@ function start() {
     const geometry = axial.geometry;
     const axialOnly = comparison.columns.length >= 3;
     const poolMiB = (navigator.deviceMemory ?? 4) >= 8 ? 768 : 384;
-    const pool = poolMiB * 1024 * 1024;
+    const pool = comparisonBudget || poolMiB * mib;
     const reserved = comparison.columns.reduce((sum, entry) => sum + (entry.reservedBytes ?? 0), 0);
-    const budget = axialOnly ? Math.min(Math.floor(pool / comparison.columns.length), pool - reserved) : 384 * 1024 * 1024;
+    const budget = axialOnly || comparisonBudget
+      ? Math.max(0, Math.min(Math.floor(pool / comparison.columns.length), pool - reserved))
+      : 384 * mib;
     const bits = Number(value(axial.items[0], "00280100")) || 16;
     const estimatedBytes = geometry.rows * geometry.cols * axial.items.length * Math.max(2, Math.ceil(bits / 8));
     if (estimatedBytes > budget) {
@@ -3075,13 +3113,7 @@ function start() {
     const { group, geometry } = job;
     const bits = Number(value(group[0], "00280100")) || 16;
     const estimate = geometry.rows * geometry.cols * geometry.items.length * Math.ceil(bits / 8);
-    let retainedBytes = [...completedVolumes.values()].reduce((sum, entry) => sum + entry.bytes, 0);
-    for (const [key, retained] of completedVolumes) {
-      if (completedVolumes.size < 3 && retainedBytes + estimate <= volumeBudget) break;
-      if (retained.volume === volume) continue;
-      retainedBytes -= retained.bytes;
-      completedVolumes.delete(key);
-    }
+    const retainedBytes = trimRetainedVolumes(estimate);
     // Defer a background build that would displace the volume still on screen.
     if (volume && group !== active && retainedBytes + estimate > volumeBudget) return;
 
@@ -3125,6 +3157,18 @@ function start() {
       runningMprJob = null;
       runNextMprJob();
     }
+  }
+
+  function trimRetainedVolumes(incomingBytes = 0) {
+    let retainedBytes = [...completedVolumes.values()].reduce((sum, entry) => sum + entry.bytes, 0);
+    for (const [key, retained] of completedVolumes) {
+      if (completedVolumes.size + Number(incomingBytes > 0) <= maxRetainedVolumes &&
+          retainedBytes + incomingBytes <= volumeBudget) break;
+      if (retained.volume === volume) continue;
+      retainedBytes -= retained.bytes;
+      completedVolumes.delete(key);
+    }
+    return retainedBytes;
   }
 
   function showReformat(plane, preserve = true) {
