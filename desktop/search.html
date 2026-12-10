@@ -6,6 +6,8 @@
 <title>PACSman Search</title>
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/desktop/search.css">
+<link rel="stylesheet" href="/desktop/export-dialog.css">
+<script defer src="/desktop/export-dialog.js"></script>
 <script defer src="/desktop/study-table.js"></script>
 <script defer src="/desktop/pacs-settings.js"></script>
 <script defer src="/desktop/search.js"></script>
@@ -64,17 +66,6 @@
 </div>
   </section>
 </main>
-<dialog id="search-export-dialog">
-  <form method="dialog">
-    <h2>Export images</h2>
-    <p>Selected studies · DICOM</p>
-    <label><input id="search-export-zip" type="checkbox"> Create ZIP archive</label>
-    <div class="dialog-actions">
-      <button value="cancel">Cancel</button>
-      <button value="export">Choose folder…</button>
-    </div>
-  </form>
-</dialog>
 <dialog id="pacs-settings" aria-labelledby="pacs-settings-title">
 <form id="pacs-settings-form" method="dialog" novalidate>
   <div class="dialog-head">

@@ -1,2 +1,5 @@
 pydicom==3.0.2
 pynetdicom==3.0.4
+numpy>=2.4,<3
+Pillow>=12,<13
+imageio-ffmpeg==0.6.0

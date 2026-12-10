@@ -3,7 +3,7 @@
   "main": "desktop/main.cjs",
   "scripts": {
     "start": "electron .",
-    "bundle:gateway": "python -m PyInstaller --noconfirm --onedir --name pacsman-gateway --distpath build/gateway-dist --workpath build/gateway-work --specpath build --collect-data pydicom --copy-metadata pydicom --copy-metadata pynetdicom desktop/gateway.py",
+    "bundle:gateway": "python -m PyInstaller --noconfirm --onedir --name pacsman-gateway --distpath build/gateway-dist --workpath build/gateway-work --specpath build --collect-data pydicom --collect-data imageio_ffmpeg --copy-metadata Pillow --copy-metadata pydicom --copy-metadata pynetdicom desktop/gateway.py",
     "dist": "electron-builder --config electron-builder.json --publish never"
   },
   "private": true,

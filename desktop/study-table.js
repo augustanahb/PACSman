@@ -14,16 +14,16 @@ function studyColumns(includeDownloadDetails = false) {
     ["id", "Patient ID", study => studyField(study, "00100020")],
     ["description", "Study description", study => studyField(study, "00081030")],
     ["modality", "Modality", study => (study.modalities ?? study["00080061"]?.Value ?? []).join(", ")],
+    ["images", "Images", study => study.instances ?? studyField(study, "00201208")],
   ];
   if (includeDownloadDetails) columns.push(
-    ["images", "Number of images", study => study.instances ?? 0],
     ["size", "Size", study => study.size ?? 0, bytes => bytes >= 1024 ** 2
       ? (bytes / 1024 ** 2).toFixed(1) + " MB" : (bytes / 1024).toFixed(1) + " KB"],
   );
   return columns;
 }
 
-function createStudyTable(table, columns, { reorder = false, onSelection = () => {}, onOpen, onContext, openOnClick = false } = {}) {
+function createStudyTable(table, columns, { reorder = false, onSelection = () => {}, onOpen, onContext, openSelection = false } = {}) {
   const header = table.tHead.rows[0];
   const body = table.tBodies[0];
   const selected = new Set();
@@ -115,14 +115,22 @@ function createStudyTable(table, columns, { reorder = false, onSelection = () =>
       for (const [, , read, format] of columns) {
         const data = read(item);
         const cell = row.insertCell();
-        cell.textContent = (format ? format(data) : data) || "—";
+        const display = format ? format(data) : data;
+        cell.textContent = display === "" ? "—" : (display ?? "—");
         cell.title = cell.textContent;
       }
       row.onclick = event => {
-        select(index, event);
-        if (openOnClick && event.detail <= 1 && !event.ctrlKey && !event.metaKey && !event.shiftKey) onOpen?.(selection());
+        if (openSelection && event.detail === 2 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+          onOpen?.(selection());
+        } else if (openSelection && event.detail === 1 && !event.ctrlKey && !event.metaKey &&
+                   !event.shiftKey && selected.has(id) && onOpen && selected.size > 1) {
+          // Keep a batch selected when double-clicking one of its rows.
+          anchor = id;
+        } else if (!openSelection || event.detail < 2) {
+          select(index, event);
+        }
       };
-      if (!openOnClick) row.ondblclick = () => onOpen?.(selection());
+      if (!openSelection) row.ondblclick = () => onOpen?.(selection());
       row.oncontextmenu = event => {
         if (!onContext) return;
         event.preventDefault();

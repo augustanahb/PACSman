@@ -262,6 +262,7 @@ def study_order(item):
 def query(filters, limit, server, weekdays=False, newest=False):
     request = Dataset()
     request.QueryRetrieveLevel = "STUDY"
+    request.NumberOfStudyRelatedInstances = ""
     for key in KEYS:
         setattr(request, key, filters.get(key, ""))
     result = []
@@ -632,6 +633,9 @@ def export_downloads(body):
     entries = body.get("entries")
     folder = body.get("folder")
     zipped = body.get("zip")
+    export_format = body.get("format", "dicom")
+    if export_format not in ("dicom", "jpeg", "mp4"):
+        raise Problem(400, "Choose DICOM, JPEG, or MP4.")
     if not isinstance(entries, list) or not entries or not isinstance(folder, str) or not isinstance(zipped, bool):
         raise Problem(400, "Select studies and a destination folder.")
     destination = Path(folder)
@@ -655,6 +659,7 @@ def export_downloads(body):
     output_name = (time.strftime("PACSman-%Y%m%d-%H%M%S-") + uuid4().hex[:8]
                    if multiple_patients else next(iter(patients)))
     sources = {}
+    series_exports = {}
     study_directories = set()
     for patient, study_label, paths in labeled:
         parent = Path(patient) if multiple_patients else Path()
@@ -664,20 +669,48 @@ def export_downloads(body):
             directory = parent / f"{study_label} ({suffix})"
             suffix += 1
         study_directories.add(directory)
-        for image_number, file in enumerate(paths, 1):
-            sources[file] = directory / f"Image-{image_number:06d}.dcm"
+        if export_format == "dicom":
+            for image_number, file in enumerate(paths, 1):
+                sources[file] = directory / f"Image-{image_number:06d}.dcm"
+        else:
+            series = {}
+            for file in paths:
+                series.setdefault(file.parent.name, []).append(file)
+            for number, paths_in_series in enumerate(series.values(), 1):
+                series_exports[directory / f"Series-{number:03d}"] = paths_in_series
+
     with tempfile.TemporaryDirectory(prefix=".pacsman-export-", dir=destination) as temporary:
         staging = Path(temporary) / output_name
-        if zipped:
-            staging = staging.with_suffix(".zip")
-            with ZipFile(staging, "x", compression=ZIP_DEFLATED, compresslevel=1) as archive:
-                for source, relative in sources.items():
-                    archive.write(source, relative.as_posix())
-        else:
+        count = len(sources)
+        if series_exports:
+            from dicom_export import write_series_images, write_series_video
+
+            for relative, paths in series_exports.items():
+                target = staging / relative
+                try:
+                    count += (write_series_images(paths, target) if export_format == "jpeg"
+                              else write_series_video(paths, target.with_suffix(".mp4")))
+                except (NotImplementedError, RuntimeError, ValueError) as error:
+                    raise Problem(400, f"Could not render {relative.name} as {export_format.upper()}: {error}") from None
+            if not count:
+                raise Problem(400, "The selected studies have no images to render.")
+        elif not zipped:
             for source, relative in sources.items():
                 target = staging / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
+
+        if zipped:
+            archive_path = staging.with_suffix(".zip")
+            with ZipFile(archive_path, "x", compression=ZIP_DEFLATED, compresslevel=1) as archive:
+                if series_exports:
+                    for file in sorted(staging.rglob("*")):
+                        if file.is_file():
+                            archive.write(file, file.relative_to(staging).as_posix())
+                else:
+                    for source, relative in sources.items():
+                        archive.write(source, relative.as_posix())
+            staging = archive_path
         extension = ".zip" if zipped else ""
         output = destination / staging.name
         suffix = 2
@@ -685,7 +718,7 @@ def export_downloads(body):
             output = destination / f"{output_name} ({suffix}){extension}"
             suffix += 1
         staging.rename(output)
-    return {"path": str(output), "instances": len(sources)}
+    return {"path": str(output), "instances": count}
 
 
 def delete_downloads(body):
@@ -949,7 +982,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(404, "Unknown endpoint.")
             return
         name = url.path.removeprefix("/") or "index.html"
-        if name in {"desktop/pacs-settings.js", "desktop/downloads.js", "desktop/search.js", "desktop/study-table.js"}:
+        if name in {"desktop/pacs-settings.js", "desktop/downloads.js", "desktop/search.js", "desktop/study-table.js", "desktop/export-dialog.js"}:
             kind = "text/javascript"
         elif name in {"viewer.js", "reference.js", "local-import.js", "mpr.js", "volume-renderer.js",
                       "registration-worker.js", "zip.js", "core.js", "loader.js", "parser.js",
@@ -957,7 +990,7 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/javascript"
         elif name in {"index.html", "desktop/downloads.html", "desktop/search.html"}:
             kind = "text/html; charset=utf-8"
-        elif name in {"style.css", "desktop/downloads.css", "desktop/search.css"}:
+        elif name in {"style.css", "desktop/downloads.css", "desktop/search.css", "desktop/export-dialog.css"}:
             kind = "text/css"
         elif name == "pacsman-icon.svg":
             kind = "image/svg+xml"

@@ -20,14 +20,12 @@ main { overflow: auto; }
 .study-table tbody tr[aria-selected="true"] { background: #25433e; }
 .study-table tr:focus-visible { outline: 1px solid #82c5b8; outline-offset: -1px; }
 footer { border-top: 1px solid #393939; padding: .55rem 1rem; min-height: 2.3rem; overflow-wrap: anywhere; }
-dialog { color: inherit; background: #1c1c1c; border: 1px solid #555; border-radius: .4rem; min-width: 300px; }
-dialog::backdrop { background: #0008; }
-dl { display: grid; grid-template-columns: auto 1fr; gap: .4rem 1rem; }
-dd { margin: 0; }
-dt { color: #b6b6b6; }
-.actions { justify-content: flex-end; margin-top: 1rem; }
 
 #downloads-study-menu { position: fixed; z-index: 12; min-width: 150px; padding: .2rem; background: #181818; border: 1px solid #383838; border-radius: .35rem; box-shadow: 0 .5rem 1rem #0009; }
 #downloads-study-menu:not([hidden]) { display: grid; }
 #downloads-study-menu button { padding: .28rem .45rem; min-height: 22px; text-align: left; border-color: transparent; background: transparent; }
 #downloads-study-menu button:hover, #downloads-study-menu button:focus-visible { background: #282828; }
+
+[role="toolbar"] button { display: inline-flex; align-items: center; gap: .3rem; }
+[role="toolbar"] svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+#downloads-study-menu hr { border: 0; border-top: 1px solid #383838; width: 100%; margin: .2rem 0; }

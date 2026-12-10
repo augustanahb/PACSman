@@ -2,12 +2,12 @@
 
 const byId = id => document.getElementById(id);
 const status = byId("status");
-const dialog = byId("export-dialog");
 let busy = false;
 let all = [];
 let revision = 0;
 const studyMenu = connectStudyMenu(byId("downloads-study-menu"), action => {
-  if (action === "download") showExport();
+  if (action === "export") showExport();
+  else if (action === "delete") deleteStudies(false);
   else openStudies(table.selection(), action === "open" ? "parent" : action);
 });
 const table = createStudyTable(byId("downloads"), studyColumns(true), {
@@ -72,25 +72,21 @@ async function deleteStudies(everything) {
 }
 
 byId("open").onclick = () => openStudies(table.selection());
-function showExport() {
-  if (busy || !table.selection().length) return;
-  byId("zip").checked = false;
-  dialog.returnValue = "";
-  dialog.showModal();
-}
-byId("export").onclick = showExport;
-dialog.addEventListener("close", async () => {
-  const selected = table.selection();
-  if (dialog.returnValue !== "export" || !selected.length) return;
+const chooseExport = createExportDialog(async (selected, options) => {
+  if (busy) return;
   busy = true;
   updateActions();
   try {
     status.textContent = "Exporting selected studies…";
-    const result = await window.pacsmanDesktop.exportStudies(selected, byId("zip").checked);
-    status.textContent = result ? "Exported " + result.instances + " DICOM files to " + result.path : "Export canceled.";
+    const result = await window.pacsmanDesktop.exportStudies(selected, options.zip, options.format);
+    status.textContent = exportStatus(result, options.format);
   } catch (error) { status.textContent = error.message; }
   finally { busy = false; updateActions(); }
 });
+function showExport() {
+  if (!busy) chooseExport(table.selection());
+}
+byId("export").onclick = showExport;
 byId("refresh").onclick = () => refresh();
 byId("delete").onclick = () => deleteStudies(false);
 byId("delete-all").onclick = () => deleteStudies(true);

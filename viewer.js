@@ -710,6 +710,7 @@ function start() {
     const loadingPatients = new Map();
     const existingPatient = studyMetadata;
     let provisionalPatient;
+    let browsingImport = false;
     let updateFrame = 0;
 
     function patientRows(item) {
@@ -799,15 +800,23 @@ function start() {
         const caption = document.createElement("div");
         count.textContent = items.length + (items.length === 1 ? " image read" : " images read");
         caption.append(title, count, bar);
-        row.append(preview, caption);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.disabled = true;
+        button.append(preview, caption);
+        button.onclick = event => browseImportedSeries(key, event);
+        row.append(button);
         row.className = "series-import-row";
         patientRows(item).append(row);
-        entry = { count, items, bar, preview, total: 0, complete: false };
+        entry = { row, count, items, bar, preview, button, total: 0, complete: false };
         loadingSeries.set(key, entry);
       } else {
         entry.items.push(item);
         if (entry.complete) {
           entry.complete = false;
+          entry.button.disabled = true;
+          entry.row.hidden = false;
+          entry.bar.hidden = false;
           completedThumbnails.delete(key);
           entry.preview.getContext("2d").clearRect(0, 0, entry.preview.width, entry.preview.height);
         }
@@ -834,6 +843,9 @@ function start() {
 
     async function completeSeries(key, entry) {
       entry.complete = true;
+      entry.button.disabled = false;
+      entry.button.title = "Open series";
+      entry.bar.hidden = true;
       const { items, preview } = entry;
       const completedCount = items.length;
       const ordered = orderSeries(items).items;
@@ -848,6 +860,24 @@ function start() {
       } finally {
         URL.revokeObjectURL(resource.url);
       }
+    }
+
+    function browseImportedSeries(key, event) {
+      const entry = loadingSeries.get(key);
+      if (!entry?.complete) return;
+      if (!browsingImport) {
+        if (!openedLocalStudies.size) clearViewer();
+        browsingImport = true;
+      }
+      let number = groups.findIndex(items => displayedSeriesKey(items[0]) === key);
+      if (number < 0) {
+        number = groups.length;
+        displaySeries(entry.items, [], {
+          append: Boolean(number), compare: false, preferMultiImage: true, completedThumbnails,
+        });
+      }
+      entry.row.hidden = true;
+      if (gridLayout || number !== Number(series.value) || event.ctrlKey || event.metaKey) pickSeries(number, event);
     }
 
     try {
@@ -870,7 +900,20 @@ function start() {
       }
       const studyOrder = [...new Set([...result.studies.keys(), ...openedLocalStudies.keys()])];
       const items = studyOrder.flatMap(uid => [...openedLocalStudies.get(uid).values()]);
-      openLocalStudy(items, studyOrder.length > 1 ? studyOrder : [], completedThumbnails);
+      const order = studyOrder.length > 1 ? studyOrder : [];
+      if (browsingImport) {
+        const selected = Number(series.value);
+        const oldGroup = groups[selected];
+        const saved = !gridLayout && stackItems.length
+          ? { views: { ...restoredPlanes, axial: saveView(viewport, index, stackItems[index]) } }
+          : undefined;
+        displaySeries(items, order, { append: true, reconcile: true, completedThumbnails });
+        if (saved && oldGroup !== groups[selected]) {
+          const sop = value(saved.views.axial.item ?? {}, "00080018");
+          saved.views.axial.item = groups[selected]?.find(item => value(item, "00080018") === sop);
+          selectSeries(saved);
+        }
+      } else openLocalStudy(items, order, completedThumbnails);
       provisionalPatient = undefined;
     } catch (error) {
       importStatus.textContent = "Could not import files. " + (error.message || "The files could not be read.");
@@ -1035,7 +1078,7 @@ function start() {
     return value(item, "0020000D") + "/" + seriesKey;
   }
 
-  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, append = false, completedThumbnails } = {}) {
+  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, append = false, reconcile = false, completedThumbnails } = {}) {
     const previousSelection = series.value;
     const bySeries = new Map();
     for (const item of instances.filter(isDisplayImage)) {
@@ -1049,7 +1092,16 @@ function start() {
       rank(a[0]) - rank(b[0]) ||
       Number(value(a[0], "00200011")) - Number(value(b[0], "00200011")) ||
       Number(value(a[0], "00200013")) - Number(value(b[0], "00200013")));
-    groups = append ? groups.concat(newGroups) : newGroups;
+    if (reconcile) {
+      const remaining = new Map(newGroups.map(items => [displayedSeriesKey(items[0]), items]));
+      groups = groups.map(items => {
+        const key = displayedSeriesKey(items[0]);
+        const updated = remaining.get(key);
+        remaining.delete(key);
+        return updated && (updated.length !== items.length || updated.some((item, i) => item !== items[i]))
+          ? updated : items;
+      }).concat([...remaining.values()]);
+    } else groups = append ? groups.concat(newGroups) : newGroups;
     inferredSurviews.clear();
     const studyGroups = new Map();
     for (const items of groups) {
@@ -1119,33 +1171,7 @@ function start() {
         if (completed) thumb.getContext("2d").drawImage(completed, 0, 0);
         previews.push({ canvas: thumb, items, group: number, completed });
       }
-      button.onclick = event => {
-        if (event.ctrlKey || event.metaKey) {
-          const activeGroup = Number(series.value);
-          if (!liveComparison && !comparisonSelection.size && number !== activeGroup &&
-              series.value !== "" && visibleSeries(groups[activeGroup])) {
-            comparisonSelection.add(activeGroup);
-          }
-          if (comparisonSelection.has(number)) comparisonSelection.delete(number);
-          else if (comparisonSelection.size < gridSurfaces.length) comparisonSelection.add(number);
-          updateComparisonSelection();
-          if (liveComparison) applyComparisonSelection();
-          return;
-        }
-        if (comparison) {
-          const included = comparison.columns.find(column => column.states[0].group === number);
-          if (included) {
-            selectSurface(included.states[0].surface);
-            return;
-          }
-          stopLiveComparison();
-          showSingleSeries(number);
-          return;
-        }
-        if (liveComparison || comparisonSelection.size) stopLiveComparison();
-        series.value = option.value;
-        selectSeries();
-      };
+      button.onclick = event => pickSeries(number, event);
       row.append(button);
       studies.get(uid).rows.push(row);
     });
@@ -1217,6 +1243,34 @@ function start() {
       imageStatus.textContent = "Exam Summary series are hidden. Use the View menu to show them.";
     }
     loadThumbnails(previews, ++thumbnailGeneration, gridLayout ? -1 : Number(series.value), firstImage);
+  }
+
+  function pickSeries(number, event) {
+    if (event.ctrlKey || event.metaKey) {
+      const activeGroup = Number(series.value);
+      if (!liveComparison && !comparisonSelection.size && number !== activeGroup &&
+          series.value !== "" && visibleSeries(groups[activeGroup])) {
+        comparisonSelection.add(activeGroup);
+      }
+      if (comparisonSelection.has(number)) comparisonSelection.delete(number);
+      else if (comparisonSelection.size < gridSurfaces.length) comparisonSelection.add(number);
+      updateComparisonSelection();
+      if (liveComparison) applyComparisonSelection();
+      return;
+    }
+    if (comparison) {
+      const included = comparison.columns.find(column => column.states[0].group === number);
+      if (included) {
+        selectSurface(included.states[0].surface);
+        return;
+      }
+      stopLiveComparison();
+      showSingleSeries(number);
+      return;
+    }
+    if (liveComparison || comparisonSelection.size) stopLiveComparison();
+    series.value = String(number);
+    selectSeries();
   }
 
   function patientIdentity(item) {
@@ -4044,10 +4098,23 @@ function start() {
       if (event.button === 3 || event.button === 4) event.preventDefault();
     }, { capture: true, passive: false });
   }
+  window.addEventListener("keydown", event => {
+    if (event.key !== "BrowserForward" || byId("measure").disabled ||
+        document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    if (!event.repeat) setTool("measure");
+  }, { capture: true });
   window.addEventListener("mousedown", event => {
     if (event.button === 1 && event.target.closest?.(".imaging-surface")) event.preventDefault();
   }, { capture: true });
-  window.addEventListener("pointermove", event => dragging?.move(event));
+  window.addEventListener("pointermove", event => {
+    if (event.pointerType === "mouse" && event.buttons === 0) dragging?.cancel();
+    else dragging?.move(event);
+  });
+  window.addEventListener("pointercancel", event => {
+    if (dragging?.startEvent.pointerId === event.pointerId) dragging.cancel();
+  });
+  window.addEventListener("blur", () => dragging?.cancel());
   window.addEventListener("pointerup", event => dragging?.finish(event));
 
   function viewDropTarget(event, source) {
@@ -4252,6 +4319,9 @@ function start() {
         surface.focus({ preventScroll: true });
         selectSurface(surface);
       }
+      if (event.pointerType === "mouse" && dragging?.startEvent.pointerId === event.pointerId) {
+        dragging.cancel();
+      }
       if (!core.getImage(surface) || dragging) return;
       const label = event.button === 0 && measurementLabelAt(event, surface);
       const resize = !label && event.button === 0 ? rulerHandleAt(event, surface, activeTool !== "measure") : null;
@@ -4264,7 +4334,7 @@ function start() {
       surface.focus({ preventScroll: true });
       selectSurface(surface);
       const point = { x: event.clientX, y: event.clientY };
-      dragging = { surface, mode, handle, startEvent: event, start: point, point, moved: false, remainder: 0, move, finish };
+      dragging = { surface, mode, handle, startEvent: event, start: point, point, moved: false, remainder: 0, move, finish, cancel: cancelDrag };
       if (mode === "rotate-image") startRollRotate(dragging);
       if (label) {
         dragging.label = label;
@@ -4454,21 +4524,22 @@ function start() {
       dragging = undefined;
       drawMeasurements(surface);
     }
+    function cancelDrag() {
+      const gesture = dragging;
+      const roll = gesture.roll && gesture.moved;
+      const refine = oblique && gesture.mode === "crosshair";
+      const column = gesture.mode === "comparison-guide" && comparison?.byPane.get(grid);
+      cancelAnimationFrame(gesture.frame);
+      cancelAnimationFrame(gesture.zoomFrame);
+      gesture.swapTarget?.classList.remove("is-drop-target");
+      dragging = undefined;
+      if (roll) rollVolume(gesture, gesture.point.x, gesture.point.y, false);
+      else if (refine) renderOblique();
+      else if (column?.oblique) renderComparisonOblique(column);
+      else drawMeasurements(surface);
+    }
     surface.addEventListener("lostpointercapture", event => {
-      if (dragging?.surface === surface) {
-        if (dragging.chord && event.buttons) return;
-        const roll = dragging.roll && dragging.moved && dragging;
-        const refine = oblique && dragging.mode === "crosshair";
-        const column = dragging.mode === "comparison-guide" && comparison?.byPane.get(grid);
-        cancelAnimationFrame(dragging.frame);
-        cancelAnimationFrame(dragging.zoomFrame);
-        dragging.swapTarget?.classList.remove("is-drop-target");
-        dragging = undefined;
-        if (roll) rollVolume(roll, roll.point.x, roll.point.y, false);
-        else if (refine) renderOblique();
-        else if (column?.oblique) renderComparisonOblique(column);
-        else drawMeasurements(surface);
-      }
+      if (dragging?.surface === surface && !(dragging.chord && event.buttons)) cancelDrag();
     });
     surface.addEventListener("pointerleave", () => surface.classList.remove("crosshair-handle"));
     new ResizeObserver(() => {

@@ -84,7 +84,10 @@ def find(event):
     result = Dataset()
     for element in request:
         key = element.keyword
-        value = "CT" if key == "ModalitiesInStudy" else IMAGES[0].get(key)
+        if key == "NumberOfStudyRelatedInstances":
+            value = len(IMAGES)
+        else:
+            value = "CT" if key == "ModalitiesInStudy" else IMAGES[0].get(key)
         if value is not None:
             pattern = str(element.value or "")
             if key == "StudyDate" and "-" in pattern:

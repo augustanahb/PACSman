@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman Downloads</title>
 <link rel="stylesheet" href="/desktop/downloads.css">
+<link rel="stylesheet" href="/desktop/export-dialog.css">
+<script defer src="/desktop/export-dialog.js"></script>
 <script defer src="/desktop/study-table.js"></script>
 <script defer src="/desktop/downloads.js"></script>
 </head>
@@ -12,11 +14,11 @@
 <header>
   <h1>Downloads</h1>
   <div role="toolbar" aria-label="Download actions">
-    <button id="open" disabled>Open</button>
-    <button id="export" disabled>Export</button>
-    <button id="refresh">Refresh</button>
-    <button id="delete" disabled>Delete selected</button>
-    <button id="delete-all" disabled>Delete all</button>
+    <button id="open" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12V4h5l2 2h5l-2 6H2zm0 0 2-5h10"/></svg> Open</button>
+    <button id="export" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V2m-3 3 3-3 3 3M3 8v5h10V8"/></svg> Export</button>
+    <button id="refresh"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 7a5 5 0 1 0-1 4m1-8v4H9"/></svg> Refresh</button>
+    <button id="delete" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M6 4V2h4v2m2 0-1 9H5L4 4m3 3v3m2-3v3"/></svg> Delete selected</button>
+    <button id="delete-all" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M6 4V2h4v2m2 0-1 9H5L4 4m2.5 3 3 3m0-3-3 3"/></svg> Delete all</button>
   </div>
 </header>
 <main>
@@ -28,19 +30,10 @@
   <button type="button" data-action="open">Open</button>
   <button type="button" data-action="new">Open in a new window</button>
   <button type="button" data-action="add">Add to the active window</button>
-  <button type="button" data-action="download">Download</button>
+  <hr>
+  <button type="button" data-action="export">Export…</button>
+  <button type="button" data-action="delete">Delete</button>
 </div>
 <footer id="status" role="status"></footer>
-<dialog id="export-dialog">
-  <form method="dialog">
-    <h2>Export images</h2>
-    <dl><dt>Export</dt><dd>Selected studies</dd><dt>Format</dt><dd>DICOM</dd></dl>
-    <label><input id="zip" type="checkbox"> Create ZIP archive</label>
-    <div class="actions">
-      <button value="cancel">Cancel</button>
-      <button value="export">Choose folder…</button>
-    </div>
-  </form>
-</dialog>
 </body>
 </html>

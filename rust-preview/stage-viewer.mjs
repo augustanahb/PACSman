@@ -7,7 +7,7 @@ const files = [
   "volume-renderer.js", "viewer.js", "reference.js", "registration-worker.js",
   "index.worker.bundle.min.worker.js", "style.css", "desktop/icons/pacsman.png",
   "desktop/downloads.css", "desktop/downloads.js", "desktop/search.css",
-  "desktop/search.js", "desktop/study-table.js", "desktop/pacs-settings.js",
+  "desktop/export-dialog.js", "desktop/export-dialog.css", "desktop/search.js", "desktop/study-table.js", "desktop/pacs-settings.js",
   "BRONCHOPULMONARY-ATTRIBUTION.md", "LIVER-SEGMENTS-ATTRIBUTION.md",
   "cornerstone-core.txt", "cornerstone-wado-image-loader.txt", "dicom-parser.txt", "fflate.txt",
 ];

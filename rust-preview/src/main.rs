@@ -203,10 +203,10 @@ async fn pacs_close_studies(window: WebviewWindow, app: AppHandle) -> Result<(),
 }
 
 #[tauri::command]
-async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool) -> Result<Option<Value>, String> {
+async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool, format: String) -> Result<Option<Value>, String> {
     owner_label(&window)?;
     validate_entries(&entries)?;
-    let Some(folder) = rfd::AsyncFileDialog::new().set_title("Choose a folder for the DICOM export").pick_folder().await else {
+    let Some(folder) = rfd::AsyncFileDialog::new().set_title("Choose an export folder").pick_folder().await else {
         return Ok(None);
     };
     let folder = folder.path().to_path_buf();
@@ -217,12 +217,12 @@ async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>,
             .header("Origin", connection.origin.as_str())
             .header("X-PACSman-Session", connection.token.as_str())
             .header("X-PACSman-Export", export_token)
-            .json(&json!({ "entries": entries, "zip": zip, "folder": folder }))
+            .json(&json!({ "entries": entries, "zip": zip, "folder": folder, "format": format }))
             .send().map_err(message)?;
         let status = response.status();
         let data: Value = response.json().map_err(message)?;
         if status.is_success() { Ok(Some(data)) } else {
-            Err(data["error"].as_str().unwrap_or("DICOM export failed.").into())
+            Err(data["error"].as_str().unwrap_or("Export failed.").into())
         }
     }).await.map_err(message)?
 }

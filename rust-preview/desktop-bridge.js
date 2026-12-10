@@ -64,7 +64,7 @@
     showDownloads: () => invoke("pacs_show_tool", { tool: "downloads" }),
     openCachedStudies: (entries, target) => invoke("pacs_open_studies", { entries, target }),
     closeCachedStudies: () => invoke("pacs_close_studies"),
-    exportStudies: (entries, zip) => invoke("pacs_export", { entries, zip }),
+    exportStudies: (entries, zip, format) => invoke("pacs_export", { entries, zip, format }),
     onCachedStudies(callback) {
       const receive = ({ entries, append }) => callback(entries, append);
       listen("pacsman-cached-studies", event => receive(event.payload))

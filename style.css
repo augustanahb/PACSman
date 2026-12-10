@@ -477,7 +477,9 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
 
 .series-import-list { display: grid; gap: 3px; list-style: none; margin: 0; padding: 0; }
 .series-import-list:empty, .series-import-list [hidden] { display: none; }
-.series-import-row { display: grid; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; }
+.series-import-row > button { width: 100%; text-align: left; display: grid; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; }
+.series-import-row > button:disabled { opacity: 1; background: transparent; }
+.series-import-row > button:enabled:hover { border-color: var(--accent); }
 .series-import-list strong { display: block; font-size: 11px; font-weight: 580; line-height: 1.2; overflow-wrap: anywhere; }
 .series-import-list span { font-size: 10px; }
 .series-import-list progress { display: block; margin-top: 3px; width: 100%; height: 4px; accent-color: var(--accent); }

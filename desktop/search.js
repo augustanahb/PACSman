@@ -35,32 +35,20 @@ function formatTransferBytes(bytes) {
 }
 
 
-const exportDialog = byId("search-export-dialog");
-let exportSelection;
+const chooseExport = createExportDialog((selected, options) => retrieveSelected("export", selected, options));
 const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), action => {
   if (action === "export") {
-    exportSelection = searchResults.selection();
-    if (!exportSelection.length) return;
-    byId("search-export-zip").checked = false;
-    exportDialog.returnValue = "";
-    exportDialog.showModal();
+    chooseExport(searchResults.selection());
   } else retrieveSelected(action);
 });
 const searchResults = createStudyTable(studies, studyColumns(), {
-  openOnClick: true,
+  openSelection: true,
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {
     if (!searchButton.disabled) searchStudyMenu.show(event, row);
   },
 });
 
-exportDialog.addEventListener("close", () => {
-  const selected = exportSelection;
-  exportSelection = undefined;
-  if (exportDialog.returnValue === "export") {
-    retrieveSelected("export", selected, byId("search-export-zip").checked);
-  }
-});
 
 function setBusy(busy) {
   searchButton.disabled = busy || Boolean(searchButton.dataset.noServers);
@@ -143,7 +131,7 @@ byId("search").addEventListener("submit", async (event) => {
   }
 });
 
-async function retrieveSelected(action, selected = searchResults.selection(), zip = false) {
+async function retrieveSelected(action, selected = searchResults.selection(), exportOptions = {}) {
   if (!selected.length || searchButton.disabled) return;
   const pending = new Set(selected);
   const ready = [];
@@ -199,9 +187,9 @@ async function retrieveSelected(action, selected = searchResults.selection(), zi
     if (!finished || pending.size) throw Error("The download connection ended before all studies reported a result.");
     const completed = ready.length;
     if (completed && action === "export") {
-      const exported = await window.pacsmanDesktop.exportStudies(ready, zip);
+      const exported = await window.pacsmanDesktop.exportStudies(ready, exportOptions.zip, exportOptions.format);
       status.textContent = exported
-        ? "Exported " + exported.instances + " DICOM files to " + exported.path + (lastError ? " " + lastError : "")
+        ? exportStatus(exported, exportOptions.format) + (lastError ? " " + lastError : "")
         : "Export canceled.";
       pacsTransfer("PACS transfer complete", status.textContent, true);
       return;

@@ -1,0 +1,28 @@
+.export-dialog {
+  color: #eee;
+  background: #1c1c1c;
+  border: 1px solid #555;
+  border-radius: .4rem;
+  width: min(340px, 92vw);
+  min-width: 0;
+  padding: 1rem;
+  font: 13px system-ui, sans-serif;
+}
+.export-dialog::backdrop { background: #0008; }
+.export-dialog h2 { margin: 0; font-size: 1.1rem; }
+.export-dialog p { margin: .85rem 0; }
+.export-dialog fieldset { display: flex; gap: .85rem; border: 1px solid #555; padding: .55rem; }
+.export-dialog label { display: inline-flex; align-items: center; gap: .3rem; }
+.export-dialog label input { margin: 0; width: auto; min-height: 0; accent-color: #9bdccc; }
+.export-dialog .export-zip { margin-top: .85rem; }
+.export-actions { display: flex; justify-content: flex-end; gap: .4rem; margin-top: 1rem; }
+.export-actions button {
+  min-height: 28px;
+  padding: .35rem .55rem;
+  border: 1px solid #555;
+  border-radius: .3rem;
+  color: #eee;
+  background: #252525;
+  cursor: pointer;
+}
+.export-actions button:hover { background: #303e3c; }
