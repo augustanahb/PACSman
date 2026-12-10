@@ -185,6 +185,7 @@ async function readLocalStudies(files, progress = () => {}, onImage = () => {}) 
       "00280011": data.uint16("x00280011"),
     };
     const item = Object.fromEntries(Object.entries(fields).map(([tag, value]) => [tag, { Value: [value] }]));
+    item["00080008"] = { Value: data.string("x00080008")?.split("\\") ?? [] };
     for (const tag of ["00200032", "00200037", "00280030"]) {
       item[tag] = { Value: data.string("x" + tag)?.split("\\").map(Number) || [] };
     }

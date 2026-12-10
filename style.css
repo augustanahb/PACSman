@@ -244,7 +244,9 @@ header { position: relative; z-index: 5; }
 .series-patient-heading { grid-column: 1 / -1; }
 .study-details summary { color: var(--muted); font-size: 10px; cursor: pointer; }
 .study-details dl { margin-top: .35rem; font-size: 11px; }
-.series-sidebar-content { flex: 1; min-height: 0; overflow: auto; }
+.series-sidebar-content { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.series-import-duplicate { display: none; }
+.series-import-row > button[aria-pressed="true"] { background: var(--control); border-color: var(--accent); }
 .series-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .25rem; margin-bottom: .35rem; }
 .series-footer { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: .35rem 0 0; }
 .series-actions button { display: flex; align-items: center; justify-content: center; gap: .18rem; min-width: 0; min-height: 28px; padding: 0 .1rem; font-size: 11px; white-space: nowrap; }

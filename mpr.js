@@ -29,7 +29,7 @@ function axialGeometry(items) {
   return { items: slices.map(slice => slice.item), rows, cols, spacing, axes, dz, origin: firstPos };
 }
 
-async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, maxBytes = 768 * 1024 * 1024) {
+async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, maxBytes = 768 * 1024 * 1024, concurrency = 1, checkpoint) {
   const { rows, cols } = geometry;
   const planeSize = rows * cols;
   const depth = stack.length;
@@ -44,21 +44,17 @@ async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, ma
   let lastYield = performance.now();
   const center = Math.floor(depth / 2);
   let nextPreview = 0;
-  for (let loaded = 0; loaded < depth; loaded++) {
-    // Fill a contiguous band from the center outward so the preview never invents missing anatomy.
-    const i = center + (loaded % 2 ? -(loaded + 1) / 2 : loaded / 2);
-    if (!isCurrent()) return null;
+  async function decodeSlice(i) {
     const load = loadImage(stack[i]);
     try {
       const image = await load.promise;
-      if (!isCurrent()) return null;
+      if (!isCurrent()) return;
       const pixels = image.getPixelData();
       if (pixels.length !== planeSize) throw Error("Unexpected source dimensions.");
       bytes += pixels.byteLength;
       if (bytes > maxBytes) throw Error(limitError);
       const slope = image.slope ?? 1;
       const intercept = image.intercept ?? 0;
-      // Keep the original sample values. Rescale only the plane being displayed.
       slices[i] = {
         pixels: pixels.slice(), slope, intercept,
         minPixelValue: image.minPixelValue, maxPixelValue: image.maxPixelValue,
@@ -69,24 +65,43 @@ async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, ma
       const b = image.maxPixelValue * slope + intercept;
       min = Math.min(min, a, b);
       max = Math.max(max, a, b);
-      if (loaded === 0) {
-        reference = { windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert };
-      }
+      if (i === center) reference = {
+        windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
+      };
     } finally {
       load.decache?.();
     }
+  }
+
+  let loaded = 0;
+  while (loaded < depth && isCurrent()) {
+    if (checkpoint) await checkpoint();
+    if (!isCurrent()) return null;
+    // Publish only contiguous, center-out batches, even when workers finish out of order.
+    const count = loaded === 0 ? 1 : Math.min(concurrency, depth - loaded);
+    const batch = Array.from({ length: count }, (_, j) => {
+      const offset = loaded + j;
+      const i = center + (offset % 2 ? -(offset + 1) / 2 : offset / 2);
+      return decodeSlice(i);
+    });
+    const settled = await Promise.allSettled(batch);
+    if (!isCurrent()) return null;
+    const failed = settled.find(item => item.status === "rejected");
+    if (failed) throw failed.reason;
+    loaded += count;
     const now = performance.now();
-    if (loaded === 0 || now - lastYield >= 12) {
+    if (loaded === 1 || loaded === depth || now - lastYield >= 12) {
       const showPreview = now >= nextPreview;
       if (showPreview) {
-        Object.assign(result, { min, max, reference, loaded: loaded + 1 });
+        Object.assign(result, { min, max, reference, loaded });
         nextPreview = now + 200;
       }
-      progress(loaded + 1, depth, showPreview ? result : null);
+      progress(loaded, depth, showPreview ? result : null);
       await new Promise(resolve => setTimeout(resolve, 0));
       lastYield = performance.now();
     }
   }
+  if (!isCurrent()) return null;
   return Object.assign(result, { min, max, reference, complete: true });
 }
 

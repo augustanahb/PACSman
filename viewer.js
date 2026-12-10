@@ -71,8 +71,10 @@ function start() {
   loader.external.cornerstone = core;
   loader.external.dicomParser = window.dicomParser;
   loader.configure({ useWebWorkers: true, beforeSend: (xhr, imageId) => window.pacsmanDesktop?.dicomHeaders?.(imageId) });
+  const logicalCores = navigator.hardwareConcurrency || 2;
+  const mprConcurrency = desktopMemory && logicalCores >= 8 ? Math.min(6, Math.floor(logicalCores / 2)) : 1;
   loader.webWorkerManager.initialize({
-    maxWebWorkers: Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)),
+    maxWebWorkers: Math.max(mprConcurrency, Math.min(4, logicalCores)),
     startWebWorkersOnDemand: true,
     webWorkerTaskPaths: [],
     taskConfiguration: { decodeTask: { initializeCodecsOnStartup: false, strict: false } },
@@ -522,6 +524,7 @@ function start() {
   const downloadsMenu = byId("downloads-menu");
 
   const seriesList = byId("series-list");
+  const seriesSidebar = seriesList.parentElement;
   const compareSeries = byId("compare-series");
   const comparisonSelection = new Set();
   let liveComparison = false;
@@ -530,8 +533,8 @@ function start() {
     const count = comparisonSelection.size;
     compareSeries.disabled = !liveComparison && count < 2;
     compareSeries.setAttribute("aria-pressed", String(liveComparison));
-    for (const [group, button] of [...seriesList.querySelectorAll("button")].entries()) {
-      const picked = comparisonSelection.has(group);
+    for (const button of seriesSidebar.querySelectorAll("[data-series-group]")) {
+      const picked = comparisonSelection.has(Number(button.dataset.seriesGroup));
       button.classList.toggle("is-compare-selected", picked);
       if (picked) button.setAttribute("aria-description", "Selected for comparison");
       else button.removeAttribute("aria-description");
@@ -705,6 +708,7 @@ function start() {
     seriesList.before(pending);
     const loadingSeries = new Map();
     const possibleScouts = new Map();
+    const pendingSeries = new Set();
     const completedThumbnails = new Map();
     let currentSeriesKey;
     const loadingPatients = new Map();
@@ -808,14 +812,15 @@ function start() {
         row.append(button);
         row.className = "series-import-row";
         patientRows(item).append(row);
-        entry = { row, count, items, bar, preview, button, total: 0, complete: false };
+        entry = { count, items, bar, preview, button, total: 0, complete: false };
         loadingSeries.set(key, entry);
+        pendingSeries.add(key);
       } else {
         entry.items.push(item);
         if (entry.complete) {
           entry.complete = false;
           entry.button.disabled = true;
-          entry.row.hidden = false;
+          entry.button.removeAttribute("title");
           entry.bar.hidden = false;
           completedThumbnails.delete(key);
           entry.preview.getContext("2d").clearRect(0, 0, entry.preview.width, entry.preview.height);
@@ -873,11 +878,12 @@ function start() {
       if (number < 0) {
         number = groups.length;
         displaySeries(entry.items, [], {
-          append: Boolean(number), compare: false, preferMultiImage: true, completedThumbnails,
+          append: Boolean(number), compare: false, preferMultiImage: true, completedThumbnails, pendingSeries,
         });
       }
-      entry.row.hidden = true;
+      entry.button.dataset.seriesGroup = number;
       if (gridLayout || number !== Number(series.value) || event.ctrlKey || event.metaKey) pickSeries(number, event);
+      markSeries(Number(series.value));
     }
 
     try {
@@ -921,6 +927,7 @@ function start() {
       cancelAnimationFrame(updateFrame);
       const sidebarScroll = sidebar.scrollTop;
       pending.remove();
+      for (const row of seriesList.querySelectorAll(".series-import-duplicate")) row.classList.remove("series-import-duplicate");
       sidebar.scrollTop = sidebarScroll;
       if (provisionalPatient && !studyMetadata) {
         byId("patient-summary").hidden = true;
@@ -1055,8 +1062,10 @@ function start() {
   function isAlwaysHiddenSeries(items) {
     if (inferredSurviews.has(items)) return true;
     const item = items[0];
-    return [value(item, "0008103E"), value(item, "00181030")]
-      .some(text => /^(?:locator|tracker(?:[ _-]+graph)?|surview|dose[ _-]+info)$/i.test(String(text).trim()));
+    return (item["00080008"]?.Value ?? []).some(type => /^(?:localizer|scout)$/i.test(type)) ||
+      [value(item, "0008103E"), value(item, "00181030")].some(text =>
+        /^(?:(?:surview|survey|scout|topogram|localizer|locator)(?:$|[ _-])|(?:tracker(?:[ _-]+graph)?|dose[ _-]+info)$)/i
+          .test(String(text).trim()));
   }
 
   function visibleSeries(items) {
@@ -1078,7 +1087,7 @@ function start() {
     return value(item, "0020000D") + "/" + seriesKey;
   }
 
-  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, append = false, reconcile = false, completedThumbnails } = {}) {
+  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, append = false, reconcile = false, completedThumbnails, pendingSeries } = {}) {
     const previousSelection = series.value;
     const bySeries = new Map();
     for (const item of instances.filter(isDisplayImage)) {
@@ -1088,10 +1097,10 @@ function start() {
     }
     const rank = item => studyOrder.indexOf(value(item, "0020000D"));
     if (!append) layoutHistory = [];
-    const newGroups = [...bySeries.values()].sort((a, b) =>
-      rank(a[0]) - rank(b[0]) ||
+    const compareSeriesOrder = (a, b) => rank(a[0]) - rank(b[0]) ||
       Number(value(a[0], "00200011")) - Number(value(b[0], "00200011")) ||
-      Number(value(a[0], "00200013")) - Number(value(b[0], "00200013")));
+      Number(value(a[0], "00200013")) - Number(value(b[0], "00200013"));
+    const newGroups = [...bySeries.values()].sort(compareSeriesOrder);
     if (reconcile) {
       const remaining = new Map(newGroups.map(items => [displayedSeriesKey(items[0]), items]));
       groups = groups.map(items => {
@@ -1110,7 +1119,8 @@ function start() {
       entries.push(items);
       studyGroups.set(study, entries);
     }
-    for (const [first, ...rest] of studyGroups.values()) {
+    for (const entries of studyGroups.values()) {
+      const [first, ...rest] = entries.sort(compareSeriesOrder);
       if (first.length === 1 && value(first[0], "00080060") === "CT" &&
           rest.some(items => items.length > 1 && value(items[0], "00080060") === "CT" &&
             value(items[0], "0020000E") !== value(first[0], "0020000E")) &&
@@ -1126,7 +1136,9 @@ function start() {
     seriesList.replaceChildren();
     const previews = [];
     const patients = new Map();
-    groups.forEach((items, number) => {
+    const rowsInOrder = groups.map((items, number) => ({ items, number }))
+      .sort((a, b) => compareSeriesOrder(a.items, b.items));
+    rowsInOrder.forEach(({ items, number }) => {
       const item = items[0];
       const uid = value(item, "0020000D");
       const patientKey = patientIdentity(item);
@@ -1138,6 +1150,7 @@ function start() {
       option.textContent = value(items[0], "0008103E") || value(items[0], "00181030") || "Series " + (number + 1);
       series.append(option);
       const row = document.createElement("li");
+      if (pendingSeries?.has(displayedSeriesKey(item))) row.classList.add("series-import-duplicate");
       if (isAlwaysHiddenSeries(items)) row.hidden = true;
       else if (isExamSummary(items)) {
         row.dataset.examSummary = "";
@@ -1147,6 +1160,7 @@ function start() {
       const detail = document.createElement("span");
       button.type = "button";
       button.draggable = true;
+      button.dataset.seriesGroup = number;
       button.addEventListener("dragstart", event => {
         event.dataTransfer.setData(seriesDragType, String(number));
         event.dataTransfer.effectAllowed = "copy";
@@ -1335,16 +1349,9 @@ function start() {
     localUrls = [];
     stackItems = items;
     stack = items.map(item => {
+      if (desktopMemory) return desktopImageId(item);
       const warmed = warmedSeriesImages.get(item);
       if (warmed) return warmed.id;
-      if (desktopMemory && item.blob) {
-        let url = desktopStackUrls.get(item);
-        if (!url) {
-          url = URL.createObjectURL(item.blob);
-          desktopStackUrls.set(item, url);
-        }
-        return "wadouri:" + url;
-      }
       const resource = openImage(item);
       if (resource.url) localUrls.push(resource.url);
       return resource.id;
@@ -1357,8 +1364,8 @@ function start() {
   }
 
   function markSeries(group) {
-    [...seriesList.querySelectorAll("button")].forEach((button, i) => {
-      button.setAttribute("aria-pressed", i === group);
+    seriesSidebar.querySelectorAll("[data-series-group]").forEach(button => {
+      button.setAttribute("aria-pressed", Number(button.dataset.seriesGroup) === group);
     });
   }
 
@@ -1568,7 +1575,7 @@ function start() {
     progress(0, resources.length);
     try {
       const ready = await readMprVolume(loader.wadouri.loadImage, geometry, resources.map(resource => resource.id),
-        current, progress, budget);
+        current, progress, budget, axialOnly ? 1 : Math.max(1, Math.floor(mprConcurrency / comparison.columns.length)));
       if (current()) column.volume = ready;
     } catch {
       // Large or unsupported stacks can still use the individual-cut renderer.
@@ -2258,6 +2265,7 @@ function start() {
   }
 
   async function showGridSlice(state, position, preserve = true) {
+    lastSliceRequest = performance.now();
     if (!state.items.length) return;
     state.index = position;
     if (!preserve && !loadingPanes.has(state)) setGridLoading(state, "Preparing first image…");
@@ -2288,6 +2296,7 @@ function start() {
   }
 
   function gridAxialImageId(state, position) {
+    if (desktopMemory) return desktopImageId(state.items[position]);
     const url = state.urls.get(position);
     if (url) return "wadouri:" + url;
     const resource = openImage(state.items[position]);
@@ -2463,7 +2472,7 @@ function start() {
             for (const [pane, pending] of request.panes) {
               if (pane.revision === pending) setGridLoading(pane, "Preparing reformat…", count, total);
             }
-          });
+          }, Math.min(volumeBudget, 768 * mib), mprConcurrency);
         if (current() && data) gridVolume = { group, data };
         return current() ? data : null;
       } finally {
@@ -2627,6 +2636,68 @@ function start() {
     return { id: "wadouri:" + (window.pacsmanDesktop?.dicomUrl?.(url) || url) };
   }
 
+  function desktopImageId(item) {
+    if (!item.blob) return openImage(item).id;
+    let url = desktopStackUrls.get(item);
+    if (!url) {
+      url = URL.createObjectURL(item.blob);
+      desktopStackUrls.set(item, url);
+    }
+    return "wadouri:" + url;
+  }
+
+  // Decode a slice at a time into the shared viewer cache. Foreground work can
+  // take over at the next slice without discarding the background cursor.
+  const seriesPreload = new WeakMap();
+  let preloadingSeries = false;
+  let preloadSelection;
+  let lastSliceRequest = 0;
+  if (desktopMemory) setInterval(preloadSeries, 180);
+
+  async function preloadSeries() {
+    if (preloadingSeries || !appliedMemoryBudget || !groups.length) return;
+    preloadingSeries = true;
+    try {
+      while (!document.hidden && !importing && !runningMprJob && !volumeRenderJob &&
+             !loading.size && !loadingPanes.size) {
+        const active = groups[Number(series.value)];
+        if (active !== preloadSelection) {
+          if (active) seriesPreload.delete(active);
+          preloadSelection = active;
+        }
+        const candidates = [active, ...groups.filter(group => group !== active)];
+        const group = candidates.find(items => items?.length > 1 && visibleSeries(items) &&
+          !completedVolumes.has(items) && !seriesPreload.get(items)?.done);
+        if (!group) break;
+        let job = seriesPreload.get(group);
+        if (!job) {
+          const { items, geometry } = orderSeries(group);
+          job = { items, center: preferMpr && geometry ? Math.floor(items.length / 2) : 0, cursor: 0 };
+          seriesPreload.set(group, job);
+        }
+        const { items, center } = job;
+        const { maximumSizeInBytes, cacheSizeInBytes } = core.imageCache.getCacheInfo();
+        const bytesPerImage = Number(value(items[0], "00280010")) * Number(value(items[0], "00280011")) * 4;
+        if (!bytesPerImage || cacheSizeInBytes + bytesPerImage > maximumSizeInBytes * (group === active ? .8 : .6)) break;
+        while (job.cursor < items.length) {
+          const offset = job.cursor++;
+          const item = items[(center + offset) % items.length];
+          const id = desktopImageId(item);
+          if (core.imageCache.getImageLoadObject(id)) continue;
+          try { await core.loadAndCacheImage(id); }
+          catch { /* Foreground selection can retry a failed decode. */ }
+          break;
+        }
+        job.done = job.cursor === items.length;
+        // Keep the next background decode behind any pending scroll paint.
+        const delay = performance.now() - lastSliceRequest < 160 ? 16 : 0;
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    } finally {
+      preloadingSeries = false;
+    }
+  }
+
   function orderSeries(group) {
     const source = axialGeometry(group);
     const items = source?.items ?? group.slice().sort((a, b) =>
@@ -2647,7 +2718,7 @@ function start() {
   async function loadThumbnails(previews, ticket, activeGroup, firstImage) {
     // Reuse the existing thumbnail decode for a few starting slices. All retained
     // images still count toward Cornerstone's existing decoded-image cache limit.
-    const maxWarmSeries = 6;
+    const maxWarmSeries = desktopMemory ? 0 : 6;
     const warmGroups = new Set(activeGroup >= 0 ? previews.filter(({ items, group }) => {
       const pixels = Number(value(items[0], "00280010")) * Number(value(items[0], "00280011"));
       return group !== activeGroup && visibleSeries(items) && pixels > 0 && pixels <= 1024 * 1024;
@@ -2779,6 +2850,7 @@ function start() {
   }
 
   async function show(position, preserve = true, saved) {
+    lastSliceRequest = performance.now();
     if (!stack.length || position < 0 || position >= stack.length) return;
     const ticket = ++generation;
     index = position;
@@ -3112,6 +3184,7 @@ function start() {
 
   function clearMprCache() {
     completedVolumes.clear();
+    for (const job of mprJobs.values()) job.resume?.();
     mprJobs.clear();
   }
 
@@ -3164,20 +3237,48 @@ function start() {
     if (runningMprJob || !mprJobs.size) return;
     const active = activeMprGroup();
     const job = mprJobs.get(active) ?? mprJobs.values().next().value;
+    if (job.resume) {
+      runningMprJob = job;
+      const resume = job.resume;
+      job.resume = null;
+      if (job.group === active) showMprJobProgress(job);
+      resume();
+      return;
+    }
     const { group, geometry } = job;
-    const bits = Number(value(group[0], "00280100")) || 16;
-    const estimate = geometry.rows * geometry.cols * geometry.items.length * Math.ceil(bits / 8);
-    const retainedBytes = trimRetainedVolumes(estimate);
-    // Defer a background build that would displace the volume still on screen.
-    if (volume && group !== active && retainedBytes + estimate > volumeBudget) return;
+    const estimate = estimatedMprBytes(geometry);
+    const reserved = reservedMprBytes();
+    const retainedBytes = trimRetainedVolumes(estimate + reserved);
+    if (group !== active && retainedBytes + reserved + estimate > volumeBudget) return;
 
     runningMprJob = job;
+    job.reservedBytes = estimate;
+    async function waitForPriority() {
+      if (!current()) return;
+      const next = mprJobs.get(activeMprGroup());
+      if (!next || next === job) return;
+      const required = reservedMprBytes() + (next.reservedBytes ?? estimatedMprBytes(next.geometry));
+      if (required > volumeBudget) {
+        // Resume from a fresh build if keeping both volumes would exceed the budget.
+        mprJobs.set(group, { group, geometry, count: 0, preview: null });
+        return;
+      }
+      await new Promise(resolve => {
+        job.resume = resolve;
+        runningMprJob = null;
+        runNextMprJob();
+      });
+    }
     const current = () => mprJobs.get(group) === job;
     const visible = () => current() && activeMprGroup() === group;
-    const resources = geometry.items.map(openImage);
+    const resources = geometry.items.map(item => desktopMemory ? { id: desktopImageId(item) } : openImage(item));
+    const loadSlice = id => {
+      const cached = desktopMemory && core.imageCache.getImageLoadObject(id);
+      return cached ? { promise: cached.promise } : loader.wadouri.loadImage(id);
+    };
     try {
       if (visible()) showMprJobProgress(job);
-      const ready = await readMprVolume(loader.wadouri.loadImage, geometry, resources.map(item => item.id),
+      const ready = await readMprVolume(loadSlice, geometry, resources.map(item => item.id),
         current, (count, _, preview) => {
           job.count = count;
           if (preview) {
@@ -3187,7 +3288,7 @@ function start() {
               showMprJobProgress(job);
             }
           } else if (visible()) showMprJobProgress(job);
-        }, volumeBudget - retainedBytes);
+        }, volumeBudget - retainedBytes - reserved, mprConcurrency, waitForPriority);
       if (!current() || !ready) return;
       completedVolumes.set(group, {
         volume: ready,
@@ -3208,9 +3309,18 @@ function start() {
         setLoading("mpr");
       }
       if (current()) mprJobs.delete(group);
-      runningMprJob = null;
+      if (runningMprJob === job) runningMprJob = null;
       runNextMprJob();
     }
+  }
+
+  function estimatedMprBytes(geometry) {
+    const bits = Number(value(geometry.items[0], "00280100")) || 16;
+    return geometry.rows * geometry.cols * geometry.items.length * Math.ceil(bits / 8);
+  }
+
+  function reservedMprBytes() {
+    return [...mprJobs.values()].reduce((sum, job) => sum + (job.reservedBytes ?? 0), 0);
   }
 
   function trimRetainedVolumes(incomingBytes = 0) {
