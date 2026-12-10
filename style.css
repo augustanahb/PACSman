@@ -497,7 +497,8 @@ header .reference-menu { position: absolute; right: .45rem; top: 50%; transform:
   .series-import-list progress:indeterminate { animation: none; background-position: 50% 0; }
 }
 
-.image-stage.mpr[data-mpr-expanded] > .pane:not(.is-mpr-expanded) { display: none; }
-.image-stage.mpr[data-mpr-expanded]:not([data-layout]) > .pane.is-mpr-expanded {
-  grid-area: 1 / 1 / -1 / -1;
-}
+.image-stage[data-pane-expanded] { display: block; position: relative; }
+.image-stage[data-pane-expanded][data-layout]:has(#reference-pane:not([hidden])) { margin-right: 0; }
+.image-stage[data-pane-expanded] > .pane:not(.is-expanded-pane),
+.image-stage[data-pane-expanded] > #reference-pane { display: none; }
+.image-stage[data-pane-expanded] > .pane.is-expanded-pane { position: absolute; inset: 0; }

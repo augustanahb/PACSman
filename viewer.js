@@ -1635,6 +1635,7 @@ function start() {
   }
 
   function clearGrid() {
+    setExpandedPane(null);
     closeGridViewMenu();
     comparison?.columns.forEach(column => { column.revision++; clearTimeout(column.timer); });
     comparison = null;
@@ -3321,16 +3322,14 @@ function start() {
     mprSurfaces.forEach(drawMeasurements);
   }
 
-  function setExpandedMprPane(target) {
-    dropZone.toggleAttribute("data-mpr-expanded", Boolean(target));
-    for (const surface of mprSurfaces) {
-      const pane = surface.closest(".pane");
-      pane.classList.toggle("is-mpr-expanded", pane === target);
-    }
+  function setExpandedPane(target) {
+    dropZone.querySelector(".is-expanded-pane")?.classList.remove("is-expanded-pane");
+    dropZone.toggleAttribute("data-pane-expanded", Boolean(target));
+    target?.classList.add("is-expanded-pane");
   }
 
   function setMprLayout(visible) {
-    if (!visible) setExpandedMprPane(null);
+    if (!visible) setExpandedPane(null);
     dropZone.classList.toggle("mpr", visible);
     mprSurfaces.forEach(surface => { surface.closest(".pane").querySelector(".plane-label").hidden = !visible; });
   }
@@ -3375,7 +3374,7 @@ function start() {
     mprMessage = "";
     drawMprPanes(false);
     if (crosshairEnabled) centerCrosshair();
-    core.resize(viewport, true);
+    core.resize(viewport);
     updateControls(!!core.getImage(activeSurface));
     reportTools();
   }
@@ -4507,14 +4506,13 @@ function start() {
         openPaneTools(surface, rect.left + 12, rect.top + 24);
       }
     });
-    if (mprSurfaces.includes(surface)) {
-      surface.addEventListener("dblclick", event => {
-        if (event.button !== 0 || gridLayout || !dropZone.classList.contains("mpr") || !core.getImage(surface)) return;
-        event.preventDefault();
-        selectSurface(surface);
-        setExpandedMprPane(pane.classList.contains("is-mpr-expanded") ? null : pane);
-      });
-    }
+    surface.addEventListener("dblclick", event => {
+      if (event.button !== 0 || pane.hidden || (!gridLayout &&
+          (!dropZone.classList.contains("mpr") || !core.getImage(surface)))) return;
+      event.preventDefault();
+      selectSurface(surface);
+      setExpandedPane(pane.classList.contains("is-expanded-pane") ? null : pane);
+    });
     surface.addEventListener("auxclick", event => event.preventDefault());
     const wheel = grid ?? {};
     surface.addEventListener("wheel", event => {
@@ -4771,7 +4769,7 @@ function start() {
     });
     surface.addEventListener("pointerleave", () => surface.classList.remove("crosshair-handle"));
     new ResizeObserver(() => {
-      if (dropZone.hasAttribute("data-mpr-expanded") && !surface.clientWidth) return;
+      if (dropZone.hasAttribute("data-pane-expanded") && !surface.clientWidth) return;
       if (core.getEnabledElements().some(entry => entry.element === surface)) core.resize(surface);
       drawMeasurements(surface);
     }).observe(surface);
