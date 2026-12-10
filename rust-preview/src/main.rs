@@ -66,13 +66,17 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
     let label = format!("{tool}-{}", window.label());
     let tool_window = match app.get_webview_window(&label) {
         Some(tool_window) => tool_window,
-        None => window_builder(&app, &label, page)
-            .title(title)
-            .inner_size(1020.0, 615.0)
-            .min_inner_size(650.0, 400.0)
-            .visible(false)
-            .parent(&window).map_err(message)?
-            .build().map_err(message)?,
+        None => {
+            let builder = window_builder(&app, &label, page)
+                .title(title)
+                .inner_size(1020.0, 615.0)
+                .min_inner_size(650.0, 400.0)
+                .visible(false);
+            // Win32 owned windows are grouped under their owner in Alt+Tab.
+            #[cfg(not(windows))]
+            let builder = builder.parent(&window).map_err(message)?;
+            builder.build().map_err(message)?
+        }
     };
     let origin = window.outer_position().map_err(message)?;
     let owner_size = window.outer_size().map_err(message)?;
@@ -218,6 +222,11 @@ fn main() {
             if matches!(event, WindowEvent::Destroyed) && viewer_label(window.label()) {
                 let app = window.app_handle().clone();
                 let label = window.label().to_owned();
+                for tool in ["search", "downloads"] {
+                    if let Some(child) = app.get_webview_window(&format!("{tool}-{label}")) {
+                        let _ = child.close();
+                    }
+                }
                 tauri::async_runtime::spawn_blocking(move || release_viewer_studies(&app, &label));
             }
         })
