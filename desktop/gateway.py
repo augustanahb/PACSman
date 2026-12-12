@@ -11,9 +11,9 @@ import time
 import webbrowser
 from collections import deque
 from hashlib import sha256
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Lock, RLock, Thread
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -55,6 +55,9 @@ STUDY_DIRS = {}
 # The study a C-MOVE is currently delivering to the local listener (one retrieval at a time).
 ACTIVE = {}
 ACTIVE_LOCK = Lock()
+POST_LOCK = Lock()
+TRANSFER_LOCK = RLock()
+TRANSFERS = {}
 LISTENER = {"server": None, "state": "off", "message": "Not started."}
 
 
@@ -312,7 +315,17 @@ def store_object(ds, file_meta, study, stage):
         directory = stage / uid(ds.SeriesInstanceUID)
         directory.mkdir(exist_ok=True)
         path = directory / (uid(ds.SOPInstanceUID) + ".dcm")
-        dcmwrite(path, ds, enforce_file_format=True)
+        temporary = path.with_suffix(".part")
+        try:
+            dcmwrite(temporary, ds, enforce_file_format=True)
+            with TRANSFER_LOCK:
+                new = not path.exists()
+                temporary.replace(path)
+                transfer = TRANSFERS.get((study, stage.parent.name))
+                if new and transfer and transfer["stage"] == stage:
+                    transfer["files"].append((directory.name, path.name))
+        finally:
+            temporary.unlink(missing_ok=True)
         return 0
     except Exception:
         return 0xA700
@@ -501,9 +514,14 @@ def identifier(study, patient):
     return request
 
 
+def retrieval_root(study, server, temporary):
+    persistent = cache_root(server)
+    return persistent if (persistent / study).is_dir() else cache_root(server, temporary)
+
+
 def retrieve(study, patient, server, progress=lambda _: None, temporary=False):
     persistent_root = cache_root(server)
-    root = cache_root(server, temporary) if not (persistent_root / study).is_dir() else persistent_root
+    root = retrieval_root(study, server, temporary)
     destination = root / study
     if destination.is_dir():
         STUDY_DIRS[study] = destination
@@ -523,17 +541,27 @@ def retrieve(study, patient, server, progress=lambda _: None, temporary=False):
         raise Problem(400, "Patient Root retrieval requires the exact Patient ID.")
     root.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix="incoming-", dir=root))
+    with TRANSFER_LOCK:
+        transfer = TRANSFERS.get((study, root.name))
+        if transfer:
+            transfer["stage"] = stage
     try:
         run = retrieve_move if server["retrieve"] == "C-MOVE" else retrieve_get
         receipt = TransferStats(progress)
         count = run(study, patient, server, stage, progress, receipt)
         receipt.finish()
-        stage.rename(destination)
+        with TRANSFER_LOCK:
+            stage.rename(destination)
+            if transfer:
+                transfer["stage"] = destination
         STUDY_DIRS[study] = destination
         return count, root.name
     finally:
-        if stage.exists():
-            shutil.rmtree(stage)
+        with TRANSFER_LOCK:
+            if stage.exists():
+                if transfer:
+                    transfer["stage"] = None
+                shutil.rmtree(stage)
 
 
 def study_directory(study):
@@ -615,7 +643,7 @@ def downloaded_studies():
 
 def export_study_labels(path):
     dataset = dcmread(path, stop_before_pixels=True, specific_tags=[
-        "PatientName", "PatientID", "StudyDate", "StudyTime",
+        "PatientName", "PatientID", "IssuerOfPatientID", "PatientBirthDate", "StudyInstanceUID", "StudyDate", "StudyTime",
     ])
     def component(value, limit):
         return re.sub(r"[^\w-]+", "_", str(value)).strip("_-")[:limit]
@@ -626,7 +654,15 @@ def export_study_labels(path):
     date = f"{date[:4]}-{date[4:6]}-{date[6:8]}" if re.fullmatch(r"[0-9]{8}", date) else "Unknown_date"
     clock = str(dataset.get("StudyTime", "")).split(".")[0]
     clock = clock.ljust(6, "0") if re.fullmatch(r"[0-9]{2}([0-9]{2}){0,2}", clock) else "Unknown_time"
-    return f"{name} {patient_id}", f"{date} {clock}"
+    raw_id = str(dataset.get("PatientID", "")).strip()
+    raw_name = str(dataset.get("PatientName", "")).split("=")[0].strip()
+    issuer = str(dataset.get("IssuerOfPatientID", "")).strip()
+    birth_date = str(dataset.get("PatientBirthDate", ""))
+    identity = ("id", issuer, raw_id) if raw_id else (
+        ("name", raw_name.casefold(), birth_date) if raw_name and birth_date else
+        ("study", str(dataset.get("StudyInstanceUID", path.parent.parent.name)))
+    )
+    return identity, f"{name} {patient_id}", f"{date} {clock}"
 
 
 def export_downloads(body):
@@ -654,15 +690,20 @@ def export_downloads(body):
                 raise Problem(400, "A cached DICOM file redirects outside its expected location.")
         studies[study, key] = paths
     labeled = [(*export_study_labels(paths[0]), paths) for paths in studies.values()]
-    patients = {patient for patient, _, _ in labeled}
-    multiple_patients = len(patients) > 1
-    output_name = (time.strftime("PACSman-%Y%m%d-%H%M%S-") + uuid4().hex[:8]
-                   if multiple_patients else next(iter(patients)))
+    patients = {}
+    used_names = set()
     sources = {}
     series_exports = {}
     study_directories = set()
-    for patient, study_label, paths in labeled:
-        parent = Path(patient) if multiple_patients else Path()
+    for identity, patient_label, study_label, paths in labeled:
+        if identity not in patients:
+            name, suffix = patient_label, 2
+            while name.casefold() in used_names:
+                name = f"{patient_label} ({suffix})"
+                suffix += 1
+            used_names.add(name.casefold())
+            patients[identity] = name
+        parent = Path(patients[identity])
         directory = parent / study_label
         suffix = 2
         while directory in study_directories:
@@ -680,7 +721,7 @@ def export_downloads(body):
                 series_exports[directory / f"Series-{number:03d}"] = paths_in_series
 
     with tempfile.TemporaryDirectory(prefix=".pacsman-export-", dir=destination) as temporary:
-        staging = Path(temporary) / output_name
+        staging = Path(temporary) / "studies"
         count = len(sources)
         if series_exports:
             from dicom_export import write_series_images, write_series_video
@@ -701,24 +742,38 @@ def export_downloads(body):
                 shutil.copyfile(source, target)
 
         if zipped:
-            archive_path = staging.with_suffix(".zip")
-            with ZipFile(archive_path, "x", compression=ZIP_DEFLATED, compresslevel=1) as archive:
-                if series_exports:
-                    for file in sorted(staging.rglob("*")):
-                        if file.is_file():
-                            archive.write(file, file.relative_to(staging).as_posix())
-                else:
-                    for source, relative in sources.items():
+            files_by_patient = {}
+            files = (
+                ((file, file.relative_to(staging)) for file in sorted(staging.rglob("*")) if file.is_file())
+                if series_exports else sources.items()
+            )
+            for source, relative in files:
+                files_by_patient.setdefault(relative.parts[0], []).append((source, Path(*relative.parts[1:])))
+
+            archives = Path(temporary) / "archives"
+            archives.mkdir()
+            for name, files in files_by_patient.items():
+                with ZipFile(archives / f"{name}.zip", "x", compression=ZIP_DEFLATED, compresslevel=1) as archive:
+                    for source, relative in files:
                         archive.write(source, relative.as_posix())
-            staging = archive_path
-        extension = ".zip" if zipped else ""
-        output = destination / staging.name
-        suffix = 2
-        while output.exists():
-            output = destination / f"{output_name} ({suffix}){extension}"
-            suffix += 1
-        staging.rename(output)
+            exported = [move_export(archives / f"{name}.zip", destination, name, ".zip")
+                        for name in files_by_patient]
+            output = exported[0] if len(exported) == 1 else destination
+        else:
+            folders = [move_export(folder, destination, folder.name)
+                       for folder in sorted(staging.iterdir()) if folder.is_dir()]
+            output = folders[0] if len(folders) == 1 else destination
     return {"path": str(output), "instances": count}
+
+
+def move_export(source, destination, name, extension=""):
+    output = destination / (name + extension)
+    suffix = 2
+    while output.exists():
+        output = destination / f"{name} ({suffix}){extension}"
+        suffix += 1
+    source.rename(output)
+    return output
 
 
 def delete_downloads(body):
@@ -815,7 +870,8 @@ class Handler(BaseHTTPRequestHandler):
         self.run_route(self.get)
 
     def do_POST(self):
-        self.run_route(self.post)
+        with POST_LOCK:
+            self.run_route(self.post)
 
     def read_json(self, limit):
         if self.headers.get("Origin") not in (
@@ -902,6 +958,7 @@ class Handler(BaseHTTPRequestHandler):
     def retrieve_batch(self, body):
         entries, server_id = body.get("studies"), body.get("server", "")
         temporary = body.get("temporary", False)
+        progressive = body.get("progressive") is True
         if not isinstance(entries, list) or not 1 <= len(entries) <= 30 or not isinstance(server_id, str):
             raise Problem(400, "Select between 1 and 30 studies.")
         if not isinstance(temporary, bool):
@@ -918,18 +975,36 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         emit = self.transfer_emitter()
+        if progressive:
+            manifest = [{"study": study, "cache": retrieval_root(study, server, temporary).name}
+                        for study, _ in targets]
+            with TRANSFER_LOCK:
+                for entry in manifest:
+                    TRANSFERS[entry["study"], entry["cache"]] = {
+                        "stage": None, "files": [], "finished": False, "error": None,
+                    }
+            emit({"preview": manifest})
         for index, (study, patient) in enumerate(targets):
             def report(event):
                 emit({**event, "index": index})
             report({"started": True})
+            failure = None
             try:
                 instances, cache = retrieve(study, patient, server, report, temporary)
                 report({"instances": instances, "cache": cache})
             except Problem as error:
-                report({"error": str(error)})
+                failure = str(error)
+                report({"error": failure})
             except Exception as error:
                 print(f"Batch retrieval error: {type(error).__name__}", flush=True)
-                report({"error": "Unexpected retrieval error."})
+                failure = "Unexpected retrieval error."
+                report({"error": failure})
+            finally:
+                if progressive:
+                    with TRANSFER_LOCK:
+                        entry = manifest[index]
+                        transfer = TRANSFERS[study, entry["cache"]]
+                        transfer.update(finished=True, error=failure)
         emit({"finished": True})
 
     def get(self):
@@ -968,14 +1043,50 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/downloads":
             self.json(200, downloaded_studies())
             return
+        progress = re.fullmatch(r"/dicomweb/cache/([a-f0-9]{16})/studies/([^/]+)/progress", url.path)
+        if progress:
+            cache_key, study = progress.groups()
+            offset = parse_qs(url.query).get("offset", ["0"])[0]
+            if not offset.isascii() or not offset.isdecimal() or len(offset) > 9:
+                raise Problem(400, "Invalid transfer offset.")
+            with TRANSFER_LOCK:
+                transfer = TRANSFERS.get((uid(study), cache_key))
+                if not transfer:
+                    raise Problem(404, "Study transfer is unavailable.")
+                stage = transfer["stage"]
+                position = int(offset)
+                finished = transfer["finished"]
+                if stage:
+                    files = transfer["files"]
+                    window = files[position:position + 128]
+                    items = [metadata(stage / series / file) for series, file in window]
+                    finished = finished and position + len(window) >= len(files)
+                elif transfer["finished"] and not transfer["error"]:
+                    items = [metadata(path) for path in cached(study, cache_key=cache_key)]
+                else:
+                    items = []
+                snapshot = {"items": items, "finished": finished, "error": transfer["error"]}
+            self.json(200, snapshot)
+            return
         match = re.fullmatch(r"/dicomweb(?:/cache/([a-f0-9]{16}))?/studies/([^/]+)(?:/series/([^/]+)(?:/instances/([^/]+))?)?(/metadata|/file)?", url.path)
         if match:
             cache_key, study, series, instance, action = match.groups()
-            paths = cached(study, series, instance, cache_key)
+            with TRANSFER_LOCK:
+                transfer = TRANSFERS.get((uid(study), cache_key))
+                stage = transfer["stage"] if transfer and not transfer["finished"] else None
+                if stage and action == "/file" and series and instance:
+                    preview = stage / uid(series) / (uid(instance) + ".dcm")
+                    if not preview.is_file():
+                        raise Problem(404, "That image has not arrived yet.")
+                    data = preview.read_bytes()
+                    paths = None
+                else:
+                    paths = cached(study, series, instance, cache_key)
+                    data = paths[0].read_bytes() if action == "/file" and instance else None
             if action == "/metadata":
                 self.json(200, [metadata(p) for p in paths], "application/dicom+json")
             elif action == "/file" and instance:
-                self.reply(200, "application/dicom", paths[0].read_bytes())
+                self.reply(200, "application/dicom", data)
             elif not action:
                 self.multipart(paths)
             else:
@@ -1026,7 +1137,7 @@ if __name__ == "__main__":
     DATA.mkdir(parents=True, exist_ok=True)
     CONFIG = load_config()
     try:
-        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             CONFIG["http_port"] = server.server_port
             start_listener()
             url = f"http://127.0.0.1:{CONFIG['http_port']}"

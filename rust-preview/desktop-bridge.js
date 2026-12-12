@@ -62,11 +62,12 @@
     },
     showSearch: () => invoke("pacs_show_tool", { tool: "search" }),
     showDownloads: () => invoke("pacs_show_tool", { tool: "downloads" }),
-    openCachedStudies: (entries, target) => invoke("pacs_open_studies", { entries, target }),
+    progressivePacs: true,
+    openCachedStudies: (entries, target, progressive = false) => invoke("pacs_open_studies", { entries, target, progressive }),
     closeCachedStudies: () => invoke("pacs_close_studies"),
     exportStudies: (entries, zip, format) => invoke("pacs_export", { entries, zip, format }),
     onCachedStudies(callback) {
-      const receive = ({ entries, append }) => callback(entries, append);
+      const receive = ({ entries, append, progressive }) => callback(entries, append, progressive);
       listen("pacsman-cached-studies", event => receive(event.payload))
         .then(() => invoke("pacs_take_studies"))
         .then(payload => { if (payload) receive(payload); })

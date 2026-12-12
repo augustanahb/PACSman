@@ -452,6 +452,10 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
   background: var(--accent);
 }
 
+.pacs-mpr-placeholder > .pane[data-plane="coronal"],
+.pacs-mpr-placeholder > .pane[data-plane="sagittal"] { background: #000; }
+.pacs-mpr-placeholder > .pane:is([data-plane="coronal"], [data-plane="sagittal"]) > :not(.mpr-loading, .plane-label) { visibility: hidden; }
+.pacs-mpr-placeholder > .pane:is([data-plane="coronal"], [data-plane="sagittal"]) > .mpr-loading:not([hidden]) { display: block; }
 .mpr-loading { display: none; }
 .mpr > .pane:not(.pane-main) > .mpr-loading:not([hidden]),
 .has-comparison-reformats > .grid-pane:not(.compare-axial) > .grid-loading:not([hidden]) {
@@ -496,21 +500,21 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .series-import-row > button:enabled:hover { border-color: var(--accent); }
 .series-import-list strong { display: block; font-size: 11px; font-weight: 580; line-height: 1.2; overflow-wrap: anywhere; }
 .series-import-list span { font-size: 10px; }
-.series-import-list progress { display: block; margin-top: 3px; width: 100%; height: 4px; accent-color: var(--accent); }
+.series-import-list progress, .pacs-series-progress { display: block; margin-top: 3px; width: 100%; height: 4px; accent-color: var(--accent); }
 
-.series-import-list progress:indeterminate {
+:is(.series-import-list progress, .pacs-series-progress):indeterminate {
   appearance: none;
   border: 0;
   border-radius: 2px;
   background: linear-gradient(var(--accent), var(--accent)) -60% 0 / 36% 100% no-repeat, var(--line);
   animation: series-import-progress 1.25s linear infinite;
 }
-.series-import-list progress:indeterminate::-webkit-progress-bar { background: transparent; }
-.series-import-list progress:indeterminate::-webkit-progress-value { background: transparent; }
-.series-import-list progress:indeterminate::-moz-progress-bar { background: transparent; }
+:is(.series-import-list progress, .pacs-series-progress):indeterminate::-webkit-progress-bar { background: transparent; }
+:is(.series-import-list progress, .pacs-series-progress):indeterminate::-webkit-progress-value { background: transparent; }
+:is(.series-import-list progress, .pacs-series-progress):indeterminate::-moz-progress-bar { background: transparent; }
 @keyframes series-import-progress { to { background-position: 160% 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .series-import-list progress:indeterminate { animation: none; background-position: 50% 0; }
+  :is(.series-import-list progress, .pacs-series-progress):indeterminate { animation: none; background-position: 50% 0; }
 }
 
 .image-stage[data-pane-expanded] { display: block; position: relative; }

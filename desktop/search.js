@@ -133,6 +133,9 @@ byId("search").addEventListener("submit", async (event) => {
 
 async function retrieveSelected(action, selected = searchResults.selection(), exportOptions = {}) {
   if (!selected.length || searchButton.disabled) return;
+  const progressive = window.pacsmanDesktop?.progressivePacs && ["open", "add", "new"].includes(action);
+  const target = action === "open" ? "parent" : action;
+  let previewOpened = false;
   const pending = new Set(selected);
   const ready = [];
   let lastError;
@@ -146,6 +149,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
       body: JSON.stringify({
         server: selected[0].server,
         temporary: action !== "download",
+        progressive: Boolean(progressive),
         studies: selected.map(({ study, patient }) => ({ study, patient })),
       }),
     });
@@ -162,6 +166,14 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
         for (const line of lines.filter(Boolean)) {
           const event = JSON.parse(line);
           if (event.finished) finished = true;
+          if (progressive && event.preview && !previewOpened) {
+            try {
+              await window.pacsmanDesktop.openCachedStudies(event.preview, target, true);
+              previewOpened = true;
+            } catch (error) {
+              status.textContent = error.message;
+            }
+          }
           const entry = selected[event.index];
           if (!entry) continue;
           const label = `Study ${event.index + 1} / ${selected.length}`;
@@ -194,8 +206,8 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
       pacsTransfer("PACS transfer complete", status.textContent, true);
       return;
     }
-    if (completed && action !== "download") {
-      await window.pacsmanDesktop.openCachedStudies(ready, action === "open" ? "parent" : action);
+    if (completed && action !== "download" && !previewOpened) {
+      await window.pacsmanDesktop.openCachedStudies(ready, target);
     }
     const result = { download: "downloaded", add: "added", export: "exported" }[action] || "opened";
     const summary = completed + " of " + selected.length + " studies " + result + "." +

@@ -587,6 +587,7 @@ function start() {
   const loading = new Map();
   const loadingPanes = new Set();
   const loadingPanel = byId("dicom-loading");
+  let pacsMprPlaceholder = false;
   const mprLoadingIndicators = mprSurfaces.map(surface => {
     const indicator = document.createElement("div");
     indicator.className = "grid-loading mpr-loading";
@@ -597,7 +598,7 @@ function start() {
     progress.setAttribute("aria-label", "MPR loading progress");
     indicator.append(label, progress);
     surface.closest(".pane").append(indicator);
-    return { indicator, progress };
+    return { indicator, progress, label };
   });
   function setLoading(task, text, completed, total) {
     if (text) loading.set(task, { text, completed, total });
@@ -609,9 +610,12 @@ function start() {
     const paneCount = loadingPanes.size;
     const current = loading.get("import") || loading.get("first-image") || loading.get("mpr") ||
       (paneCount ? { text: paneCount === 1 ? "Preparing images in 1 pane…" : "Preparing images in " + paneCount + " panes…" } : null);
-    const mprLoading = loading.get("mpr");
-    for (const { indicator, progress } of mprLoadingIndicators) {
+    const reconstruction = loading.get("mpr");
+    const mprLoading = reconstruction || (pacsMprPlaceholder ? {} : null);
+    for (const { indicator, progress, label } of mprLoadingIndicators) {
       indicator.hidden = !mprLoading;
+      const text = pacsMprPlaceholder && !reconstruction ? "Receiving PACS images…" : "Preparing MPR…";
+      if (label.textContent !== text) label.textContent = text;
       if (mprLoading?.total) {
         progress.max = mprLoading.total;
         progress.value = mprLoading.completed;
@@ -992,8 +996,106 @@ function start() {
     return loaded.length;
   }
 
-  window.pacsmanDesktop?.onCachedStudies(async (entries, append) => {
+  let pacsTransfer;
+  const pacsLoadingStudies = new Set();
+
+  async function browsePacsTransfer(entries, append) {
+    const transfer = {};
+    pacsTransfer = transfer;
+    pacsLoadingStudies.clear();
+    const existing = new Set(append ? groups.map(items => value(items[0], "0020000D")) : []);
+    const states = entries.filter(({ study }) => !existing.has(study))
+      .map(entry => ({ ...entry, offset: 0, finished: false }));
+    for (const { study } of states) pacsLoadingStudies.add(study);
+    let displayed = append && groups.length > 0;
+    let transferError;
+    if (!states.length) return;
     try {
+      while (pacsTransfer === transfer && states.some(state => !state.finished)) {
+        const pending = states.filter(state => !state.finished);
+        const snapshots = await Promise.all(pending.map(async state => {
+          const data = await json(studyUrl(state.study, state.cache) + "/progress?offset=" + state.offset);
+          return { state, ...data };
+        }));
+        if (pacsTransfer !== transfer) return;
+        const additions = new Map();
+        let settled = false;
+        for (const { state, items, finished, error } of snapshots) {
+          state.offset += items.length;
+          state.finished = finished;
+          if (finished) {
+            settled = true;
+            pacsLoadingStudies.delete(state.study);
+          }
+          if (error) transferError = error;
+          for (const item of items.filter(isDisplayImage)) {
+            cachedImageSources.set(item, state.cache);
+            additions.set(value(item, "00080018"), item);
+          }
+        }
+        if (additions.size && !displayed) {
+          gridLayout = "";
+          preferMpr = preferences.layout === "mpr";
+          openedLocalStudies.clear();
+          clearViewer(transfer);
+          updateLayoutChoice();
+          displaySeries([...additions.values()], entries.map(entry => entry.study), { compare: false });
+          displayed = true;
+        } else if (displayed && (additions.size || settled)) {
+          const selected = series.value === "" ? -1 : Number(series.value);
+          const active = groups[selected];
+          const saved = !gridLayout && stackItems.length
+            ? { views: { axial: saveView(viewport, index, stackItems[index]) } } : undefined;
+          const all = groups.flat();
+          for (const item of all) additions.delete(value(item, "00080018"));
+          const thumbnails = new Map([...seriesList.querySelectorAll("button[data-series-group] canvas[data-ready]")].map(canvas => {
+            const group = groups[Number(canvas.closest("button").dataset.seriesGroup)];
+            return [displayedSeriesKey(group[0]), canvas];
+          }));
+          const paneSnapshots = gridLayout && !comparison ? [...gridPanes.values()]
+            .filter(state => state.group != null && state.view === "axial")
+            .map(state => ({ state, group: groups[state.group],
+              saved: { views: { axial: saveView(state.surface, state.index, state.items[state.index]) } } })) : [];
+          displaySeries([...all, ...additions.values()], entries.map(entry => entry.study),
+            { append: true, reconcile: true, completedThumbnails: thumbnails });
+          for (const { state, group, saved } of paneSnapshots) {
+            if (groups[state.group] !== group) assignGridSeries(state, state.group, true, saved, true);
+          }
+          if (saved && active !== groups[selected]) {
+            const oldJob = mprJobs.get(active);
+            mprJobs.delete(active);
+            oldJob?.resume?.();
+            completedVolumes.delete(active);
+            selectSeries(saved, true);
+          } else if (settled) {
+            prepareMpr();
+          }
+        }
+        imageStatus.textContent = transferError || (pacsLoadingStudies.size ? "Receiving PACS images…" : "");
+        if (pacsLoadingStudies.size) await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      if (!displayed && !transferError) imageStatus.textContent = "No supported images in the selected studies.";
+    } finally {
+      if (pacsTransfer === transfer) {
+        pacsTransfer = undefined;
+        pacsLoadingStudies.clear();
+        if (pacsMprPlaceholder && !volumeLoading) {
+          setPacsMprPlaceholder(false);
+          if (!volume) setMprLayout(false);
+        }
+        for (const bar of seriesList.querySelectorAll(".pacs-series-progress")) bar.remove();
+      }
+    }
+  }
+
+  window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
+    try {
+      if (progressive) {
+        await browsePacsTransfer(entries, append);
+        return;
+      }
+      pacsTransfer = undefined;
+      pacsLoadingStudies.clear();
       if (!await displayCachedStudies(entries, append) && !append) imageStatus.textContent = "No supported images in the selected studies.";
     } catch (error) { imageStatus.textContent = error.message; }
   });
@@ -1013,7 +1115,11 @@ function start() {
     });
   };
 
-  function clearViewer() {
+  function clearViewer(activeTransfer) {
+    if (pacsTransfer !== activeTransfer || !activeTransfer) {
+      pacsTransfer = undefined;
+      pacsLoadingStudies.clear();
+    }
     clearMprCache();
     for (const surface of surfaces) setEnhancement(surface, 0);
     measurements.clear();
@@ -1180,10 +1286,24 @@ function start() {
       detail.textContent = [value(items[0], "00080060"), numberLabel === "" ? "" : "S" + numberLabel,
         items.length + (items.length === 1 ? " image" : " images")].filter(Boolean).join(" · ");
       caption.append(title, detail);
+      const expected = Number(value(item, "00201209"));
+      if (pacsLoadingStudies.has(uid) && !(expected > 0 && items.length >= expected)) {
+        const bar = document.createElement("progress");
+        bar.className = "pacs-series-progress";
+        bar.setAttribute("aria-label", "Receiving " + title.textContent);
+        if (expected > 0) {
+          bar.max = expected;
+          bar.value = items.length;
+        }
+        caption.append(bar);
+      }
       button.append(thumb, caption);
       if (!isAlwaysHiddenSeries(items)) {
         const completed = completedThumbnails?.get(displayedSeriesKey(item));
-        if (completed) thumb.getContext("2d").drawImage(completed, 0, 0);
+        if (completed) {
+          thumb.getContext("2d").drawImage(completed, 0, 0);
+          thumb.dataset.ready = "";
+        }
         previews.push({ canvas: thumb, items, group: number, completed });
       }
       button.onclick = event => pickSeries(number, event);
@@ -1330,19 +1450,20 @@ function start() {
     }
   }
 
-  function selectSeries(saved) {
+  function selectSeries(saved, refreshingTransfer = false) {
     if (series.value === "" || !groups[Number(series.value)]) return;
     if (gridLayout) {
       const state = gridPanes.get(activeSurface.id) ?? gridPanes.get("grid1");
       assignGridSeries(state, Number(series.value));
       return;
     }
-    resetMpr();
+    const keepLoadingPanes = refreshingTransfer && pacsMprPlaceholder;
     const groupItems = groups[Number(series.value)];
     const retained = preferMpr ? completedVolumes.get(groupItems)?.volume : null;
     const { items, geometry } = retained
       ? { items: retained.geometry.items, geometry: retained.geometry }
       : orderSeries(groupItems);
+    resetMpr();
     if (value(studyMetadata ?? {}, "0020000D") !== value(items[0], "0020000D")) showPatientDetails(items[0]);
     currentGeometry = geometry;
     markSeries(Number(series.value));
@@ -1360,7 +1481,7 @@ function start() {
     restoredPlanes = saved?.views;
     const firstImage = show(savedIndex(restoredPlanes?.axial, items, items.length,
       preferMpr && currentGeometry ? Math.floor(stack.length / 2) : 0), false, restoredPlanes?.axial);
-    if (preferMpr) prepareMpr();
+    if (preferMpr) prepareMpr(keepLoadingPanes);
     return firstImage;
   }
 
@@ -2238,13 +2359,13 @@ function start() {
     }));
   }
 
-  function assignGridSeries(state, group, forceAxial = false, saved) {
+  function assignGridSeries(state, group, forceAxial = false, saved, refresh = false) {
     const column = comparison?.byPane.get(state);
     if (column) {
       assignComparisonSeries(column, group);
       return;
     }
-    if (!groups[group] || (state.group === group && (!forceAxial || state.view === "axial"))) return;
+    if (!groups[group] || (!refresh && state.group === group && (!forceAxial || state.view === "axial"))) return;
     state.revision++;
     for (const url of state.urls.values()) URL.revokeObjectURL(url);
     state.urls.clear();
@@ -2659,7 +2780,7 @@ function start() {
     if (preloadingSeries || !appliedMemoryBudget || !groups.length) return;
     preloadingSeries = true;
     try {
-      while (!document.hidden && !importing && !runningMprJob && !volumeRenderJob &&
+      while (!document.hidden && !importing && !pacsLoadingStudies.size && !runningMprJob && !volumeRenderJob &&
              !loading.size && !loadingPanes.size) {
         const active = groups[Number(series.value)];
         if (active !== preloadSelection) {
@@ -2738,7 +2859,10 @@ function start() {
       if (warm) warmedSeriesImages.set(item, resource);
       try {
         const image = warm ? await core.loadAndCacheImage(resource.id) : await core.loadImage(resource.id);
-        if (ticket === thumbnailGeneration && !completed) paintThumbnail(canvas, image);
+        if (ticket === thumbnailGeneration && !completed) {
+          paintThumbnail(canvas, image);
+          canvas.dataset.ready = "";
+        }
       } catch {
         canvas.classList.add("thumbnail-unavailable");
       } finally {
@@ -3115,6 +3239,7 @@ function start() {
   }
 
   function resetMpr() {
+    setPacsMprPlaceholder(false);
     restoredPlanes = undefined;
     exitVolumeRendering();
     setLoading("mpr");
@@ -3193,10 +3318,18 @@ function start() {
     return preferMpr && !gridLayout && currentGeometry && series.value !== "" ? groups[Number(series.value)] : null;
   }
 
+  function setPacsMprPlaceholder(visible) {
+    if (pacsMprPlaceholder === visible) return;
+    pacsMprPlaceholder = visible;
+    dropZone.classList.toggle("pacs-mpr-placeholder", visible);
+    updateLoadingPanel();
+  }
+
   function displayReadyMpr(ready) {
     volume = ready;
     previewVolume = null;
     mprMessage = "";
+    setPacsMprPlaceholder(false);
     drawMprPanes(false);
     if (crosshairEnabled) centerCrosshair();
     core.resize(viewport);
@@ -3208,16 +3341,29 @@ function start() {
     mprMessage = runningMprJob === job
       ? "Building MPR · " + job.count + " / " + job.geometry.items.length : "MPR queued…";
     setLoading("mpr", mprMessage, job.count, job.geometry.items.length);
-    if (job.preview && previewVolume !== job.preview) {
+    if (!pacsMprPlaceholder && job.preview && previewVolume !== job.preview) {
       previewVolume = job.preview;
       drawMprPanes(true);
     }
     reportTools();
   }
 
-  function prepareMpr() {
+  function prepareMpr(keepLoadingPanes = false) {
+    const selected = series.value === "" ? null : groups[Number(series.value)];
+    if (preferMpr && !gridLayout && selected && pacsLoadingStudies.has(value(selected[0], "0020000D"))) {
+      setMprLayout(true);
+      setPacsMprPlaceholder(true);
+      return;
+    }
     const group = activeMprGroup();
-    if (!group || volumeLoading || volume) return;
+    if (!group || volumeLoading || volume) {
+      if (pacsMprPlaceholder && !volumeLoading) {
+        setPacsMprPlaceholder(false);
+        if (!volume) setMprLayout(false);
+      }
+      return;
+    }
+    if (keepLoadingPanes) setPacsMprPlaceholder(true);
     setMprLayout(true);
     const retained = completedVolumes.get(group);
     if (retained) {

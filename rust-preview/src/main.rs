@@ -3,7 +3,7 @@
 mod gateway;
 
 use gateway::{Connection, GatewayState, message};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::{Mutex, atomic::{AtomicU32, Ordering}}, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -26,12 +26,69 @@ fn window_builder<'a>(app: &'a AppHandle, label: &str, page: &str) -> WebviewWin
         }))
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct ViewerPosition {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Default)]
+struct LastViewerPosition(Mutex<Option<ViewerPosition>>);
+
+fn viewer_position_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    Some(app.path().app_local_data_dir().ok()?.join("viewer-position.json"))
+}
+
+fn restore_viewer_position(window: &WebviewWindow) {
+    let Some(path) = viewer_position_path(window.app_handle()) else { return };
+    let Ok(bytes) = std::fs::read(path) else { return };
+    let Ok(saved) = serde_json::from_slice::<ViewerPosition>(&bytes) else { return };
+    let Ok(monitors) = window.available_monitors() else { return };
+    for monitor in monitors {
+        let area = monitor.work_area();
+        let right = area.position.x.saturating_add(area.size.width as i32);
+        let bottom = area.position.y.saturating_add(area.size.height as i32);
+        if (area.position.x..right).contains(&saved.x) && (area.position.y..bottom).contains(&saved.y) {
+            let _ = window.set_position(PhysicalPosition::new(
+                saved.x.min(right.saturating_sub(64).max(area.position.x)),
+                saved.y.min(bottom.saturating_sub(32).max(area.position.y)),
+            ));
+            return;
+        }
+    }
+}
+
+fn remember_viewer_position(window: &tauri::Window, event: &WindowEvent) {
+    let state = window.app_handle().state::<LastViewerPosition>();
+    let Ok(mut position) = state.0.lock() else { return };
+    match event {
+        WindowEvent::Moved(point) => *position = Some(ViewerPosition { x: point.x, y: point.y }),
+        WindowEvent::CloseRequested { .. } => {
+            if let (Some(saved), Some(path)) = (*position, viewer_position_path(window.app_handle())) {
+                if let (Some(parent), Ok(bytes)) = (path.parent(), serde_json::to_vec(&saved)) {
+                    if std::fs::create_dir_all(parent).is_ok() {
+                        let _ = std::fs::write(path, bytes);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn viewer(app: &AppHandle, label: &str, visible: bool) -> tauri::Result<WebviewWindow> {
-    window_builder(app, label, "index.html")
+    let window = window_builder(app, label, "index.html")
         .title("PACSman - DICOM Viewer")
         .inner_size(1440.0, 900.0)
-        .visible(visible)
-        .build()
+        .visible(visible && label != "viewer-1")
+        .build()?;
+    if label == "viewer-1" {
+        restore_viewer_position(&window);
+        if visible {
+            window.show()?;
+        }
+    }
+    Ok(window)
 }
 
 fn viewer_label(label: &str) -> bool {
@@ -144,14 +201,15 @@ fn pacs_take_studies(window: WebviewWindow, app: AppHandle) -> Result<Option<Val
 }
 
 #[tauri::command]
-async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, target: String) -> Result<(), String> {
+async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, target: String, progressive: Option<bool>) -> Result<(), String> {
     let owner = owner_label(&window)?;
     validate_entries(&entries)?;
+    let progressive = progressive.unwrap_or(false);
     let destination = match target.as_str() {
         "new" => {
             let label = format!("viewer-{}", NEXT_VIEWER.fetch_add(1, Ordering::Relaxed));
             let pending = app.state::<PendingStudies>();
-            pending.0.lock().map_err(message)?.insert(label.clone(), json!({ "entries": entries, "append": false }));
+            pending.0.lock().map_err(message)?.insert(label.clone(), json!({ "entries": entries, "append": false, "progressive": progressive }));
             match viewer(&app, &label, false) {
                 Ok(destination) => destination,
                 Err(error) => {
@@ -176,7 +234,7 @@ async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<S
         }
     }
     if target != "new" {
-        app.emit_to(destination.label(), "pacsman-cached-studies", json!({ "entries": entries, "append": target == "add" })).map_err(message)?;
+        app.emit_to(destination.label(), "pacsman-cached-studies", json!({ "entries": entries, "append": target == "add", "progressive": progressive })).map_err(message)?;
     }
     window.hide().map_err(message)?;
     destination.show().map_err(message)?;
@@ -238,8 +296,12 @@ fn main() {
         .manage(GatewayState::default())
         .manage(PendingStudies::default())
         .manage(OpenStudies::default())
+        .manage(LastViewerPosition::default())
         .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, viewer_memory_budget])
         .on_window_event(|window, event| {
+            if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::CloseRequested { .. }) {
+                remember_viewer_position(window, event);
+            }
             if matches!(event, WindowEvent::Destroyed) && viewer_label(window.label()) {
                 let app = window.app_handle().clone();
                 let label = window.label().to_owned();

@@ -14,7 +14,7 @@ function createExportDialog(onChoose) {
         <label><input name="format" type="radio" value="jpeg"> JPEG</label>
         <label><input name="format" type="radio" value="mp4"> MP4</label>
       </fieldset>
-      <label class="export-zip"><input name="zip" type="checkbox"> Create ZIP archive</label>
+      <label class="export-zip"><input name="zip" type="checkbox"> Create a ZIP per patient</label>
       <div class="export-actions">
         <button value="cancel">Cancel</button>
         <button value="export">Choose folder…</button>
