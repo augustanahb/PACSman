@@ -13,10 +13,14 @@ const files = [
 ];
 await mkdir(new URL("./desktop/icons/", output), { recursive: true });
 await Promise.all(files.map(file => copyFile(new URL(file, root), new URL(file, output))));
-await copyFile(new URL("./desktop-bridge.js", import.meta.url), new URL("desktop-bridge.js", output));
+await Promise.all(["desktop-bridge.js", "windows-titlebar.js", "windows-titlebar.css"].map(file =>
+  copyFile(new URL(file, import.meta.url), new URL(file, output))));
 await cp(new URL("./References/", root), new URL("./References/", output), { recursive: true });
 for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html"]) {
   const html = await readFile(new URL(page, root), "utf8");
+  const titlebar = page === "index.html"
+    ? '\n<link rel="stylesheet" href="./windows-titlebar.css">\n<script defer src="./windows-titlebar.js"></script>'
+    : "";
   await writeFile(new URL(page, output),
-    html.replace("</title>", '</title>\n<script defer src="/desktop-bridge.js"></script>'));
+    html.replace("</title>", '</title>\n<script defer src="/desktop-bridge.js"></script>' + titlebar));
 }

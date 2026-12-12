@@ -1,0 +1,59 @@
+.windows-titlebar header {
+  display: grid;
+  grid-template-columns: var(--series-width) minmax(0, 1fr) max-content max-content;
+  grid-template-areas: "study tools references caption";
+  min-height: 46px;
+  user-select: none;
+}
+
+.windows-titlebar .study-menus {
+  grid-area: study;
+  width: auto;
+  display: grid;
+  grid-template-columns: 68px 32px 32px minmax(8px, 1fr) 32px;
+  border-right: 1px solid var(--line);
+  padding: 4px 7px;
+}
+.windows-titlebar .study-menus .app-brand { align-self: stretch; }
+.windows-titlebar .study-menus .open-trigger,
+.windows-titlebar #open-viewer-settings { width: 32px; height: 32px; }
+.windows-titlebar .study-menus .menu .open-trigger { width: auto; }
+.windows-titlebar .toolbar { grid-area: tools; padding: 4px 6px; }
+.windows-titlebar .toolbar button:not(.layout-cells button, #window-preset-options button) { height: 32px; }
+.windows-titlebar .layout-menu summary { height: 32px; }
+.windows-titlebar header .header-actions {
+  grid-area: references;
+  position: static;
+  transform: none;
+  padding-inline: 4px;
+}
+.windows-titlebar .reference-menu summary { min-height: 32px; padding-block: 0; }
+
+.windows-titlebar .window-controls { grid-area: caption; display: flex; align-self: start; }
+.windows-titlebar .window-controls button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 45px;
+  border: 0;
+  border-radius: 0;
+  color: var(--text);
+  background: transparent;
+  padding: 0;
+}
+.windows-titlebar .window-controls button:hover { background: #303030; }
+.windows-titlebar .window-controls [data-action="close"]:hover { background: #c42b1c; color: white; }
+.windows-titlebar .window-controls svg { width: 14px; height: 14px; fill: none; stroke: currentColor; }
+.windows-titlebar .window-controls button:not(.is-maximized) .restore-icon,
+.windows-titlebar .window-controls .is-maximized .maximize-icon { display: none; }
+
+@media (max-width: 1230px) and (min-width: 941px) {
+  .windows-titlebar .toolbar .shortcut-tool small { display: none; }
+  .windows-titlebar .toolbar .shortcut-tool { width: 32px; justify-content: center; }
+}
+@media (max-width: 940px) {
+  .windows-titlebar header {
+    grid-template-columns: minmax(185px, var(--series-width)) 1fr max-content max-content;
+    grid-template-areas: "study . references caption" "tools tools tools tools";
+  }
+}

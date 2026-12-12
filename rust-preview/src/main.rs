@@ -77,7 +77,12 @@ fn remember_viewer_position(window: &tauri::Window, event: &WindowEvent) {
 }
 
 fn viewer(app: &AppHandle, label: &str, visible: bool) -> tauri::Result<WebviewWindow> {
-    let window = window_builder(app, label, "index.html")
+    let builder = window_builder(app, label, "index.html");
+    #[cfg(windows)]
+    let builder = builder
+        .decorations(false)
+        .initialization_script("window.pacsmanWindowsTitlebar = true;");
+    let window = builder
         .title("PACSman - DICOM Viewer")
         .inner_size(1440.0, 900.0)
         .visible(visible && label != "viewer-1")
