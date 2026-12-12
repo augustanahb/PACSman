@@ -2,7 +2,7 @@ name: Build PACSman Rust
 
 on:
   push:
-    branches: [rust-preview]
+    branches: [release-build-027-arm]
   workflow_dispatch:
 
 permissions:
@@ -14,21 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-2025
-            arch: x64
-            target: x86_64-pc-windows-msvc
-            artifact: PACSman-Rust-Windows-x64
-            package: rust-dist/*.exe
-          - runner: macos-26
+          - runner: macos-15
             arch: arm64
             target: aarch64-apple-darwin
             artifact: PACSman-Rust-macOS-Apple-Silicon
             package: rust-preview/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-          - runner: macos-15-intel
-            arch: x64
-            target: x86_64-apple-darwin
-            artifact: PACSman-Rust-macOS-Intel
-            package: rust-preview/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -64,3 +54,4 @@ jobs:
           path: ${{ matrix.package }}
           if-no-files-found: error
           compression-level: 0
+
