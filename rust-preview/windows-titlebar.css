@@ -10,18 +10,18 @@
   grid-area: study;
   width: auto;
   display: grid;
-  grid-template-columns: repeat(3, max-content) minmax(8px, 1fr);
+  grid-template-columns: repeat(3, minmax(max-content, 1fr));
   border-right: 1px solid var(--line);
   padding: 4px 7px;
 }
-.windows-titlebar .study-menus .app-brand { align-self: stretch; }
 .windows-titlebar .study-menus .open-trigger {
-  width: auto;
+  width: 100%;
   height: 32px;
   padding-inline: 4px;
   gap: 4px;
   font-size: 11px;
 }
+.windows-titlebar .study-menus :is(#pacs-menu, #downloads-menu) { width: 100%; }
 .windows-titlebar #open-viewer-settings { width: 32px; height: 32px; }
 .windows-titlebar header:has(.header-actions) .toolbar { grid-area: tools; padding: 4px 6px; }
 .windows-titlebar .toolbar button:not(.layout-cells button, #window-preset-options button) { height: 32px; }
@@ -100,22 +100,23 @@
 
 .windows-titlebar main { position: relative; }
 .windows-titlebar .worklist { position: relative; grid-column: 1; grid-row: 1; }
-.windows-titlebar .sidebar-pin {
+.windows-titlebar .sidebar-pin,
+.windows-titlebar .sidebar-pin[aria-pressed="true"]:enabled {
   position: absolute;
-  inset: 6px 7px auto auto;
+  inset: 9px 9px auto auto;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 1em;
+  height: 1em;
   min-height: 0;
   padding: 0;
-}
-.windows-titlebar .sidebar-pin svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
-.windows-titlebar .sidebar-pin[aria-pressed="true"]:enabled {
+  border: 0;
   color: var(--text);
-  background: var(--control);
-  border-color: #555;
+  background: transparent;
+  font: inherit;
 }
+.windows-titlebar .sidebar-pin::before { content: ""; position: absolute; inset: -5px; }
+.windows-titlebar .sidebar-pin svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
 .windows-titlebar .sidebar-pin[aria-pressed="true"] svg { fill: currentColor; }
 .windows-titlebar .sidebar-pin[aria-pressed="false"] svg { transform: rotate(40deg); }
 .windows-titlebar :is(#patient-name, #study-caption, #study-empty) { padding-right: 31px; }
@@ -147,10 +148,10 @@
   .windows-titlebar .reference-menu summary span { display: none; }
 }
 @media (max-width: 780px) {
+  .windows-titlebar { --series-width: 218px; }
   .windows-titlebar .study-menus .open-trigger { font-size: 10px; }
-  .windows-titlebar header { grid-template-columns: var(--series-width) minmax(0, 1fr) max-content max-content; }
   .windows-titlebar body { height: 100dvh; min-height: 0; }
-  .windows-titlebar main { height: auto; grid-template-columns: min(185px, 34vw) minmax(0, 1fr); }
+  .windows-titlebar main { height: auto; grid-template-columns: var(--series-width) minmax(0, 1fr); }
   .windows-titlebar .worklist { max-height: none; }
   .windows-titlebar .viewer { grid-column: 2; }
   .windows-titlebar .sidebar-unpinned .viewer { grid-column: 1; }

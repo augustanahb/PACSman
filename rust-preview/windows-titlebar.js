@@ -6,16 +6,12 @@ if (window.pacsmanWindowsTitlebar) {
   const studyMenus = header.querySelector(".study-menus");
   const references = header.querySelector(".header-actions");
   const settings = references.querySelector("#open-viewer-settings");
-  const brand = studyMenus.querySelector(".app-brand");
-  brand.replaceChildren();
-  brand.setAttribute("data-tauri-drag-region", "");
-  brand.setAttribute("aria-hidden", "true");
+  studyMenus.querySelector(".app-brand").remove();
   for (const id of ["pacs-menu", "downloads-menu"]) {
     const button = studyMenus.querySelector("#" + id);
     button.append(Object.assign(document.createElement("span"), {textContent: button.getAttribute("aria-label")}));
   }
-  studyMenus.append(brand);
-  references.prepend(settings);
+  references.append(settings);
   header.append(references);
 
   const controls = document.createElement("div");
