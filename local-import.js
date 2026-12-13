@@ -115,7 +115,7 @@ async function readLocalStudies(files, progress = () => {}, onImage = () => {}) 
     }
 
     const fields = {
-      "0020000D": study, "0020000E": series, "00080018": sop,
+      "0020000D": study, "0020000E": series, "00080018": sop, "00080016": data.string("x00080016"),
       "00201209": data.string("x00201209"),
       "00200011": data.string("x00200011"), "00200013": data.string("x00200013"),
       "00081030": data.string("x00081030"), "0008103E": data.string("x0008103e"),
@@ -132,7 +132,7 @@ async function readLocalStudies(files, progress = () => {}, onImage = () => {}) 
       "00280011": data.uint16("x00280011"),
     };
     const item = Object.fromEntries(Object.entries(fields).map(([tag, value]) => [tag, { Value: [value] }]));
-    for (const tag of ["00200032", "00200037", "00280030"]) {
+    for (const tag of ["00200032", "00200037", "00280030", "00281050", "00281051", "00281052", "00281053"]) {
       item[tag] = { Value: data.string("x" + tag)?.split("\\").map(Number) || [] };
     }
     if (!isDisplayImage(item) || studies.get(study)?.has(sop)) {

@@ -454,7 +454,9 @@ function start() {
   let prefetchTimer;
   let prefetching = false;
   let activeSurface = viewport;
-  let preferMpr = preferences.layout === "mpr";
+  let preferMpr = false;
+  let manualSingleLayout;
+  let selectedSeriesWindow;
   let volume;
   const completedVolumes = new Map();
   const mprJobs = new Map();
@@ -504,14 +506,15 @@ function start() {
   const seriesList = byId("series-list");
   const compareSeries = byId("compare-series");
   const comparisonSelection = new Set();
+  let seriesRangeAnchor;
   let liveComparison = false;
 
   function updateComparisonSelection() {
     const count = comparisonSelection.size;
     compareSeries.disabled = !liveComparison && count < 2;
     compareSeries.setAttribute("aria-pressed", String(liveComparison));
-    for (const [group, button] of [...seriesList.querySelectorAll("button")].entries()) {
-      const picked = comparisonSelection.has(group);
+    for (const button of seriesList.querySelectorAll("button[data-series-group]")) {
+      const picked = comparisonSelection.has(Number(button.dataset.seriesGroup));
       button.classList.toggle("is-compare-selected", picked);
       if (picked) button.setAttribute("aria-description", "Selected for comparison");
       else button.removeAttribute("aria-description");
@@ -531,7 +534,6 @@ function start() {
     clearGrid();
     resetMpr();
     gridLayout = "";
-    preferMpr = true;
     activeSurface = viewport;
     updateLayoutChoice();
     series.value = String(group);
@@ -692,7 +694,7 @@ function start() {
     if (fresh) {
       openedLocalStudies.clear();
       gridLayout = "";
-      preferMpr = preferences.layout === "mpr";
+
       clearViewer();
       updateLayoutChoice();
     }
@@ -988,7 +990,6 @@ function start() {
       if (!instances.some(isDisplayImage)) throw Error("This study has no supported images.");
       for (const item of instances) cachedImageSources.set(item, entry.cache);
       gridLayout = "";
-      preferMpr = true;
       clearViewer();
       updateLayoutChoice();
       displaySeries(instances);
@@ -1211,7 +1212,7 @@ function start() {
     if (importing) return;
     openedLocalStudies.clear();
     gridLayout = "";
-    preferMpr = preferences.layout === "mpr";
+
     clearViewer();
     activeSurface = viewport;
     importStatus.textContent = "";
@@ -1220,6 +1221,9 @@ function start() {
   };
 
   function clearViewer() {
+    seriesRangeAnchor = undefined;
+    manualSingleLayout = undefined;
+    preferMpr = false;
     clearMprCache();
     for (const surface of surfaces) setEnhancement(surface, 0);
     measurements.clear();
@@ -1441,7 +1445,13 @@ function start() {
         if (completed) thumb.getContext("2d").drawImage(completed, 0, 0);
         previews.push({ canvas: thumb, items, group: number, completed });
       }
+      button.dataset.seriesGroup = number;
       button.onclick = event => {
+        if (event.shiftKey) {
+          selectSeriesRange(number, event);
+          return;
+        }
+        seriesRangeAnchor = displayedSeriesKey(groups[number][0]);
         if (event.ctrlKey || event.metaKey) {
           const activeGroup = Number(series.value);
           if (!liveComparison && !comparisonSelection.size && number !== activeGroup &&
@@ -1500,7 +1510,7 @@ function start() {
     series.disabled = false;
     stopLiveComparison();
     const first = groups.findIndex(visibleSeries);
-    const best = preferMpr ? groups.findIndex(items =>
+    const best = usesMprByDefault(groups[first]) ? groups.findIndex(items =>
       visibleSeries(items) && (first < 0 || rank(items[0]) === rank(groups[first][0])) && ctGeometry(items)) : -1;
     const firstStack = preferMultiImage ? groups.findIndex(items => items.length > 1 && visibleSeries(items)) : -1;
     series.value = String(preferMultiImage ? (firstStack >= 0 ? firstStack : first) : (best >= 0 ? best : first));
@@ -1532,6 +1542,27 @@ function start() {
       imageStatus.textContent = "Exam Summary series are hidden. Use the View menu to show them.";
     }
     loadThumbnails(previews, ++thumbnailGeneration, gridLayout ? -1 : Number(series.value), firstImage);
+  }
+
+  function selectSeriesRange(number, event) {
+    const shown = [...seriesList.querySelectorAll("button[data-series-group]")]
+      .filter(button => !button.closest("[hidden]"))
+      .map(button => Number(button.dataset.seriesGroup));
+    const target = shown.indexOf(number);
+    let anchor = shown.findIndex(group => displayedSeriesKey(groups[group][0]) === seriesRangeAnchor);
+    if (anchor < 0) anchor = series.value === "" ? target : shown.indexOf(Number(series.value));
+    if (anchor < 0) anchor = target;
+    if (anchor < 0) return;
+
+    seriesRangeAnchor = displayedSeriesKey(groups[shown[anchor]][0]);
+    if (!event.ctrlKey && !event.metaKey) comparisonSelection.clear();
+    const step = anchor <= target ? 1 : -1;
+    for (let i = anchor; i !== target + step; i += step) {
+      if (comparisonSelection.size >= gridSurfaces.length) break;
+      comparisonSelection.add(shown[i]);
+    }
+    updateComparisonSelection();
+    if (liveComparison) applyComparisonSelection();
   }
 
   function patientIdentity(item) {
@@ -1576,6 +1607,10 @@ function start() {
     }
   }
 
+  function usesMprByDefault(items) {
+    return preferences.layout === "auto" && value(items?.[0] ?? {}, "00080060") === "CT";
+  }
+
   function selectSeries(saved) {
     if (series.value === "" || !groups[Number(series.value)]) return;
     if (gridLayout) {
@@ -1585,6 +1620,9 @@ function start() {
     }
     resetMpr();
     const groupItems = groups[Number(series.value)];
+    selectedSeriesWindow = seriesDicomWindow(groupItems);
+    preferMpr = manualSingleLayout ?? usesMprByDefault(groupItems);
+    updateLayoutChoice();
     const retained = preferMpr ? completedVolumes.get(groupItems)?.volume : null;
     const { items, geometry } = retained
       ? { items: retained.geometry.items, geometry: retained.geometry }
@@ -1731,6 +1769,15 @@ function start() {
     reportTools();
   }
 
+  function comparisonStartIndex(state) {
+    const center = Math.floor(gridLength(state) / 2);
+    if (state.view !== "axial" || !state.items[center] || !missingCtRescale(state.items[center])) return center;
+    for (const neighbor of [center - 1, center + 1]) {
+      if (state.items[neighbor] && !missingCtRescale(state.items[neighbor])) return neighbor;
+    }
+    return center;
+  }
+
   function assignComparisonSeries(column, group, retained, saved) {
     if (!groups[group]) return;
     column.revision++;
@@ -1744,6 +1791,7 @@ function start() {
     const geometry = ctGeometry(groups[group]);
     const items = geometry?.items || groups[group].slice().sort((a, b) =>
       Number(value(a, "00200013")) - Number(value(b, "00200013")));
+    column.axialWindow = seriesDicomWindow(items);
     column.frame = value(items[0], "00200052");
     for (const state of column.states) {
       state.revision++;
@@ -1762,7 +1810,7 @@ function start() {
       if (retained) state.view = retained.view;
       state.cutIndex = null;
       state.restoredView = saved?.views[state.view];
-      state.index = savedIndex(saved?.views[state.view], items, gridLength(state), retained?.index ?? Math.floor(gridLength(state) / 2));
+      state.index = savedIndex(saved?.views[state.view], items, gridLength(state), retained?.index ?? comparisonStartIndex(state));
       const surface = state.surface;
       surface.closest(".pane").hidden = state !== column.states[0] && !geometry;
       core.disable(surface);
@@ -2638,10 +2686,32 @@ function start() {
         source: comparisonVolume ? "volume" : cacheLookup === undefined ? "reformat" : cacheLookup ? "cache" : "decode",
         frameWaitMs: ms(started - scheduled), loadMs: ms(decoded - started), superseded: revision !== state.revision });
       if (revision !== state.revision) return;
+      if (column && state.view === "axial") {
+        const item = state.items[position];
+        image = applyCtRescale(image, item);
+        if (missingCtRescale(item) && !image.modalityLUT) {
+          const min = image.minPixelValue;
+          const max = image.maxPixelValue;
+          image = {
+            ...image, slope: 1, intercept: 0, uncalibratedCt: true,
+            windowCenter: (min + max) / 2, windowWidth: Math.max(1, max - min),
+            cachedLut: undefined, voiLUT: undefined,
+          };
+        } else if (!image.voiLUT) {
+          const voi = column.axialWindow ?? dicomWindow(item);
+          if (voi) image = { ...image, ...voi };
+        }
+      }
       state.displayedAxial = paced ? position : null;
       const settings = preserve && (comparison?.byPane.has(state)
         ? comparisonSliceViewport(state.surface, image)
         : core.getImage(state.surface) && core.getViewport(state.surface)) || undefined;
+      if (settings && Boolean(image.uncalibratedCt) !== Boolean(core.getImage(state.surface)?.uncalibratedCt)) {
+        const initial = core.getDefaultViewportForImage(state.surface, image);
+        settings.voi = initial.voi;
+        settings.voiLUT = initial.voiLUT;
+        settings.modalityLUT = initial.modalityLUT;
+      }
       core.displayImage(state.surface, image, settings);
       if (!settings) core.reset(state.surface);
       restoreViewport(state.surface, state.restoredView);
@@ -2954,6 +3024,7 @@ function start() {
       const description = seriesItem && (value(seriesItem, "0008103E") || value(seriesItem, "00181030"));
       count.textContent = (grid ? comparison?.byPane.get(grid)?.oblique : oblique) ? "Oblique"
         : length ? "Slice " + (position + 1) + " / " + length : "";
+      if (grid && core.getImage(grid.surface)?.uncalibratedCt) count.textContent += " · Uncalibrated";
       if (!metadata) {
         patient.textContent = "";
         study.textContent = "";
@@ -3043,10 +3114,14 @@ function start() {
     try {
       const ready = volume || previewVolume;
       const { slab } = thicknessFor(viewport);
-      const image = slab
+      let image = slab
         ? mprSlabImage(volume, "axial", position, projectionMode, slab)
         : ready?.slices[position] ? mprAxialImage(ready, position, stack[position])
         : await core.loadAndCacheImage(stack[position]);
+      if (!slab) image = applyCtRescale(image, stackItems[position]);
+      if (selectedSeriesWindow && !image.voiLUT && !missingCtRescale(stackItems[position])) {
+        image = { ...image, ...selectedSeriesWindow };
+      }
       if (ticket !== generation) return;
       const settings = preserve && core.getImage(viewport) ? core.getViewport(viewport) : undefined;
       core.displayImage(viewport, image, settings);
@@ -3179,7 +3254,8 @@ function start() {
     const visibleSurfaces = gridPanes.has(source.id) ? gridSurfaces : mprSurfaces;
     for (const surface of visibleSurfaces) {
       if (surface !== source && (image.color || surface.closest(".pane").hidden ||
-          !surface.classList.contains("has-image") || core.getImage(surface)?.color)) continue;
+          !surface.classList.contains("has-image") || core.getImage(surface)?.color ||
+          Boolean(image.uncalibratedCt) !== Boolean(core.getImage(surface)?.uncalibratedCt))) continue;
       changeViewport(settings => {
         settings.voi.windowWidth = windowWidth;
         settings.voi.windowCenter = windowCenter;
@@ -3902,7 +3978,7 @@ function start() {
 
   function ellipseHu(surface, ellipse) {
     const image = core.getImage(surface);
-    if (!image || image.color) return null;
+    if (!image || image.color || image.uncalibratedCt) return null;
     const { factor = 1, offsetX = 0, offsetY = 0 } = image.previewGeometry || {};
     const { x, y, rx, ry } = ellipseBounds({
       start: { x: (ellipse.start.x - offsetX) / factor, y: (ellipse.start.y - offsetY) / factor },
@@ -4182,6 +4258,7 @@ function start() {
     clearGrid();
     if (layout === "1x1") {
       gridLayout = "";
+      manualSingleLayout = true;
       preferMpr = true;
       updateLayoutChoice();
       if (selected) {
@@ -4260,7 +4337,8 @@ function start() {
       changeLayout("1x1");
       return;
     }
-    preferMpr = !preferMpr;
+    manualSingleLayout = !preferMpr;
+    preferMpr = manualSingleLayout;
     updateLayoutChoice();
     if (stack.length) {
       if (!preferMpr) {
@@ -4320,10 +4398,6 @@ function start() {
       return;
     }
     preferences = next;
-    if (!groups.length && !importing && !gridLayout) {
-      preferMpr = next.layout === "mpr";
-      updateLayoutChoice();
-    }
     annotationToggle.setAttribute("aria-pressed", next.annotations);
     if (crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
     settings.close();
