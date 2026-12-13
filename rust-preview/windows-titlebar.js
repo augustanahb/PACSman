@@ -9,8 +9,13 @@ if (window.pacsmanWindowsTitlebar) {
   studyMenus.querySelector(".app-brand").remove();
   for (const id of ["pacs-menu", "downloads-menu"]) {
     const button = studyMenus.querySelector("#" + id);
+    if (id === "downloads-menu") {
+      button.setAttribute("aria-label", "Download");
+      button.title = "Download";
+    }
     button.append(Object.assign(document.createElement("span"), {textContent: button.getAttribute("aria-label")}));
   }
+  settings.querySelector("svg").innerHTML = '<circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/>';
   references.append(settings);
   header.append(references);
 
