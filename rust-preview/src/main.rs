@@ -16,6 +16,9 @@ struct PendingStudies(Mutex<HashMap<String, Value>>);
 #[derive(Default)]
 struct OpenStudies(Mutex<HashMap<String, Vec<Study>>>);
 
+#[derive(Default)]
+struct TransferViewers(Mutex<HashMap<String, String>>);
+
 fn window_builder<'a>(app: &'a AppHandle, label: &str, page: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
         .disable_drag_drop_handler()
@@ -206,6 +209,32 @@ fn pacs_take_studies(window: WebviewWindow, app: AppHandle) -> Result<Option<Val
     Ok(app.state::<PendingStudies>().0.lock().map_err(message)?.remove(window.label()))
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+struct TransferProgress {
+    message: String,
+    detail: String,
+    completed: Option<u64>,
+    total: Option<u64>,
+    finished: bool,
+}
+
+#[tauri::command]
+fn pacs_transfer_progress(window: WebviewWindow, app: AppHandle, progress: TransferProgress) -> Result<(), String> {
+    let owner = owner_label(&window)?;
+    if progress.message.len() > 256 || progress.detail.len() > 1024 {
+        return Err("Invalid transfer status.".into());
+    }
+    let target = app.state::<TransferViewers>().0.lock().map_err(message)?
+        .get(window.label()).cloned();
+    if let Some(target) = target.as_deref().filter(|target| *target != owner) {
+        let _ = app.emit_to(target, "pacsman-transfer-progress", &progress);
+    }
+    if progress.finished {
+        app.state::<TransferViewers>().0.lock().map_err(message)?.remove(window.label());
+    }
+    app.emit_to(owner, "pacsman-transfer-progress", &progress).map_err(message)
+}
+
 #[tauri::command]
 async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, target: String, progressive: Option<bool>) -> Result<(), String> {
     let owner = owner_label(&window)?;
@@ -241,6 +270,10 @@ async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<S
     }
     if target != "new" {
         app.emit_to(destination.label(), "pacsman-cached-studies", json!({ "entries": entries, "append": target == "add", "progressive": progressive })).map_err(message)?;
+    }
+    if progressive && target == "new" {
+        app.state::<TransferViewers>().0.lock().map_err(message)?
+            .insert(window.label().into(), destination.label().into());
     }
     window.hide().map_err(message)?;
     destination.show().map_err(message)?;
@@ -302,8 +335,9 @@ fn main() {
         .manage(GatewayState::default())
         .manage(PendingStudies::default())
         .manage(OpenStudies::default())
+        .manage(TransferViewers::default())
         .manage(LastViewerPosition::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, viewer_memory_budget])
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, viewer_memory_budget, pacs_transfer_progress])
         .on_window_event(|window, event| {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::CloseRequested { .. }) {
                 remember_viewer_position(window, event);

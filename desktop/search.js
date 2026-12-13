@@ -14,13 +14,24 @@ async function json(url, options) {
 
 
 let pacsTransferTimer;
+let lastTransferReport = 0;
+let retrievalRunning = false;
+const queuedTransfers = [];
 
-function pacsTransfer(message, details, dismiss = false) {
+function pacsTransfer(message, details, dismiss = false, counts = {}) {
   clearTimeout(pacsTransferTimer);
   const panel = byId("pacs-transfer");
   if (message !== undefined) byId("pacs-transfer-label").textContent = message;
   if (details !== undefined) byId("pacs-transfer-details").textContent = details;
   panel.hidden = false;
+  const now = performance.now();
+  if (dismiss || now - lastTransferReport > 150 || message === "Starting PACS transfer…") {
+    lastTransferReport = now;
+    window.pacsmanDesktop?.reportTransferProgress?.({
+      message: message ?? "", detail: details ?? "", completed: counts.completed ?? null,
+      total: counts.total ?? null, finished: dismiss,
+    }).catch(console.error);
+  }
   if (dismiss) pacsTransferTimer = setTimeout(() => { panel.hidden = true; }, 2200);
 }
 
@@ -45,7 +56,7 @@ const searchResults = createStudyTable(studies, studyColumns(), {
   openSelection: true,
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {
-    if (!searchButton.disabled) searchStudyMenu.show(event, row);
+    searchStudyMenu.show(event, row);
   },
 });
 
@@ -132,13 +143,22 @@ byId("search").addEventListener("submit", async (event) => {
 });
 
 async function retrieveSelected(action, selected = searchResults.selection(), exportOptions = {}) {
-  if (!selected.length || searchButton.disabled) return;
+  if (!selected.length) return;
+  if (retrievalRunning) {
+    queuedTransfers.push({ action, selected: [...selected], exportOptions });
+    status.textContent = "Queued " + queuedTransfers.length + (queuedTransfers.length === 1 ? " action" : " actions") +
+      " for after the current transfer.";
+    return;
+  }
+  if (searchButton.disabled) return;
+  retrievalRunning = true;
   const progressive = window.pacsmanDesktop?.progressivePacs && ["open", "add", "new"].includes(action);
   const target = action === "open" ? "parent" : action;
   let previewOpened = false;
   const pending = new Set(selected);
   const ready = [];
   let lastError;
+  let counts = {};
   setBusy(true);
   status.textContent = "Retrieving selected studies…";
   pacsTransfer("Starting PACS transfer…", "");
@@ -178,11 +198,17 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
           if (!entry) continue;
           const label = `Study ${event.index + 1} / ${selected.length}`;
           if (event.started) {
+            counts = {};
             pacsTransfer(label + " · Contacting PACS…", "");
+          }
+          if (Number.isInteger(event.completed)) {
+            counts = { completed: event.completed, total: event.total };
+            const detail = event.total > 0 ? event.completed + " / " + event.total + " images" : event.completed + " images";
+            pacsTransfer(label + " · Downloading", detail, false, counts);
           }
           if (Number.isFinite(event.received_bytes)) {
             const speed = Number.isFinite(event.bytes_per_second) ? formatTransferBytes(event.bytes_per_second) + "/s" : "—";
-            pacsTransfer(label + " · Downloading", formatTransferBytes(event.received_bytes) + " received · " + speed);
+            pacsTransfer(label + " · Downloading", formatTransferBytes(event.received_bytes) + " received · " + speed, false, counts);
           }
           if (event.error) {
             lastError = event.error;
@@ -218,6 +244,9 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     status.textContent = error.message;
     pacsTransfer("PACS transfer interrupted", error.message, true);
   } finally {
+    retrievalRunning = false;
     setBusy(false);
+    const queued = queuedTransfers.shift();
+    if (queued) void retrieveSelected(queued.action, queued.selected, queued.exportOptions);
   }
 }

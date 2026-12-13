@@ -1090,6 +1090,22 @@ function start() {
     }
   }
 
+  const sidebarTransfer = byId("sidebar-transfer");
+  const sidebarTransferBar = sidebarTransfer.querySelector("progress");
+  let sidebarTransferTimer;
+  window.pacsmanDesktop?.onTransferProgress?.(({ message, detail, completed, total, finished }) => {
+    clearTimeout(sidebarTransferTimer);
+    byId("sidebar-transfer-message").textContent = message;
+    byId("sidebar-transfer-detail").textContent = detail;
+    sidebarTransfer.hidden = false;
+    sidebarTransferBar.hidden = finished;
+    if (total > 0 && completed != null) {
+      sidebarTransferBar.max = total;
+      sidebarTransferBar.value = completed;
+    } else sidebarTransferBar.removeAttribute("value");
+    if (finished) sidebarTransferTimer = setTimeout(() => { sidebarTransfer.hidden = true; }, 3500);
+  })?.catch(console.error);
+
   window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
     try {
       if (progressive) {
@@ -2970,7 +2986,7 @@ function start() {
       const description = seriesItem && (value(seriesItem, "0008103E") || value(seriesItem, "00181030"));
       count.textContent = (grid ? comparison?.byPane.get(grid)?.oblique : oblique) ? "Oblique"
         : length ? "Slice " + (position + 1) + " / " + length : "";
-      if (grid && core.getImage(grid.surface)?.uncalibratedCt) count.textContent += " · Uncalibrated";
+      if (grid && core.getImage(grid.surface)?.uncalibratedCt) count.textContent += " Â· Uncalibrated";
       if (!metadata) {
         patient.textContent = "";
         study.textContent = "";
@@ -3071,6 +3087,15 @@ function start() {
       }
       if (ticket !== generation) return;
       const settings = preserve && core.getImage(viewport) ? core.getViewport(viewport) : undefined;
+      if (settings && ready?.samplingStep > 1) {
+        const prior = core.getImage(viewport);
+        const ratio = image.columnPixelSpacing / prior.columnPixelSpacing;
+        if (Number.isFinite(ratio) && ratio > 0 && ratio !== 1) {
+          settings.scale *= ratio;
+          settings.translation.x /= ratio;
+          settings.translation.y /= ratio;
+        }
+      }
       core.displayImage(viewport, image, settings);
       if (!settings) core.reset(viewport);
       restoreViewport(viewport, saved);
@@ -3404,9 +3429,10 @@ function start() {
   function displayReadyMpr(ready) {
     volume = ready;
     previewVolume = null;
-    mprMessage = "";
+    mprMessage = ready.samplingStep > 1 ? "MPR is using reduced in-plane resolution to fit available memory." : "";
     setPacsMprPlaceholder(false);
     drawMprPanes(false);
+    if (ready.samplingStep > 1) void show(index);
     if (crosshairEnabled) centerCrosshair();
     core.resize(viewport);
     updateControls(!!core.getImage(activeSurface));
@@ -3469,13 +3495,15 @@ function start() {
       return;
     }
     const { group, geometry } = job;
-    const estimate = estimatedMprBytes(geometry);
+    const estimate = Math.min(volumeBudget, estimatedMprBytes(geometry));
     const reserved = reservedMprBytes();
     const retainedBytes = trimRetainedVolumes(estimate + reserved);
     if (group !== active && retainedBytes + reserved + estimate > volumeBudget) return;
 
     runningMprJob = job;
-    job.reservedBytes = estimate;
+    const allowedBytes = Math.max(0, volumeBudget - retainedBytes - reserved);
+    const samplingStep = mprSamplingStep(geometry, allowedBytes);
+    job.reservedBytes = Math.min(allowedBytes, estimate);
     async function waitForPriority() {
       if (!current()) return;
       const next = mprJobs.get(activeMprGroup());
@@ -3511,7 +3539,7 @@ function start() {
               showMprJobProgress(job);
             }
           } else if (visible()) showMprJobProgress(job);
-        }, volumeBudget - retainedBytes - reserved, mprConcurrency, waitForPriority);
+        }, allowedBytes, samplingStep === 1 ? mprConcurrency : 1, waitForPriority, samplingStep);
       if (!current() || !ready) return;
       completedVolumes.set(group, {
         volume: ready,
@@ -4395,7 +4423,12 @@ function start() {
     settingsError.hidden = true;
     settings.showModal();
   };
-  settingsForm.querySelector("[data-cancel]").onclick = () => settings.close();
+  for (const button of settingsForm.querySelectorAll("[data-cancel]")) {
+    button.onclick = () => settings.close();
+  }
+  for (const button of settingsForm.querySelectorAll("[data-settings-section]")) {
+    button.onclick = () => byId("settings-" + button.dataset.settingsSection).scrollIntoView({block: "start"});
+  }
   settingsForm.onsubmit = event => {
     event.preventDefault();
     const data = new FormData(settingsForm);

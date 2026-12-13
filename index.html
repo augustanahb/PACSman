@@ -5,16 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/png" href="./desktop/icons/pacsman.png">
-<link rel="stylesheet" href="./style.css?v=expand-viewports">
+<link rel="stylesheet" href="./style.css?v=0.2.14">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
-<script defer src="./local-import.js?v=0.2.13"></script>
-<script defer src="./mpr.js?v=0.2.13"></script>
+<script defer src="./local-import.js?v=0.2.14"></script>
+<script defer src="./mpr.js?v=0.2.14"></script>
 <script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
-<script defer src="./viewer-preferences.js?v=0.2.13"></script>
-<script defer src="./viewer.js?v=0.2.13"></script>
+<script defer src="./viewer-preferences.js?v=0.2.14"></script>
+<script defer src="./viewer.js?v=0.2.14"></script>
 <script defer src="./reference.js?v=reference-folders"></script>
 </head>
 <body>
@@ -159,15 +159,34 @@
 </header>
 <dialog id="viewer-settings" aria-labelledby="viewer-settings-title">
   <form>
-    <h2 id="viewer-settings-title">Settings</h2>
-    <label>Startup layout
-      <select name="layout"><option value="auto">Automatic (MPR for CT)</option><option value="axial">Axial only</option></select>
-    </label>
-    <label><input type="checkbox" name="crosshair"> Show crosshair</label>
-    <label><input type="checkbox" name="annotations"> Show annotations</label>
-    <label>Default export format
-      <select name="exportFormat"><option value="dicom">DICOM</option><option value="jpeg">JPEG</option><option value="mp4">MP4</option></select>
-    </label>
+    <div class="settings-heading">
+      <h2 id="viewer-settings-title">Settings</h2>
+      <button type="button" data-cancel aria-label="Close settings" title="Close settings">×</button>
+    </div>
+    <nav class="settings-nav" aria-label="Settings categories">
+      <button type="button" data-settings-section="startup">Startup</button>
+      <button type="button" data-settings-section="overlays">Overlays</button>
+      <button type="button" data-settings-section="export">Export</button>
+    </nav>
+    <div class="settings-content">
+      <section id="settings-startup" aria-labelledby="settings-startup-title">
+        <h3 id="settings-startup-title">Startup</h3>
+        <label>Startup layout
+          <select name="layout"><option value="auto">Automatic (MPR for CT)</option><option value="axial">Axial only</option></select>
+        </label>
+      </section>
+      <section id="settings-overlays" aria-labelledby="settings-overlays-title">
+        <h3 id="settings-overlays-title">Overlays</h3>
+        <label><input type="checkbox" name="crosshair"> Show crosshair</label>
+        <label><input type="checkbox" name="annotations"> Show annotations</label>
+      </section>
+      <section id="settings-export" aria-labelledby="settings-export-title">
+        <h3 id="settings-export-title">Export</h3>
+        <label>Default export format
+          <select name="exportFormat"><option value="dicom">DICOM</option><option value="jpeg">JPEG</option><option value="mp4">MP4</option></select>
+        </label>
+      </section>
+    </div>
     <p class="settings-error" role="status" hidden></p>
     <div class="settings-actions"><button type="button" data-cancel>Cancel</button><button type="submit">Save</button></div>
   </form>
@@ -201,6 +220,11 @@
 <ul id="series-list" aria-label="DICOM series"></ul>
 <select id="series" hidden></select>
 </div>
+<section id="sidebar-transfer" aria-label="PACS download progress" hidden>
+  <span id="sidebar-transfer-message" role="status"></span>
+  <progress aria-label="PACS download progress"></progress>
+  <span id="sidebar-transfer-detail"></span>
+</section>
 <p id="import-status" role="status"></p>
 <p id="alignment-status" role="status"></p>
 <button id="download-3d-log" type="button" hidden>Download 3D log</button>
