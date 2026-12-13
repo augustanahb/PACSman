@@ -1609,6 +1609,10 @@ function start() {
     }
   }
 
+  function initialStackIndex(items, center = false) {
+    return center || value(items[0] ?? {}, "00080060") === "MR" ? Math.floor(items.length / 2) : 0;
+  }
+
   function usesMprByDefault(items) {
     return preferences.layout === "auto" && value(items?.[0] ?? {}, "00080060") === "CT";
   }
@@ -1644,7 +1648,7 @@ function start() {
     });
     restoredPlanes = saved?.views;
     const firstImage = show(savedIndex(restoredPlanes?.axial, items, items.length,
-      preferMpr && currentGeometry ? Math.floor(stack.length / 2) : 0), false, restoredPlanes?.axial);
+      initialStackIndex(items, preferMpr && currentGeometry)), false, restoredPlanes?.axial);
     if (preferMpr) prepareMpr();
     return firstImage;
   }
@@ -2546,7 +2550,7 @@ function start() {
     state.items = state.geometry?.items || orderSeries(groups[group]).items;
     if (saved && state.geometry) state.view = saved.primary;
     state.restoredView = saved?.views[state.view];
-    state.index = savedIndex(saved?.views[state.view], state.items, gridLength(state), 0);
+    state.index = savedIndex(saved?.views[state.view], state.items, gridLength(state), initialStackIndex(state.items));
     updateGridLabel(state);
     if (state.surface === activeSurface) {
       series.value = String(group);
@@ -2989,7 +2993,7 @@ function start() {
       const warm = warmGroups.has(group) && !gridLayout && !document.hidden;
       if (completed && !warm) continue;
       const ordered = warm ? orderSeries(items) : null;
-      const item = ordered ? ordered.items[preferMpr && ordered.geometry ? Math.floor(items.length / 2) : 0]
+      const item = ordered ? ordered.items[initialStackIndex(ordered.items, preferMpr && ordered.geometry)]
         : items[Math.floor(items.length / 2)];
       const resource = openImage(item);
       if (warm) warmedSeriesImages.set(item, resource);
