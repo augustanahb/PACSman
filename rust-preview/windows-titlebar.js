@@ -10,7 +10,12 @@ if (window.pacsmanWindowsTitlebar) {
   brand.replaceChildren();
   brand.setAttribute("data-tauri-drag-region", "");
   brand.setAttribute("aria-hidden", "true");
-  studyMenus.append(brand, settings);
+  for (const id of ["pacs-menu", "downloads-menu"]) {
+    const button = studyMenus.querySelector("#" + id);
+    button.append(Object.assign(document.createElement("span"), {textContent: button.getAttribute("aria-label")}));
+  }
+  studyMenus.append(brand);
+  references.prepend(settings);
   header.append(references);
 
   const controls = document.createElement("div");
@@ -177,7 +182,10 @@ function setupSidebar() {
     if (!pinned) pin.blur();
     render(sidebar.matches(":hover"));
   };
-  edge.addEventListener("pointerenter", () => render(true));
+  main.addEventListener("pointermove", event => {
+    if (pinned || !sidebar.inert || event.buttons || event.pointerType !== "mouse") return;
+    if (event.clientX - main.getBoundingClientRect().left < sidebar.offsetWidth / 3) render(true);
+  });
   edge.onclick = () => { render(true); pin.focus(); };
   sidebar.addEventListener("pointerleave", conceal);
   sidebar.addEventListener("focusout", () => queueMicrotask(conceal));
