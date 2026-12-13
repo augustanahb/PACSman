@@ -56,7 +56,8 @@ async function readDesktopZip(file, reserve, accept) {
   const storage = await (window.pacsmanDesktop?.prepareZipStorage?.() ?? navigator.storage.getDirectory());
   const directory = await storage.getDirectoryHandle(crypto.randomUUID(), { create: true });
   let nextFile = 0;
-  let operations = [];
+  const operations = new Map();
+  const writers = new Set();
   let inflatedBytes = 0;
   const unzip = new window.fflate.Unzip(entry => {
     if (entry.name.endsWith("/")) return;
@@ -77,20 +78,19 @@ async function readDesktopZip(file, reserve, accept) {
       const bytes = new Blob(chunks);
       chunks = [];
       buffered = 0;
-      operations.push(async () => {
+      if (!operations.has(name)) operations.set(name, []);
+      operations.get(name).push(async () => {
         handle ??= await directory.getFileHandle(name, { create: true });
-        writer ??= await handle.createWritable();
-        try {
-          if (bytes.size) await writer.write(bytes);
-          if (final) {
-            await writer.close();
-            writer = undefined;
-            if (!await accept(await handle.getFile())) await directory.removeEntry(name);
-          }
-        } catch (error) {
-          await writer?.abort().catch(() => {});
-          throw error;
+        if (!writer) {
+          writer = await handle.createWritable();
+          writers.add(writer);
         }
+        if (bytes.size) await writer.write(bytes);
+        if (!final) return;
+        await writer.close();
+        writers.delete(writer);
+        writer = undefined;
+        return { name, blob: await handle.getFile() };
       });
     };
     entry.start();
@@ -105,11 +105,24 @@ async function readDesktopZip(file, reserve, accept) {
       offset += bytes.length;
       inflatedBytes = 0;
       unzip.push(bytes, offset === file.size);
-      for (const operation of operations) await operation();
-      operations = [];
+      const files = [...operations.values()];
+      operations.clear();
+      for (let start = 0; start < files.length; start += 8) {
+        const batch = await Promise.allSettled(files.slice(start, start + 8).map(async writes => {
+          let completed;
+          for (const write of writes) completed = await write();
+          return completed;
+        }));
+        for (const result of batch) {
+          if (result.status === "rejected") throw result.reason;
+          const completed = result.value;
+          if (completed && !await accept(completed.blob)) await directory.removeEntry(completed.name);
+        }
+      }
       readSize = inflatedBytes > 8 * 1024 * 1024 ? 32768 : Math.min(readSize * 2, maxReadSize);
     }
   } catch (error) {
+    await Promise.allSettled([...writers].map(writer => writer.abort()));
     await storage.removeEntry(directory.name, { recursive: true }).catch(() => {});
     if (error.name === "QuotaExceededError") throw new Error("The ZIP exceeded the available space for temporary DICOM files.");
     throw error;
