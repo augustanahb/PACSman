@@ -467,14 +467,18 @@ function start() {
   let comparisonBudget = 0;
   let maxRetainedVolumes = 3;
   let appliedMemoryBudget;
-  if (desktopMemory) {
-    const refreshCacheBudget = async () => {
+  let decodedBudget = 128 * mib;
+  let budgetRequest;
+  async function refreshCacheBudget() {
+    if (!desktopMemory) return;
+    budgetRequest ??= (async () => {
       try {
         const limit = await desktopMemory();
         if (!Number.isFinite(limit) || limit === appliedMemoryBudget) return;
         appliedMemoryBudget = limit;
         const decoded = Math.max(96, Math.floor(limit / 4));
-        core.imageCache.setMaximumSizeBytes(decoded * mib);
+        decodedBudget = decoded * mib;
+        if (!runningMprJob?.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget);
         volumeBudget = (limit - decoded) * mib;
         comparisonBudget = volumeBudget;
         maxRetainedVolumes = volumeBudget > 768 * mib ? 6 : 3;
@@ -482,7 +486,10 @@ function start() {
       } catch {
         // Keep the previous limits if the desktop memory query fails.
       }
-    };
+    })().finally(() => { budgetRequest = undefined; });
+    await budgetRequest;
+  }
+  if (desktopMemory) {
     setTimeout(refreshCacheBudget, 0);
     setInterval(refreshCacheBudget, 30_000);
   }
@@ -2858,6 +2865,7 @@ function start() {
   // take over at the next slice without discarding the background cursor.
   const seriesPreload = new WeakMap();
   let preloadingSeries = false;
+  let backgroundDecode;
   let preloadSelection;
   let lastSliceRequest = 0;
   if (desktopMemory) setInterval(preloadSeries, 180);
@@ -2870,7 +2878,11 @@ function start() {
              !loading.size && !loadingPanes.size) {
         const active = groups[Number(series.value)];
         if (active !== preloadSelection) {
-          if (active) seriesPreload.delete(active);
+          const activePreload = seriesPreload.get(active);
+          if (activePreload) {
+            activePreload.cursor = 0;
+            activePreload.done = false;
+          }
           preloadSelection = active;
         }
         const candidates = [active, ...groups.filter(group => group !== active)];
@@ -2880,7 +2892,7 @@ function start() {
         let job = seriesPreload.get(group);
         if (!job) {
           const { items, geometry } = orderSeries(group);
-          job = { items, center: preferMpr && geometry ? Math.floor(items.length / 2) : 0, cursor: 0 };
+          job = { items, center: preferMpr && geometry ? Math.floor(items.length / 2) : 0, cursor: 0, cached: new Set() };
           seriesPreload.set(group, job);
         }
         const { items, center } = job;
@@ -2892,8 +2904,11 @@ function start() {
           const item = items[(center + offset) % items.length];
           const id = desktopImageId(item);
           if (core.imageCache.getImageLoadObject(id)) continue;
-          try { await core.loadAndCacheImage(id); }
-          catch { /* Foreground selection can retry a failed decode. */ }
+          job.cached.add(id);
+          backgroundDecode = core.loadAndCacheImage(id);
+          try { await backgroundDecode; }
+          catch { job.cached.delete(id); }
+          finally { backgroundDecode = undefined; }
           break;
         }
         job.done = job.cursor === items.length;
@@ -2903,6 +2918,27 @@ function start() {
       }
     } finally {
       preloadingSeries = false;
+    }
+  }
+
+  function releaseInactivePreloads(active) {
+    const displayed = new Set(core.getEnabledElements()
+      .filter(({ element }) => element.getClientRects().length)
+      .map(({ image }) => image?.imageId));
+    for (const group of groups) {
+      if (group === active) continue;
+      const preload = seriesPreload.get(group);
+      const ids = new Set(preload?.cached);
+      for (const item of group) {
+        const url = desktopStackUrls.get(item);
+        if (url) ids.add("wadouri:" + url);
+      }
+      for (const id of ids) {
+        if (!displayed.has(id) && core.imageCache.getImageLoadObject(id)) {
+          core.imageCache.removeImageLoadObject(id);
+        }
+      }
+      seriesPreload.delete(group);
     }
   }
 
@@ -3495,21 +3531,43 @@ function start() {
       return;
     }
     const { group, geometry } = job;
-    const estimate = Math.min(volumeBudget, estimatedMprBytes(geometry));
+    const fullBytes = estimatedMprBytes(geometry);
+    runningMprJob = job;
+    if (desktopMemory && group === active) {
+      // Finish the in-flight decode. The preloader sees runningMprJob and won't start another.
+      await backgroundDecode?.catch(() => {});
+      if (mprJobs.get(group) === job && activeMprGroup() === group) {
+        releaseInactivePreloads(group);
+        trimRetainedVolumes(fullBytes + reservedMprBytes());
+        await refreshCacheBudget();
+      }
+      if (mprJobs.get(group) !== job || activeMprGroup() !== group) {
+        if (runningMprJob === job) runningMprJob = null;
+        runNextMprJob();
+        return;
+      }
+    }
+    const budget = volumeBudget + (desktopMemory && group === active
+      ? Math.max(0, Math.min(fullBytes - volumeBudget, decodedBudget - 64 * mib)) : 0);
+    const estimate = Math.min(budget, fullBytes);
     const reserved = reservedMprBytes();
     const retainedBytes = trimRetainedVolumes(estimate + reserved);
-    if (group !== active && retainedBytes + reserved + estimate > volumeBudget) return;
+    if (group !== active && retainedBytes + reserved + estimate > budget) {
+      runningMprJob = null;
+      return;
+    }
 
-    runningMprJob = job;
-    const allowedBytes = Math.max(0, volumeBudget - retainedBytes - reserved);
+    const allowedBytes = Math.max(0, budget - retainedBytes - reserved);
     const samplingStep = mprSamplingStep(geometry, allowedBytes);
     job.reservedBytes = Math.min(allowedBytes, estimate);
+    job.borrowedCache = budget - volumeBudget;
+    if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget - job.borrowedCache);
     async function waitForPriority() {
       if (!current()) return;
       const next = mprJobs.get(activeMprGroup());
       if (!next || next === job) return;
       const required = reservedMprBytes() + (next.reservedBytes ?? estimatedMprBytes(next.geometry));
-      if (required > volumeBudget) {
+      if (required > volumeBudget || job.borrowedCache) {
         // Resume from a fresh build if keeping both volumes would exceed the budget.
         mprJobs.set(group, { group, geometry, count: 0, preview: null });
         return;
@@ -3560,6 +3618,7 @@ function start() {
         setLoading("mpr");
       }
       if (current()) mprJobs.delete(group);
+      if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget);
       if (runningMprJob === job) runningMprJob = null;
       runNextMprJob();
     }
@@ -4412,23 +4471,46 @@ function start() {
   }
 
   const settings = byId("viewer-settings");
+  const settingsButton = byId("open-viewer-settings");
   const settingsForm = settings.querySelector("form");
   const settingsError = settings.querySelector(".settings-error");
-  byId("open-viewer-settings").onclick = () => {
+
+  function positionSettings() {
+    const header = settingsButton.closest("header");
+    settings.style.setProperty("--settings-top", header.getBoundingClientRect().bottom + 4 + "px");
+  }
+
+  function closeSettings(focus = false) {
+    settings.hidden = true;
+    settingsButton.setAttribute("aria-expanded", "false");
+    if (focus) settingsButton.focus();
+  }
+
+  settingsButton.onclick = () => {
+    if (!settings.hidden) { closeSettings(); return; }
     for (const [name, value] of Object.entries(preferences)) {
       const field = settingsForm.elements.namedItem(name);
       if (typeof value === "boolean") field.checked = value;
       else field.value = value;
     }
     settingsError.hidden = true;
-    settings.showModal();
+    positionSettings();
+    settings.hidden = false;
+    settingsButton.setAttribute("aria-expanded", "true");
+    settingsForm.querySelector("summary").focus({preventScroll: true});
   };
-  for (const button of settingsForm.querySelectorAll("[data-cancel]")) {
-    button.onclick = () => settings.close();
-  }
-  for (const button of settingsForm.querySelectorAll("[data-settings-section]")) {
-    button.onclick = () => byId("settings-" + button.dataset.settingsSection).scrollIntoView({block: "start"});
-  }
+  settingsForm.querySelector("[data-cancel]").onclick = () => closeSettings(true);
+  settings.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSettings(true);
+    }
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!settings.hidden && !settings.contains(event.target) && !settingsButton.contains(event.target)) closeSettings();
+  });
+  window.addEventListener("resize", () => { if (!settings.hidden) positionSettings(); });
   settingsForm.onsubmit = event => {
     event.preventDefault();
     const data = new FormData(settingsForm);
@@ -4446,7 +4528,7 @@ function start() {
     preferences = next;
     annotationToggle.setAttribute("aria-pressed", next.annotations);
     if (crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
-    settings.close();
+    closeSettings(true);
   };
   function setTool(tool) {
     activeTool = tool;
@@ -4476,7 +4558,7 @@ function start() {
   };
   document.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.repeat || event.ctrlKey || event.altKey || event.metaKey ||
-        event.target.closest?.("input, textarea, select, [contenteditable], dialog")) return;
+        event.target.closest?.("input, textarea, select, [contenteditable], dialog, #viewer-settings")) return;
     const key = event.key.toLowerCase();
     const orientation = { a: "axial", c: "coronal", s: "sagittal" }[key];
     const target = paneMenu?.surface ?? activeSurface;
