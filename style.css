@@ -365,7 +365,8 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #viewer-settings .settings-actions [data-cancel] { color: var(--text); background: transparent; border-color: transparent; }
 #viewer-settings .settings-actions button, #viewer-settings select { min-height: 28px; padding-block: 2px; }
 #viewer-settings [type="submit"] { background: var(--accent); color: #102622; }
-.reference-menu .menu-panel { right: 0; left: auto; width: max-content; padding: .3rem; }
+.header-actions .reference-menu { position: static; }
+.reference-menu .menu-panel { right: 0; left: auto; width: max-content; max-width: calc(100vw - 1rem); padding: .3rem; }
 .toolbar #reference-options button { display: block; width: 100%; padding-inline: .5rem; text-align: left; border-color: transparent; }
 .toolbar #reference-options button:hover, .toolbar #reference-options button[aria-pressed="true"] { border-color: var(--accent); }
 #reference-pane { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-column: 2; grid-row: 1; }

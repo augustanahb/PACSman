@@ -69,7 +69,7 @@ async function readZip(file, reserve, accept) {
     entry.start();
   });
   unzip.register(window.fflate.UnzipInflate);
-  const readSize = 512 * 1024;
+  const readSize = 1024 * 1024;
   for (let offset = 0; offset < file.size; offset += readSize) {
     const chunk = new Uint8Array(await file.slice(offset, offset + readSize).arrayBuffer());
     unzip.push(chunk, offset + chunk.length === file.size);

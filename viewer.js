@@ -800,7 +800,9 @@ function start() {
         preview.className = "series-thumb";
         preview.setAttribute("aria-hidden", "true");
         const caption = document.createElement("div");
-        count.textContent = items.length + (items.length === 1 ? " image read" : " images read");
+        count.textContent = total > items.length ? `${items.length} / ${total} images` :
+            items.length + (items.length === 1 ? (complete ? " image" : " image read") :
+              (complete ? " images" : " images read"));
         caption.append(title, count, bar);
         row.append(preview, caption);
         row.className = "series-import-row";
@@ -1789,8 +1791,7 @@ function start() {
     column.oblique = null;
     column.building = false;
     const geometry = ctGeometry(groups[group]);
-    const items = geometry?.items || groups[group].slice().sort((a, b) =>
-      Number(value(a, "00200013")) - Number(value(b, "00200013")));
+    const items = geometry?.items || orderSeries(groups[group]).items;
     column.axialWindow = seriesDicomWindow(items);
     column.frame = value(items[0], "00200052");
     for (const state of column.states) {
@@ -2542,9 +2543,7 @@ function start() {
     state.group = group;
     state.view = "axial";
     state.geometry = ctGeometry(groups[group]);
-    state.items = state.geometry?.items || groups[group].slice().sort((a, b) =>
-      Number(value(a, "00200013")) - Number(value(b, "00200013")) ||
-      value(a, "00080018").localeCompare(value(b, "00080018")));
+    state.items = state.geometry?.items || orderSeries(groups[group]).items;
     if (saved && state.geometry) state.view = saved.primary;
     state.restoredView = saved?.views[state.view];
     state.index = savedIndex(saved?.views[state.view], state.items, gridLength(state), 0);
@@ -2947,13 +2946,23 @@ function start() {
       "/series/" + value(item, "0020000E") + "/instances/" + value(item, "00080018") + "/file" };
   }
 
+  function orderMrAxial(items) {
+    if (value(items[0], "00080060") !== "MR") return items;
+    const [rx, ry, , cx, cy] = (items[0]["00200037"]?.Value ?? []).map(Number);
+    if (!(Math.abs(rx * cy - ry * cx) >= .5)) return items;
+    const positions = items.map(item => Number(item["00200032"]?.Value?.[2]));
+    if (!positions.every(Number.isFinite) || positions.every(z => z === positions[0])) return items;
+    return items.map((item, i) => ({ item, z: positions[i] }))
+      .sort((a, b) => b.z - a.z).map(({ item }) => item);
+  }
+
   function orderSeries(group) {
     const source = axialGeometry(group);
     const items = source?.items ?? group.slice().sort((a, b) =>
       Number(value(a, "00200013")) - Number(value(b, "00200013")) ||
       value(a, "00080018").localeCompare(value(b, "00080018")));
     const geometry = source && group.every(item => value(item, "00080060") === "CT") ? source : null;
-    return { items, geometry };
+    return { items: orderMrAxial(items), geometry };
   }
 
   function clearWarmedSeries() {
