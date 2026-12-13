@@ -162,6 +162,7 @@ async function queueManagedDownload(selected) {
           name: String(studyField(entry, "00081030")).trim() || "DICOM study",
           patient_name: patientName(entry),
           date: studyDate(entry),
+          total: Number(entry.instances ?? studyField(entry, "00201208")) || undefined,
         })),
       }),
     });

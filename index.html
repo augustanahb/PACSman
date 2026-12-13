@@ -5,16 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/png" href="./desktop/icons/pacsman.png">
-<link rel="stylesheet" href="./style.css?v=0.2.19">
+<link rel="stylesheet" href="./style.css?v=0.2.20">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
-<script defer src="./local-import.js?v=0.2.19"></script>
+<script defer src="./local-import.js?v=0.2.20"></script>
 <script defer src="./mpr.js?v=0.2.14"></script>
 <script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
 <script defer src="./viewer-preferences.js?v=0.2.14"></script>
-<script defer src="./viewer.js?v=0.2.19-mr-browse"></script>
+<script defer src="./viewer.js?v=0.2.20-mr-browse"></script>
 <script defer src="./reference.js?v=reference-folders"></script>
 </head>
 <body>
@@ -220,12 +220,13 @@
 </div>
 <button type="button" id="sidebar-transfer" aria-label="Open Downloads" title="Open Downloads" hidden>
   <strong id="sidebar-transfer-patient"></strong>
-  <span class="sidebar-transfer-row">
-    <span id="sidebar-transfer-message" role="status"></span>
-    <span id="sidebar-transfer-state"></span>
-  </span>
+  <span id="sidebar-transfer-message" role="status"></span>
   <span id="sidebar-transfer-detail"></span>
   <progress aria-label="PACS download progress"></progress>
+  <span class="sidebar-transfer-row">
+    <span id="sidebar-transfer-state"></span>
+    <span id="sidebar-transfer-count"></span>
+  </span>
 </button>
 <p id="import-status" role="status"></p>
 <p id="alignment-status" role="status"></p>

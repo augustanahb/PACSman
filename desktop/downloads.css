@@ -17,6 +17,7 @@ main { overflow: auto; }
 #transfer-table tr:focus-visible { outline: 1px solid #82c5b8; outline-offset: -1px; }
 #transfer-table td:nth-child(4) { max-width: 15rem; overflow: hidden; text-overflow: ellipsis; }
 #transfer-table progress:not([hidden]) { display: block; width: 100%; min-width: 5rem; height: .55rem; accent-color: #98dccd; }
+.transfer-progress-summary { display: flex; justify-content: space-between; gap: .65rem; font-variant-numeric: tabular-nums; }
 #transfer-error { color: #ffae9d; }
 .study-table { width: 100%; border-collapse: collapse; white-space: nowrap; }
 .study-table th { position: sticky; top: 0; background: #222; text-align: left; border: 1px solid #383838; }
@@ -27,6 +28,8 @@ main { overflow: auto; }
 .study-table tbody tr { cursor: default; }
 .study-table tbody tr:hover { background: #222b2a; }
 .study-table tbody tr[aria-selected="true"] { background: #25433e; }
+.study-drag-selection { user-select: none; }
+.study-row-grip { padding-inline-end: .4rem; color: #aaa; cursor: grab; }
 .study-table tr:focus-visible { outline: 1px solid #82c5b8; outline-offset: -1px; }
 footer { border-top: 1px solid #393939; padding: .55rem 1rem; min-height: 2.3rem; overflow-wrap: anywhere; }
 

@@ -23,7 +23,7 @@ function studyColumns(includeDownloadDetails = false) {
   return columns;
 }
 
-function createStudyTable(table, columns, { reorder = false, onSelection = () => {}, onOpen, onContext, openSelection = false } = {}) {
+function createStudyTable(table, columns, { reorder = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false } = {}) {
   const header = table.tHead.rows[0];
   const body = table.tBodies[0];
   const selected = new Set();
@@ -32,6 +32,8 @@ function createStudyTable(table, columns, { reorder = false, onSelection = () =>
   let anchor;
   let sort;
   let dragged;
+  let selectionDrag;
+  let suppressDragClick = false;
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
   function selection() {
@@ -157,8 +159,17 @@ function createStudyTable(table, columns, { reorder = false, onSelection = () =>
         }
       };
       if (!reorder) return;
-      row.draggable = true;
-      row.ondragstart = event => drag({ kind: "row", id }, event);
+      let handle = row;
+      if (dragSelection) {
+        handle = document.createElement("span");
+        handle.className = "study-row-grip";
+        handle.textContent = "⋮⋮";
+        handle.title = "Drag to reorder this study";
+        handle.setAttribute("aria-hidden", "true");
+        row.cells[0].prepend(handle);
+      }
+      handle.draggable = true;
+      handle.ondragstart = event => drag({ kind: "row", id }, event);
       row.ondragover = event => allowDrop("row", id, event);
       row.ondrop = event => {
         if (!canDrop("row", id)) return;
@@ -172,6 +183,43 @@ function createStudyTable(table, columns, { reorder = false, onSelection = () =>
   }
 
   table.addEventListener("dragend", () => { dragged = undefined; });
+  if (dragSelection) {
+    body.classList.add("study-drag-selection");
+    body.addEventListener("pointerdown", event => {
+      suppressDragClick = false;
+      if (event.pointerType !== "mouse" || event.button !== 0 || event.target.closest(".study-row-grip")) return;
+      const row = event.target.closest("tr");
+      if (!row || row.parentElement !== body) return;
+      selectionDrag = {
+        pointer: event.pointerId, start: row.dataset.key, current: row.dataset.key,
+        selected: event.ctrlKey || event.metaKey ? [...selected] : [],
+      };
+    });
+    document.addEventListener("pointermove", event => {
+      if (selectionDrag?.pointer !== event.pointerId || !(event.buttons & 1)) return;
+      const row = document.elementFromPoint(event.clientX, event.clientY)?.closest("tr");
+      if (!row || row.parentElement !== body || row.dataset.key === selectionDrag.current) return;
+      const start = items.findIndex(item => key(item) === selectionDrag.start);
+      const end = items.findIndex(item => key(item) === row.dataset.key);
+      if (start < 0 || end < 0) return;
+      selectionDrag.current = row.dataset.key;
+      anchor = selectionDrag.start;
+      suppressDragClick = true;
+      selected.clear();
+      for (const id of selectionDrag.selected) selected.add(id);
+      for (const item of items.slice(Math.min(start, end), Math.max(start, end) + 1)) selected.add(key(item));
+      paintSelection();
+    });
+    const endSelectionDrag = () => { selectionDrag = undefined; };
+    document.addEventListener("pointerup", endSelectionDrag);
+    document.addEventListener("pointercancel", endSelectionDrag);
+    window.addEventListener("blur", endSelectionDrag);
+    body.addEventListener("click", event => {
+      if (!suppressDragClick) return;
+      suppressDragClick = false;
+      event.stopImmediatePropagation();
+    }, true);
+  }
   return {
     selection,
     setItems(next, preserve = false) {

@@ -1179,11 +1179,14 @@ function start() {
     byId("sidebar-transfer-patient").textContent = patient;
     byId("sidebar-transfer-patient").title = patient;
     byId("sidebar-transfer-state").textContent = state;
+    const knownTotal = total > 0 && total >= (completed ?? 0);
+    byId("sidebar-transfer-count").textContent = completed == null || finished
+      ? "" : knownTotal ? `${completed}/${total}` : `${completed} received`;
     byId("sidebar-transfer-detail").textContent = detail;
     byId("sidebar-transfer-detail").title = detail;
     sidebarTransfer.hidden = false;
     sidebarTransferBar.hidden = Boolean(finished);
-    if (total > 0 && completed != null) {
+    if (knownTotal && completed != null) {
       sidebarTransferBar.max = total;
       sidebarTransferBar.value = completed;
     } else sidebarTransferBar.removeAttribute("value");

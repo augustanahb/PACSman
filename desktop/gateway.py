@@ -14,7 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock, RLock, Thread
+from queue import Empty
+from threading import Event, Lock, RLock, Thread
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -344,22 +345,34 @@ def listener_store(event):
 
 
 def store_received(event, study, stage, receipt):
+    if receipt is not None:
+        with receipt.store_lock:
+            if receipt.stopped.is_set():
+                return 0xA700
+            return record_received(event, study, stage, receipt)
+    return record_received(event, study, stage, receipt)
+
+
+def record_received(event, study, stage, receipt):
     dataset = event.dataset
     status = store_object(dataset, event.file_meta, study, stage)
     if status == 0 and receipt is not None:
-        receipt.record(event.request.DataSet.getbuffer().nbytes)
+        receipt.record(event.request.DataSet.getbuffer().nbytes, str(dataset.SOPInstanceUID))
         receipt.index_image(dataset)
     return status
 
 
 class TransferStats:
-    def __init__(self, progress, index_images=False):
+    def __init__(self, progress, index_images=False, received_instances=None):
         self.progress = progress
         self.lock = Lock()
         self.samples = deque([(time.monotonic(), 0)])
         self.received = 0
         self.last_report = None
+        self.stopped = Event()
+        self.store_lock = Lock()
         self.image_index = {} if index_images else None
+        self.received_instances = received_instances
 
     def index_image(self, dataset):
         with self.lock:
@@ -383,9 +396,11 @@ class TransferStats:
             if self.image_index and len(self.image_index) == count:
                 write_viewer_index(directory, [self.image_index[key] for key in sorted(self.image_index)])
 
-    def record(self, size):
+    def record(self, size, instance=None):
         with self.lock:
             self.received += size
+            if self.received_instances is not None and instance is not None:
+                self.received_instances.add(instance)
             now = time.monotonic()
             if self.last_report is None or now - self.last_report >= .25:
                 self.report(now)
@@ -398,7 +413,10 @@ class TransferStats:
         self.samples.append((now, self.received))
         self.last_report = now
         try:
-            self.progress({"received_bytes": self.received, "bytes_per_second": round(speed)})
+            event = {"received_bytes": self.received, "bytes_per_second": round(speed)}
+            if self.received_instances is not None:
+                event["received_instances"] = len(self.received_instances)
+            self.progress(event)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -486,11 +504,15 @@ def retrieve_get(study, patient, server, stage, progress, receipt, job=None):
         code = None
         progress({"phase": "downloading"})
         for status, _ in assoc.send_c_get(request, model):
+            if receipt.stopped.is_set():
+                raise Problem(409, "Download interrupted.")
             code = getattr(status, "Status", None)
             retrieval_progress(status, progress)
     finally:
-        if assoc.is_established:
+        if assoc.is_established and not receipt.stopped.is_set():
             assoc.release()
+    if receipt.stopped.is_set():
+        raise Problem(409, "Download interrupted.")
     count = count_objects(stage)
     if code != 0 or not count:
         raise Problem(502, f"C-GET did not complete with images (status {status_text(code)}, "
@@ -512,15 +534,18 @@ def retrieve_move(study, patient, server, stage, progress, receipt, job=None):
             code = None
             progress({"phase": "downloading"})
             for status, _ in assoc.send_c_move(identifier(study, patient), local["ae_title"], model):
+                if receipt.stopped.is_set():
+                    raise Problem(409, "Download interrupted.")
                 code = getattr(status, "Status", None)
                 retrieval_progress(status, progress)
         finally:
-            if assoc.is_established:
+            if assoc.is_established and not receipt.stopped.is_set():
                 assoc.release()
+        if receipt.stopped.is_set():
+            raise Problem(409, "Download interrupted.")
         count = count_objects(stage)
         deadline = time.monotonic() + 5
-        while code == 0 and not count and time.monotonic() < deadline:
-            time.sleep(0.25)
+        while code == 0 and not count and time.monotonic() < deadline and not receipt.stopped.wait(.25):
             count = count_objects(stage)
     finally:
         with ACTIVE_LOCK:
@@ -579,10 +604,19 @@ def retrieve(study, patient, server, progress=lambda _: None, temporary=False, j
         transfer = TRANSFERS.get((study, root.name))
         if transfer:
             transfer["stage"] = stage
+    receipt = None
     try:
         run = retrieve_move if server["retrieve"] == "C-MOVE" else retrieve_get
-        receipt = TransferStats(progress, index_images=root == persistent_root)
+        received = {path.stem for path in stage.glob("*/*.dcm")} if job is not None else None
+        receipt = TransferStats(progress, index_images=root == persistent_root, received_instances=received)
+        if job is not None:
+            with DOWNLOAD_LOCK:
+                if job["state"] != "running":
+                    raise Problem(409, "Download interrupted.")
+                job["receipt"] = receipt
         count = run(study, patient, server, stage, progress, receipt, job) if job else run(study, patient, server, stage, progress, receipt)
+        if receipt.stopped.is_set():
+            raise Problem(409, "Download interrupted.")
         receipt.finish()
         receipt.save_index(stage, count)
         with DOWNLOAD_LOCK, TRANSFER_LOCK:
@@ -597,13 +631,34 @@ def retrieve(study, patient, server, progress=lambda _: None, temporary=False, j
         STUDY_DIRS[study] = destination
         return count, root.name
     finally:
+        stage_to_remove = None
         with DOWNLOAD_LOCK, TRANSFER_LOCK:
             if stage.exists() and (not job or job["state"] not in ("pausing", "paused")):
                 if transfer:
                     transfer["stage"] = None
                 if job:
                     job["stage"] = None
-                shutil.rmtree(stage)
+                stage_to_remove = stage
+        if stage_to_remove:
+            if job:
+                discard_download_stage(stage_to_remove, receipt)
+            else:
+                shutil.rmtree(stage_to_remove)
+        elif receipt is not None and receipt.stopped.is_set():
+            # A resumed transfer can reuse the stage after the last write exits.
+            with receipt.store_lock:
+                pass
+
+
+def discard_download_stage(stage, receipt=None):
+    def discard():
+        if receipt is None:
+            shutil.rmtree(stage, ignore_errors=True)
+        else:
+            receipt.stopped.set()
+            with receipt.store_lock:
+                shutil.rmtree(stage, ignore_errors=True)
+    Thread(target=discard, daemon=True).start()
 
 
 def bind_download_association(job, assoc):
@@ -612,6 +667,24 @@ def bind_download_association(job, assoc):
     with DOWNLOAD_LOCK:
         if job["state"] == "running":
             job["association"] = assoc
+            receipt = job["receipt"]
+            get_message = assoc.dimse.get_msg
+
+            def get_until_stopped(block=False):
+                if not block:
+                    return get_message(block=False)
+                deadline = time.monotonic() + assoc.dimse_timeout
+                while not receipt.stopped.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        return assoc.dimse.msg_queue.get(timeout=min(.1, remaining))
+                    except Empty:
+                        continue
+                return None, None
+
+            assoc.dimse.get_msg = get_until_stopped
             return
     assoc.abort(block=False)
     raise Problem(409, "Download interrupted.")
@@ -642,11 +715,13 @@ def queue_downloads(body):
     for entry in entries:
         if not isinstance(entry, dict) or not all(isinstance(entry.get(key, ""), str) for key in ("study", "patient", "patient_name", "name", "date")):
             raise Problem(400, "Invalid study in the download list.")
+        total = entry.get("total")
         jobs.append({
             "id": uuid4().hex, "study": uid(entry.get("study", "")), "patient": entry.get("patient", "")[:64],
             "name": entry.get("name", "")[:160] or "DICOM study",
             "patient_name": entry.get("patient_name", "")[:160], "date": entry.get("date", "")[:16],
-            "server": server, "state": "queued",
+            "server": server, "state": "queued", "completed": 0,
+            "total": total if type(total) is int and 0 < total <= 2147483647 else None,
         })
     with DOWNLOAD_LOCK:
         if len([job for job in DOWNLOAD_JOBS.values() if job["state"] not in ("finished", "failed", "canceled")]) + len(jobs) > 60:
@@ -672,7 +747,11 @@ def run_download_job(job):
         def progress(event):
             with DOWNLOAD_LOCK:
                 if job["state"] == "running":
-                    job.update(event)
+                    if event.get("total"):
+                        job["total"] = event["total"]
+                    if "received_instances" in event:
+                        job.update(completed=event["received_instances"], received_bytes=event["received_bytes"],
+                                   bytes_per_second=event["bytes_per_second"])
 
         try:
             count, _ = retrieve(job["study"], job["patient"], job["server"], progress, job=job)
@@ -687,11 +766,10 @@ def run_download_job(job):
             with DOWNLOAD_LOCK:
                 if job["state"] == "pausing":
                     job["state"] = "paused"
-                elif job["state"] == "canceling":
-                    job["state"] = "canceled"
                 job["seconds"] = job.get("seconds", 0) + time.monotonic() - job.pop("started")
                 job["bytes_per_second"] = 0
                 job.pop("association", None)
+                job.pop("receipt", None)
 
 
 def control_download(body):
@@ -704,7 +782,7 @@ def control_download(body):
                 job["state"] = "canceled"
         for stage in stages:
             if stage:
-                shutil.rmtree(stage, ignore_errors=True)
+                discard_download_stage(stage)
         return {"cleared": len(queued)}
     if not isinstance(id, str) or action not in ("pause", "resume", "cancel"):
         raise Problem(400, "Unknown download action.")
@@ -722,16 +800,19 @@ def control_download(body):
             job["state"] = "pausing" if state == "running" else "paused"
             association_to_abort = job.get("association")
         elif action == "cancel" and state in ("queued", "running", "paused", "failed"):
-            job["state"] = "canceling" if state == "running" else "canceled"
+            job["state"] = "canceled"
+            job["bytes_per_second"] = 0
             association_to_abort = job.get("association")
             if state != "running":
                 stage_to_remove = job.pop("stage", None)
         else:
             raise Problem(409, "That download is no longer in a state for this action.")
+        if action in ("pause", "cancel") and (receipt := job.get("receipt")) is not None:
+            receipt.stopped.set()
     if association_to_abort and association_to_abort.is_established:
         association_to_abort.abort(block=False)
     if stage_to_remove:
-        shutil.rmtree(stage_to_remove, ignore_errors=True)
+        discard_download_stage(stage_to_remove)
     return {"ok": True}
 
 

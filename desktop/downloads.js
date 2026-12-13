@@ -12,6 +12,8 @@ const studyMenu = connectStudyMenu(byId("downloads-study-menu"), action => {
 });
 const table = createStudyTable(byId("downloads"), studyColumns(true), {
   reorder: true,
+  dragSelection: true,
+  openSelection: true,
   onSelection: updateActions,
   onOpen: openStudies,
   onContext(event, row) {
@@ -170,9 +172,13 @@ if (window.pacsmanDesktop?.managedDownloads) {
       const element = transferBody.insertRow();
       const cells = Array.from({length: 6}, () => element.insertCell());
       const label = document.createElement("span");
+      const received = document.createElement("span");
+      const summary = document.createElement("div");
+      summary.className = "transfer-progress-summary";
+      summary.append(label, received);
       const progress = document.createElement("progress");
       progress.setAttribute("aria-label", "Download progress");
-      cells[4].append(label, progress);
+      cells[4].append(progress, summary);
       element.tabIndex = 0;
       element.addEventListener("contextmenu", event => showJobMenu(event, element, job.id));
       element.addEventListener("keydown", event => {
@@ -180,21 +186,24 @@ if (window.pacsmanDesktop?.managedDownloads) {
           showJobMenu(event, element, job.id);
         }
       });
-      row = {element, cells, label, progress};
+      row = {element, cells, label, received, progress};
       rows.set(job.id, row);
     }
     if (row.state !== job.state && menuJob === job.id && !menuElement.hidden) transferMenu.hide();
     row.state = job.state;
-    const {cells, label, progress} = row;
+    const {cells, label, received, progress} = row;
     for (const [index, value] of [job.date, job.patient_name, job.patient_id, job.name].entries()) {
       cells[index].textContent = value || "—";
       cells[index].title = value || "";
     }
-    const count = job.total ? (job.completed ?? 0) + " / " + job.total : job.completed;
-    label.textContent = stateLabels[job.state] + (count ? " · " + count : "");
+    const count = job.completed ?? 0;
+    const knownTotal = job.total > 0 && job.total >= count;
+    label.textContent = stateLabels[job.state];
+    received.textContent = knownTotal ? `${count}/${job.total}` : `${count} received`;
+    received.title = knownTotal ? `${count} of ${job.total} slices received` : `${count} slices received`;
     label.title = job.error || "";
     progress.hidden = !["running", "paused", "pausing"].includes(job.state);
-    if (job.total > 0) {
+    if (knownTotal) {
       progress.max = job.total;
       progress.value = job.completed || 0;
     } else {
