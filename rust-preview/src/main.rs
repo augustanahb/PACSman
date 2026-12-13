@@ -81,6 +81,7 @@ fn viewer(app: &AppHandle, label: &str, visible: bool) -> tauri::Result<WebviewW
     #[cfg(windows)]
     let builder = builder
         .decorations(false)
+        .min_inner_size(500.0, 350.0)
         .initialization_script("window.pacsmanWindowsTitlebar = true;");
     let window = builder
         .title("PACSman - DICOM Viewer")

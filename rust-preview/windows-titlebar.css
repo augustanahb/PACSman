@@ -18,7 +18,7 @@
 .windows-titlebar .study-menus .open-trigger,
 .windows-titlebar #open-viewer-settings { width: 32px; height: 32px; }
 .windows-titlebar .study-menus .menu .open-trigger { width: auto; }
-.windows-titlebar .toolbar { grid-area: tools; padding: 4px 6px; }
+.windows-titlebar header:has(.header-actions) .toolbar { grid-area: tools; padding: 4px 6px; }
 .windows-titlebar .toolbar button:not(.layout-cells button, #window-preset-options button) { height: 32px; }
 .windows-titlebar .layout-menu summary { height: 32px; }
 .windows-titlebar header .header-actions {
@@ -47,13 +47,99 @@
 .windows-titlebar .window-controls button:not(.is-maximized) .restore-icon,
 .windows-titlebar .window-controls .is-maximized .maximize-icon { display: none; }
 
-@media (max-width: 1230px) and (min-width: 941px) {
-  .windows-titlebar .toolbar .shortcut-tool small { display: none; }
-  .windows-titlebar .toolbar .shortcut-tool { width: 32px; justify-content: center; }
+
+.windows-titlebar .toolbar {
+  flex-wrap: nowrap;
+  justify-content: safe center;
+  min-width: 0;
 }
-@media (max-width: 940px) {
-  .windows-titlebar header {
-    grid-template-columns: minmax(185px, var(--series-width)) 1fr max-content max-content;
-    grid-template-areas: "study . references caption" "tools tools tools tools";
-  }
+.windows-titlebar .toolbar > :not([hidden]),
+.windows-titlebar .toolbar .tool-group > :not([hidden]) { flex: none; }
+.windows-titlebar .toolbar .empty-tool-group { display: none; }
+.windows-titlebar .toolbar:has(.empty-tool-group.display-controls) .toolbar-end { margin-left: 0; }
+.windows-titlebar .compact-tools .tool-group > .shortcut-tool,
+.windows-titlebar .compact-tools .tool-group .ruler-control > button { width: 32px; justify-content: center; }
+.windows-titlebar .compact-tools .tool-group .shortcut-tool small,
+.windows-titlebar .compact-tools .window-preset-label,
+.windows-titlebar .compact-tools .layout-menu summary > span:last-child { display: none; }
+.windows-titlebar .compact-tools .layout-menu summary { width: 32px; justify-content: center; box-sizing: border-box; }
+
+.windows-titlebar .more-tools summary {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  background: var(--control);
+}
+.windows-titlebar .more-tools summary svg { width: 16px; height: 16px; fill: currentColor; }
+.windows-titlebar .more-tools-panel {
+  display: grid;
+  gap: 4px;
+  left: auto;
+  right: 0;
+  width: 172px;
+  padding: 5px;
+  overflow: visible;
+}
+.windows-titlebar .more-tools-panel > button,
+.windows-titlebar .more-tools-panel .ruler-control > button,
+.windows-titlebar .more-tools-panel #window-preset { width: 100%; }
+.windows-titlebar .more-tools-panel :is(#ruler-options, #window-preset-options) {
+  top: 0;
+  left: auto;
+  right: calc(100% + 5px);
+}
+
+.windows-titlebar main { position: relative; }
+.windows-titlebar .worklist { position: relative; grid-column: 1; grid-row: 1; }
+.windows-titlebar .sidebar-pin {
+  position: absolute;
+  inset: 6px 7px auto auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+}
+.windows-titlebar .sidebar-pin svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.windows-titlebar .sidebar-pin[aria-pressed="false"] svg { transform: rotate(40deg); }
+.windows-titlebar :is(#patient-name, #study-caption, #study-empty) { padding-right: 31px; }
+.windows-titlebar main.sidebar-unpinned { grid-template-columns: minmax(0, 1fr); }
+.windows-titlebar .sidebar-unpinned .worklist {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 4;
+  width: var(--series-width);
+  box-sizing: border-box;
+  visibility: hidden;
+  transform: translateX(-100%);
+}
+.windows-titlebar .sidebar-revealed .worklist { visibility: visible; transform: none; box-shadow: 5px 0 18px #000a; }
+.windows-titlebar .sidebar-edge {
+  position: absolute;
+  z-index: 3;
+  inset: 0 auto 0 0;
+  width: 6px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.windows-titlebar .sidebar-edge:focus-visible { background: var(--accent); }
+@media (max-width: 1000px) {
+  .windows-titlebar .reference-menu summary { width: 32px; justify-content: center; padding: 0; box-sizing: border-box; }
+  .windows-titlebar .reference-menu summary span { display: none; }
+}
+@media (max-width: 780px) {
+  .windows-titlebar header { grid-template-columns: 205px minmax(0, 1fr) max-content max-content; }
+  .windows-titlebar body { height: 100dvh; min-height: 0; }
+  .windows-titlebar main { height: auto; grid-template-columns: min(185px, 34vw) minmax(0, 1fr); }
+  .windows-titlebar .worklist { max-height: none; }
+  .windows-titlebar .viewer { grid-column: 2; }
+  .windows-titlebar .sidebar-unpinned .viewer { grid-column: 1; }
 }
