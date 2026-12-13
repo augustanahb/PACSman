@@ -4383,23 +4383,47 @@ function start() {
   }
 
   const settings = byId("viewer-settings");
+  const settingsButton = byId("open-viewer-settings");
   const settingsForm = settings.querySelector("form");
   const settingsError = settings.querySelector(".settings-error");
-  byId("open-viewer-settings").onclick = () => {
+
+  function positionSettings() {
+    const button = settingsButton.getBoundingClientRect();
+    settings.style.setProperty("--settings-right", Math.max(8, innerWidth - button.right) + "px");
+    settings.style.setProperty("--settings-top", button.bottom + 5 + "px");
+  }
+
+  function closeSettings(focus = false) {
+    settings.hidden = true;
+    settingsButton.setAttribute("aria-expanded", "false");
+    if (focus) settingsButton.focus();
+  }
+
+  settingsButton.onclick = () => {
+    if (!settings.hidden) { closeSettings(); return; }
     for (const [name, value] of Object.entries(preferences)) {
       const field = settingsForm.elements.namedItem(name);
       if (typeof value === "boolean") field.checked = value;
       else field.value = value;
     }
     settingsError.hidden = true;
-    settings.showModal();
+    positionSettings();
+    settings.hidden = false;
+    settingsButton.setAttribute("aria-expanded", "true");
+    settingsForm.querySelector("summary").focus({preventScroll: true});
   };
-  for (const button of settingsForm.querySelectorAll("[data-cancel]")) {
-    button.onclick = () => settings.close();
-  }
-  for (const button of settingsForm.querySelectorAll("[data-settings-section]")) {
-    button.onclick = () => byId("settings-" + button.dataset.settingsSection).scrollIntoView({block: "start"});
-  }
+  settingsForm.querySelector("[data-cancel]").onclick = () => closeSettings(true);
+  settings.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSettings(true);
+    }
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!settings.hidden && !settings.contains(event.target) && !settingsButton.contains(event.target)) closeSettings();
+  });
+  window.addEventListener("resize", () => { if (!settings.hidden) positionSettings(); });
   settingsForm.onsubmit = event => {
     event.preventDefault();
     const data = new FormData(settingsForm);
@@ -4417,7 +4441,7 @@ function start() {
     preferences = next;
     annotationToggle.setAttribute("aria-pressed", next.annotations);
     if (crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
-    settings.close();
+    closeSettings(true);
   };
   function setTool(tool) {
     activeTool = tool;
@@ -4447,7 +4471,7 @@ function start() {
   };
   document.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.repeat || event.ctrlKey || event.altKey || event.metaKey ||
-        event.target.closest?.("input, textarea, select, [contenteditable], dialog")) return;
+        event.target.closest?.("input, textarea, select, [contenteditable], dialog, #viewer-settings")) return;
     const key = event.key.toLowerCase();
     const orientation = { a: "axial", c: "coronal", s: "sagittal" }[key];
     const target = paneMenu?.surface ?? activeSurface;

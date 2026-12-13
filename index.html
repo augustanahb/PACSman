@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
-<link rel="icon" type="image/svg+xml" href="./pacsman-icon.svg">
-<link rel="stylesheet" href="./style.css?v=0.2.14">
+<link rel="icon" type="image/png" href="./favicon.png?v=hand-film">
+<link rel="icon" type="image/svg+xml" href="./pacsman-icon.svg?v=hand-film">
+<link rel="stylesheet" href="./style.css?v=0.2.15">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
@@ -14,7 +15,7 @@
 <script defer src="./mpr.js?v=0.2.14"></script>
 <script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
 <script defer src="./viewer-preferences.js?v=0.2.14"></script>
-<script defer src="./viewer.js?v=0.2.14"></script>
+<script defer src="./viewer.js?v=0.2.15"></script>
 <script defer src="./reference.js?v=reference-folders"></script>
 </head>
 <body>
@@ -195,40 +196,37 @@
       <button type="button" data-reference="hounsfield" aria-controls="reference-pane" aria-pressed="false">Hounsfield scale</button>
     </div>
   </details>
-    <button id="open-viewer-settings" type="button" aria-label="Settings" aria-haspopup="dialog" title="Settings">
+    <button id="open-viewer-settings" type="button" aria-label="Settings" aria-controls="viewer-settings" aria-expanded="false" title="Settings">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.25a3.25 3.25 0 1 0 0-6.5 3.25 3.25 0 0 0 0 6.5zM19.5 12l1.5-1.5-2-3.5-2 .5-1.75-1L15 4.5h-4l-.25 2-1.75 1L7 7l-2 3.5L6.5 12 5 13.5 7 17l2-.5 1.75 1 .25 2h4l.25-2 1.75-1 2 .5 2-3.5z"/></svg>
     </button>
   </div>
 </div>
 </div>
 </header>
-<dialog id="viewer-settings" aria-labelledby="viewer-settings-title">
-      <form>
-        <div class="settings-heading">
-          <h2 id="viewer-settings-title">Settings</h2>
-          <button type="button" data-cancel aria-label="Close settings" title="Close settings">×</button>
-        </div>
-        <nav class="settings-nav" aria-label="Settings categories">
-          <button type="button" data-settings-section="startup">Startup</button>
-      <button type="button" data-settings-section="overlays">Overlays</button>
-        </nav>
-        <div class="settings-content">
-          <section id="settings-startup" aria-labelledby="settings-startup-title">
-        <h3 id="settings-startup-title">Startup</h3>
+<section id="viewer-settings" aria-labelledby="viewer-settings-title" hidden>
+  <form>
+    <h2 id="viewer-settings-title">Settings</h2>
+    <div class="settings-groups">
+      <details>
+        <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v13H3zM8 21h8M12 18v3"/></svg>Startup</summary>
+        <div class="settings-fields">
         <label>Startup layout
           <select name="layout"><option value="auto">Automatic (MPR for CT)</option><option value="axial">Axial only</option></select>
         </label>
-      </section>
-      <section id="settings-overlays" aria-labelledby="settings-overlays-title">
-        <h3 id="settings-overlays-title">Overlays</h3>
+        </div>
+      </details>
+      <details>
+        <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 12 9-7 9 7-9 7z"/><circle cx="12" cy="12" r="2.5"/></svg>Overlays</summary>
+        <div class="settings-fields">
         <label><input type="checkbox" name="crosshair"> Show crosshair</label>
         <label><input type="checkbox" name="annotations"> Show annotations</label>
-      </section>
         </div>
-        <p class="settings-error" role="status" hidden></p>
+      </details>
+    </div>
+    <p class="settings-error" role="status" hidden></p>
     <div class="settings-actions"><button type="button" data-cancel>Cancel</button><button type="submit">Save</button></div>
   </form>
-</dialog>
+</section>
 <main>
 <section class="worklist" aria-label="Studies and series">
 <p id="study-empty">No studies open</p>
