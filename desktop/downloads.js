@@ -77,7 +77,7 @@ const chooseExport = createExportDialog(async (selected, options) => {
   busy = true;
   updateActions();
   try {
-    status.textContent = "Exporting selected studies…";
+    status.textContent = "Exporting selected studiesâ€¦";
     const result = await window.pacsmanDesktop.exportStudies(selected, options.zip, options.format);
     status.textContent = exportStatus(result, options.format);
   } catch (error) { status.textContent = error.message; }
@@ -122,6 +122,44 @@ if (window.pacsmanDesktop?.managedDownloads) {
     return (value / 1024 ** 2).toFixed(1) + " MB";
   }
 
+  let menuJob;
+  const menuElement = byId("transfer-menu");
+  const transferMenu = connectStudyMenu(menuElement, async action => {
+    const id = menuJob;
+    pendingActions.add(id);
+    showTransferError();
+    try {
+      await request("/api/download-jobs/control", {id, action});
+      if (action === "resume") {
+        await window.pacsmanDesktop.reportTransferProgress({
+          message: "Download queued", detail: "", finished: false, managed: true,
+        });
+      }
+    } catch (error) {
+      showTransferError(error.message);
+    } finally {
+      pendingActions.delete(id);
+      await pollTransfers();
+    }
+  });
+
+  function showJobMenu(event, row, id) {
+    event.preventDefault();
+    transferMenu.hide();
+    const allowed = {
+      pause: ["queued", "running"],
+      resume: ["paused", "failed"],
+      cancel: ["queued", "running", "paused", "failed"],
+    };
+    const state = rows.get(id)?.state;
+    if (pendingActions.has(id) || !Object.values(allowed).some(states => states.includes(state))) return;
+    for (const button of menuElement.querySelectorAll("button")) {
+      button.disabled = !allowed[button.dataset.action].includes(state);
+    }
+    menuJob = id;
+    transferMenu.show(event.type === "contextmenu" ? event : null, row);
+  }
+
   function renderJob(job) {
     let row = rows.get(job.id);
     if (!row) {
@@ -130,37 +168,24 @@ if (window.pacsmanDesktop?.managedDownloads) {
       const label = document.createElement("span");
       const progress = document.createElement("progress");
       progress.setAttribute("aria-label", "Download progress");
-      cells[1].append(label, progress);
-      const buttons = {};
-      for (const action of ["pause", "resume", "cancel"]) {
-        const button = document.createElement("button");
-        button.textContent = action[0].toUpperCase() + action.slice(1);
-        button.addEventListener("click", async () => {
-          pendingActions.add(job.id);
-          Object.values(buttons).forEach(button => { button.disabled = true; });
-          showTransferError();
-          try {
-            await request("/api/download-jobs/control", {id: job.id, action});
-            if (action === "resume") {
-              await window.pacsmanDesktop.reportTransferProgress({
-                message: "Download queued", detail: "", finished: false, managed: true,
-              });
-            }
-          } catch (error) {
-            showTransferError(error.message);
-          } finally {
-            pendingActions.delete(job.id);
-            await pollTransfers();
-          }
-        });
-        buttons[action] = button;
-        cells[5].append(button);
-      }
-      row = {element, cells, label, progress, buttons};
+      cells[4].append(label, progress);
+      element.tabIndex = 0;
+      element.addEventListener("contextmenu", event => showJobMenu(event, element, job.id));
+      element.addEventListener("keydown", event => {
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+          showJobMenu(event, element, job.id);
+        }
+      });
+      row = {element, cells, label, progress};
       rows.set(job.id, row);
     }
-    const {cells, label, progress, buttons} = row;
-    cells[0].textContent = [job.name, job.date].filter(Boolean).join(" · ");
+    if (row.state !== job.state && menuJob === job.id && !menuElement.hidden) transferMenu.hide();
+    row.state = job.state;
+    const {cells, label, progress} = row;
+    for (const [index, value] of [job.date, job.patient_name, job.patient_id, job.name].entries()) {
+      cells[index].textContent = value || "—";
+      cells[index].title = value || "";
+    }
     const count = job.total ? (job.completed ?? 0) + " / " + job.total : job.completed;
     label.textContent = stateLabels[job.state] + (count ? " · " + count : "");
     label.title = job.error || "";
@@ -171,14 +196,8 @@ if (window.pacsmanDesktop?.managedDownloads) {
     } else {
       progress.removeAttribute("value");
     }
-    cells[2].textContent = Math.floor(job.seconds / 60) + ":" + String(job.seconds % 60).padStart(2, "0");
-    cells[3].textContent = formatBytes(job.received_bytes);
-    cells[4].textContent = job.state === "running" && job.bytes_per_second != null
+    cells[5].textContent = job.state === "running" && job.bytes_per_second != null
       ? formatBytes(job.bytes_per_second) + "/s" : "—";
-    const pending = pendingActions.has(job.id);
-    buttons.pause.disabled = pending || !["queued", "running"].includes(job.state);
-    buttons.resume.disabled = pending || !["paused", "failed"].includes(job.state);
-    buttons.cancel.disabled = pending || !["queued", "running", "paused", "failed"].includes(job.state);
   }
 
   async function pollTransfers() {
@@ -189,6 +208,7 @@ if (window.pacsmanDesktop?.managedDownloads) {
       const ids = new Set(jobs.map(job => job.id));
       for (const [id, row] of rows) {
         if (ids.has(id)) continue;
+        if (menuJob === id) transferMenu.hide();
         row.element.remove();
         rows.delete(id);
       }

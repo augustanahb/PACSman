@@ -66,6 +66,28 @@ if (!window.cornerstone || !window.dicomParser || !loader) {
 
 function start() {
   const core = window.cornerstone;
+  const archivedItems = new Map();
+  const archiveIds = new WeakMap();
+  const releaseArchiveId = new FinalizationRegistry(id => archivedItems.delete(id));
+  function loadSliceImage(id) {
+    if (!id.startsWith("pacsman-zip:")) return loader.wadouri.loadImage(id);
+    const item = archivedItems.get(id)?.deref();
+    return { promise: (async () => {
+      if (!item) throw new Error("The ZIP study is closed.");
+      const url = URL.createObjectURL(await item.archiveRead());
+      let load;
+      try {
+        load = loader.wadouri.loadImage("wadouri:" + url);
+        const image = await load.promise;
+        image.imageId = id;
+        return image;
+      } finally {
+        load?.decache?.();
+        URL.revokeObjectURL(url);
+      }
+    })() };
+  }
+  core.registerImageLoader("pacsman-zip", loadSliceImage);
   let preferences = viewerPreferences.read();
   const desktopMemory = window.pacsmanDesktop?.memoryBudget;
   const mib = 1024 * 1024;
@@ -189,7 +211,7 @@ function start() {
         if (!series.source) {
           const resources = series.geometry.items.map(openImage);
           try {
-            series.source = await readMprVolume(loader.wadouri.loadImage, series.geometry,
+            series.source = await readMprVolume(loadSliceImage, series.geometry,
               resources.map(resource => resource.id), current, (done, total) => {
                 if (current()) status.textContent = "Preparing 3D volume… " + done + " / " + total;
               }, volumeBudget);
@@ -1110,9 +1132,13 @@ function start() {
   const sidebarTransfer = byId("sidebar-transfer");
   const sidebarTransferBar = sidebarTransfer.querySelector("progress");
   let sidebarTransferTimer;
-  function showSidebarTransfer({ message, detail, completed, total, finished }) {
+  function showSidebarTransfer({ message, detail, completed, total, finished, patient = "", state = "" }) {
     clearTimeout(sidebarTransferTimer);
     byId("sidebar-transfer-message").textContent = message;
+    byId("sidebar-transfer-message").title = message;
+    byId("sidebar-transfer-patient").textContent = patient;
+    byId("sidebar-transfer-patient").title = patient;
+    byId("sidebar-transfer-state").textContent = state;
     byId("sidebar-transfer-detail").textContent = detail;
     byId("sidebar-transfer-detail").title = detail;
     sidebarTransfer.hidden = false;
@@ -1141,8 +1167,10 @@ function start() {
           break;
         }
         showSidebarTransfer({
-          message: current.name + " · " + (current.state === "running" ? "Downloading" : current.state),
-          detail: current.total > 0 ? `${current.completed ?? 0} / ${current.total} images` : "",
+          message: current.name,
+          patient: [current.patient_name, current.patient_id].filter(Boolean).join(" "),
+          state: current.state === "running" ? "Downloading" : current.state,
+          detail: current.date ?? "",
           completed: current.completed, total: current.total, finished: false,
         });
         await new Promise(resolve => setTimeout(resolve, 750));
@@ -1809,7 +1837,7 @@ function start() {
     };
     progress(0, resources.length);
     try {
-      const ready = await readMprVolume(loader.wadouri.loadImage, geometry, resources.map(resource => resource.id),
+      const ready = await readMprVolume(loadSliceImage, geometry, resources.map(resource => resource.id),
         current, progress, budget, axialOnly ? 1 : Math.max(1, Math.floor(mprConcurrency / comparison.columns.length)));
       if (current()) column.volume = ready;
     } catch {
@@ -1886,7 +1914,7 @@ function start() {
       if (!current()) return;
       const resources = axial.items.map(openImage);
       try {
-        const cuts = await readComparisonCuts(loader.wadouri.loadImage, axial.geometry, resources.map(item => item.id),
+        const cuts = await readComparisonCuts(loadSliceImage, axial.geometry, resources.map(item => item.id),
           [...batch.values()], current, (done, total) => waiting.forEach(({ state }) =>
             setGridLoading(state, "Preparing reformat…", done, total)));
         if (!cuts || !current()) return;
@@ -1967,7 +1995,7 @@ function start() {
     for (let z = 0; z < nz; z++) {
       if (!current()) return null;
       const resource = openImage(state.items[lower[2] + z * steps[2]]);
-      const load = loader.wadouri.loadImage(resource.id);
+      const load = loadSliceImage(resource.id);
       try {
         const image = await load.promise;
         if (!current()) return null;
@@ -2721,7 +2749,7 @@ function start() {
     request.promise = (async () => {
       setGridLoading(state, "Preparing reformat…", 0, resources.length);
       try {
-        const data = await readMprVolume(loader.wadouri.loadImage, state.geometry, resources.map(resource => resource.id),
+        const data = await readMprVolume(loadSliceImage, state.geometry, resources.map(resource => resource.id),
           current, (count, total) => {
             request.count = count;
             for (const [pane, pending] of request.panes) {
@@ -2882,6 +2910,16 @@ function start() {
   });
 
   function openImage(item) {
+    if (item.archiveRead) {
+      let id = archiveIds.get(item);
+      if (!id) {
+        id = "pacsman-zip:" + crypto.randomUUID();
+        archiveIds.set(item, id);
+        archivedItems.set(id, new WeakRef(item));
+        releaseArchiveId.register(item, id);
+      }
+      return { id };
+    }
     if (item.blob) {
       const url = URL.createObjectURL(item.blob);
       return { id: "wadouri:" + url, url };
@@ -3644,7 +3682,7 @@ function start() {
     const resources = geometry.items.map(item => desktopMemory ? { id: desktopImageId(item) } : openImage(item));
     const loadSlice = id => {
       const cached = desktopMemory && core.imageCache.getImageLoadObject(id);
-      return cached ? { promise: cached.promise } : loader.wadouri.loadImage(id);
+      return cached ? { promise: cached.promise } : loadSliceImage(id);
     };
     try {
       if (visible()) showMprJobProgress(job);

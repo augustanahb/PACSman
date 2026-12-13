@@ -24,23 +24,28 @@
   </div>
 </header>
 <main>
-  <section id="transfers" hidden aria-labelledby="transfers-title">
-    <div class="transfer-heading">
-      <h2 id="transfers-title">PACS transfers</h2>
-      <button id="clear-transfer-queue" disabled>Clear download queue</button>
-    </div>
-    <p id="transfers-empty">No transfers in this session.</p>
-    <table id="transfer-table" hidden aria-labelledby="transfers-title">
-      <thead><tr><th>Study</th><th>Progress</th><th>Elapsed</th><th>Transferred</th><th>Speed</th><th>Actions</th></tr></thead>
-      <tbody></tbody>
-    </table>
-    <p id="transfer-error" role="status" hidden></p>
-  </section>
   <table id="downloads" class="study-table" aria-label="Downloaded studies">
     <thead><tr></tr></thead><tbody></tbody>
   </table>
 </main>
-<div id="downloads-study-menu" role="group" aria-label="Selected study actions" hidden>
+  <section id="transfers" hidden aria-labelledby="transfers-title">
+    <div class="transfer-heading">
+      <h2 id="transfers-title">PACS transfers</h2>
+      <button id="clear-transfer-queue" title="Clear waiting downloads" disabled>Clear</button>
+    </div>
+    <p id="transfers-empty">No transfers in this session.</p>
+    <table id="transfer-table" hidden aria-labelledby="transfers-title">
+      <thead><tr><th>Study date</th><th>Patient Name</th><th>Patient ID</th><th>Study</th><th>Progress</th><th>Speed</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p id="transfer-error" role="status" hidden></p>
+  </section>
+<div id="transfer-menu" class="downloads-context-menu" role="group" aria-label="Transfer actions" hidden>
+  <button type="button" data-action="pause">Pause</button>
+  <button type="button" data-action="resume">Resume</button>
+  <button type="button" data-action="cancel">Cancel</button>
+</div>
+<div id="downloads-study-menu" class="downloads-context-menu" role="group" aria-label="Selected study actions" hidden>
   <button type="button" data-action="open">Open</button>
   <button type="button" data-action="new">Open in a new window</button>
   <button type="button" data-action="add">Add to the active window</button>

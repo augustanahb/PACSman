@@ -198,7 +198,7 @@ function createStudyTable(table, columns, { reorder = false, onSelection = () =>
 }
 
 function connectStudyMenu(menu, onAction) {
-  const buttons = [...menu.querySelectorAll("button")];
+  const enabledButtons = () => [...menu.querySelectorAll("button:enabled")];
   let sourceRow;
   function hide() {
     menu.hidden = true;
@@ -220,8 +220,9 @@ function connectStudyMenu(menu, onAction) {
       sourceRow?.focus();
       return;
     }
+    const buttons = enabledButtons();
     const index = buttons.indexOf(document.activeElement);
-    buttons[(index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length].focus();
+    buttons[(index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length]?.focus();
   });
   document.addEventListener("pointerdown", event => {
     if (!menu.contains(event.target)) hide();
@@ -238,7 +239,7 @@ function connectStudyMenu(menu, onAction) {
       const y = event?.clientY ?? bounds.bottom;
       menu.style.left = Math.max(0, Math.min(x, innerWidth - menu.offsetWidth - 5)) + "px";
       menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight - 5)) + "px";
-      buttons[0].focus();
+      enabledButtons()[0]?.focus();
     },
   };
 }

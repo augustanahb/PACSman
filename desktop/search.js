@@ -145,8 +145,12 @@ byId("search").addEventListener("submit", async (event) => {
 async function queueManagedDownload(selected) {
   if (!selected.length) return;
   const columns = studyColumns();
-  const patientName = columns.find(([key]) => key === "patient")[2];
   const studyDate = columns.find(([key]) => key === "date")[2];
+  function patientName(entry) {
+    const name = studyField(entry, "00100010");
+    const [family, ...given] = String(name.Alphabetic ?? name).split("^").map(part => part.trim());
+    return [family, given.filter(Boolean).join(" ")].filter(Boolean).join(", ");
+  }
   try {
     const result = await json("/api/download-jobs", {
       method: "POST",
@@ -155,7 +159,8 @@ async function queueManagedDownload(selected) {
         server: selected[0].server,
         studies: selected.map(entry => ({
           study: entry.study, patient: entry.patient,
-          name: String(studyField(entry, "00081030")).trim() || patientName(entry),
+          name: String(studyField(entry, "00081030")).trim() || "DICOM study",
+          patient_name: patientName(entry),
           date: studyDate(entry),
         })),
       }),

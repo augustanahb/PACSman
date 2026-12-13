@@ -553,4 +553,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #sidebar-transfer progress { width: 100%; height: 5px; accent-color: var(--accent); }
 #sidebar-transfer-detail { color: var(--muted); }
 
-#sidebar-transfer-message, #sidebar-transfer-detail { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#sidebar-transfer-patient, #sidebar-transfer-message, #sidebar-transfer-detail { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#sidebar-transfer-patient:empty, #sidebar-transfer-detail:empty, #sidebar-transfer-state:empty { display: none; }
+.sidebar-transfer-row { display: flex; align-items: baseline; justify-content: space-between; gap: .35rem; }
+#sidebar-transfer-state { flex: none; text-transform: capitalize; }

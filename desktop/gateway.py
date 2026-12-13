@@ -595,9 +595,10 @@ def download_snapshot():
         rows = []
         for job in DOWNLOAD_JOBS.values():
             row = {k: job.get(k) for k in (
-                "id", "name", "date", "state", "completed", "total", "received_bytes",
+                "id", "name", "patient_name", "date", "state", "completed", "total", "received_bytes",
                 "bytes_per_second", "error",
             )}
+            row["patient_id"] = job["patient"]
             row["seconds"] = round(job.get("seconds", 0) +
                 (time.monotonic() - job["started"] if job.get("started") else 0))
             rows.append(row)
@@ -612,11 +613,12 @@ def queue_downloads(body):
     server = pick_server(server_id)
     jobs = []
     for entry in entries:
-        if not isinstance(entry, dict) or not all(isinstance(entry.get(key, ""), str) for key in ("study", "patient", "name", "date")):
+        if not isinstance(entry, dict) or not all(isinstance(entry.get(key, ""), str) for key in ("study", "patient", "patient_name", "name", "date")):
             raise Problem(400, "Invalid study in the download list.")
         jobs.append({
             "id": uuid4().hex, "study": uid(entry.get("study", "")), "patient": entry.get("patient", "")[:64],
-            "name": entry.get("name", "")[:160] or "DICOM study", "date": entry.get("date", "")[:16],
+            "name": entry.get("name", "")[:160] or "DICOM study",
+            "patient_name": entry.get("patient_name", "")[:160], "date": entry.get("date", "")[:16],
             "server": server, "state": "queued",
         })
     with DOWNLOAD_LOCK:

@@ -129,8 +129,7 @@ async function readDesktopZip(file, reserve, accept) {
   }
 }
 
-async function fitsInMemoryZip(file) {
-  // ZIP64, split archives, and unknown sizes use the disk-backed path.
+async function zipDirectory(file) {
   const tail = new DataView(await file.slice(Math.max(0, file.size - 65557)).arrayBuffer());
   for (let end = tail.byteLength - 22; end >= 0; end--) {
     if (tail.getUint32(end, true) !== 0x06054b50 ||
@@ -139,26 +138,100 @@ async function fitsInMemoryZip(file) {
     const size = tail.getUint32(end + 12, true);
     const offset = tail.getUint32(end + 16, true);
     if (tail.getUint32(end + 4, true) || count > fileLimit || size > 8 * 1024 * 1024 ||
-        offset + size !== file.size - tail.byteLength + end) return false;
+        offset + size !== file.size - tail.byteLength + end) return null;
     const directory = new DataView(await file.slice(offset, offset + size).arrayBuffer());
-    let total = 0;
+    const entries = [];
     let cursor = 0;
     for (let i = 0; i < count; i++) {
-      if (cursor + 46 > size || directory.getUint32(cursor, true) !== 0x02014b50) return false;
-      total += directory.getUint32(cursor + 24, true);
-      if (total > 64 * 1024 * 1024) return false;
-      cursor += 46 + directory.getUint16(cursor + 28, true) +
-        directory.getUint16(cursor + 30, true) + directory.getUint16(cursor + 32, true);
+      if (cursor + 46 > size || directory.getUint32(cursor, true) !== 0x02014b50) return null;
+      const flags = directory.getUint16(cursor + 8, true);
+      const method = directory.getUint16(cursor + 10, true);
+      const compressed = directory.getUint32(cursor + 20, true);
+      const length = directory.getUint32(cursor + 24, true);
+      const nameLength = directory.getUint16(cursor + 28, true);
+      const local = directory.getUint32(cursor + 42, true);
+      const nameEnd = cursor + 46 + nameLength;
+      if (nameEnd > size || flags & 1 || ![0, 8].includes(method) || local + 30 + compressed > offset ||
+          length === 0xffffffff || (method === 0 && length !== compressed)) return null;
+      if (nameLength && directory.getUint8(nameEnd - 1) !== 47) {
+        entries.push({ local, compressed, length, method, limit: offset });
+      }
+      cursor = nameEnd + directory.getUint16(cursor + 30, true) + directory.getUint16(cursor + 32, true);
     }
-    return cursor === size;
+    return cursor === size ? entries : null;
   }
-  return false;
+  return null;
+}
+
+function parseLocalHeader(bytes) {
+  return window.dicomParser.parseDicom(bytes, { untilTag: "x7fe00010" });
+}
+
+async function readIndexedEntry(file, entry) {
+  const chunkSize = 16 * 1024;
+  const prefix = new Uint8Array(await file.slice(entry.local, entry.local + chunkSize).arrayBuffer());
+  const local = new DataView(prefix.buffer);
+  if (local.getUint32(0, true) !== 0x04034b50 || local.getUint16(8, true) !== entry.method) return null;
+  const headerLength = 30 + local.getUint16(26, true) + local.getUint16(28, true);
+  const start = entry.local + headerLength;
+  if (start + entry.compressed > entry.limit) return null;
+  const source = file.slice(start, start + entry.compressed);
+  const read = async () => {
+    if (entry.method === 0) return source;
+    const stream = source.stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    let size = 0;
+    const bounded = stream.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        size += chunk.length;
+        if (size > entry.length) throw new Error("ZIP entry exceeds its declared length.");
+        controller.enqueue(chunk);
+      },
+    }));
+    const blob = await new Response(bounded).blob();
+    if (size !== entry.length) throw new Error("Incomplete ZIP entry.");
+    return blob;
+  };
+  const chunks = [];
+  const inflater = entry.method === 8 ? new window.fflate.Inflate(chunk => {
+    if (chunk.length) chunks.push(chunk);
+  }) : null;
+  let offset = 0;
+  // Large metadata sequences are uncommon. Fall back to a full read for those entries.
+  while (offset < entry.compressed && offset < 128 * 1024) {
+    const bytes = offset === 0 && headerLength < prefix.length
+      ? prefix.subarray(headerLength, headerLength + entry.compressed)
+      : new Uint8Array(await source.slice(offset, offset + chunkSize).arrayBuffer());
+    offset += bytes.length;
+    if (inflater) inflater.push(bytes, offset === entry.compressed);
+    else chunks.push(bytes);
+    try {
+      const data = parseLocalHeader(new Uint8Array(await new Blob(chunks).arrayBuffer()));
+      if (data.elements.x7fe00010) return { data, read };
+    } catch {
+      // Some DICOM headers span multiple compressed chunks.
+    }
+  }
+  if (offset >= entry.compressed) return null;
+  const data = parseLocalHeader(new Uint8Array(await (await read()).arrayBuffer()));
+  return data.elements.x7fe00010 ? { data, read } : null;
+}
+
+async function readIndexedZip(file, entries, reserve, accept) {
+  for (let offset = 0; offset < entries.length; offset += 12) {
+    const batch = entries.slice(offset, offset + 12);
+    reserve(0, batch.length);
+    const headers = await Promise.all(batch.map(entry => readIndexedEntry(file, entry).catch(() => null)));
+    for (const header of headers) await accept(null, header);
+  }
 }
 
 async function readZip(file, reserve, accept) {
   if (!window.fflate) throw new Error("ZIP support is missing. Install the viewer dependencies and reload.");
-  if (window.pacsmanDesktop?.diskBackedZip &&
-      (file.size > importLimit || !await fitsInMemoryZip(file))) return readDesktopZip(file, reserve, accept);
+  if (window.pacsmanDesktop?.diskBackedZip) {
+    const entries = typeof DecompressionStream === "function" ? await zipDirectory(file) : null;
+    if (entries) return readIndexedZip(file, entries, reserve, accept);
+    return readDesktopZip(file, reserve, accept);
+  }
   if (file.size > importLimit) throw new Error("The ZIP exceeds the 256 MB import limit.");
   const pending = [];
   const unzip = new window.fflate.Unzip((entry) => {
@@ -190,15 +263,20 @@ async function readLocalStudies(files, progress = () => {}, onImage = () => {}) 
 
   function reserve(size, number) {
     zipBytes += size;
+    const previous = count;
     count += number;
-    if (number && (count === 1 || count % 32 === 0)) progress(count);
+    if (number && (!previous || Math.floor(count / 32) > Math.floor(previous / 32))) progress(count);
     if (zipBytes > importLimit) throw new Error("The ZIP data exceeds 256 MiB unpacked. Extract it and open the folder.");
     if (count > fileLimit) throw new Error("This import exceeds 10,000 files. Open a smaller folder or ZIP.");
   }
 
-  async function accept(blob) {
-    let data;
-    try {
+  async function accept(blob, archived) {
+    let data = archived?.data;
+    if (!blob && !data) {
+      skipped++;
+      return;
+    }
+    if (blob) try {
       const parse = async source => window.dicomParser.parseDicom(
         new Uint8Array(await source.arrayBuffer()), { untilTag: "x7fe00010" });
       const headerSize = 16384;
@@ -246,7 +324,7 @@ async function readLocalStudies(files, progress = () => {}, onImage = () => {}) 
       return;
     }
     if (!studies.has(study)) studies.set(study, new Map());
-    const image = { ...item, blob };
+    const image = { ...item, blob, archiveRead: archived?.read };
     studies.get(study).set(sop, image);
     onImage(image);
     return true;
