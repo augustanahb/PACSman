@@ -2953,7 +2953,7 @@ function start() {
     const positions = items.map(item => Number(item["00200032"]?.Value?.[2]));
     if (!positions.every(Number.isFinite) || positions.every(z => z === positions[0])) return items;
     return items.map((item, i) => ({ item, z: positions[i] }))
-      .sort((a, b) => b.z - a.z).map(({ item }) => item);
+      .sort((a, b) => a.z - b.z).map(({ item }) => item);
   }
 
   function orderSeries(group) {
