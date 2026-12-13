@@ -800,9 +800,7 @@ function start() {
         preview.className = "series-thumb";
         preview.setAttribute("aria-hidden", "true");
         const caption = document.createElement("div");
-        count.textContent = total > items.length ? `${items.length} / ${total} images` :
-            items.length + (items.length === 1 ? (complete ? " image" : " image read") :
-              (complete ? " images" : " images read"));
+        count.textContent = "1 image read";
         caption.append(title, count, bar);
         row.append(preview, caption);
         row.className = "series-import-row";
@@ -826,7 +824,9 @@ function start() {
       if (!updateFrame) updateFrame = requestAnimationFrame(() => {
         updateFrame = 0;
         for (const { count, items, bar, total, complete } of loadingSeries.values()) {
-          count.textContent = items.length + (items.length === 1 ? " image read" : " images read");
+          count.textContent = total > items.length ? `${items.length} / ${total} images` :
+            items.length + (items.length === 1 ? (complete ? " image" : " image read") :
+              (complete ? " images" : " images read"));
           if (complete || total >= items.length) {
             bar.max = complete ? items.length : total;
             bar.value = items.length;
