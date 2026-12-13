@@ -4388,9 +4388,8 @@ function start() {
   const settingsError = settings.querySelector(".settings-error");
 
   function positionSettings() {
-    const button = settingsButton.getBoundingClientRect();
-    settings.style.setProperty("--settings-right", Math.max(8, innerWidth - button.right) + "px");
-    settings.style.setProperty("--settings-top", button.bottom + 5 + "px");
+    const header = settingsButton.closest("header");
+    settings.style.setProperty("--settings-top", header.getBoundingClientRect().bottom + 4 + "px");
   }
 
   function closeSettings(focus = false) {
