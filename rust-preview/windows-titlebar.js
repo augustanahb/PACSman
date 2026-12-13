@@ -183,9 +183,12 @@ function setupSidebar() {
     render(sidebar.matches(":hover"));
   };
   main.addEventListener("pointermove", event => {
-    if (pinned || !sidebar.inert || event.buttons || event.pointerType !== "mouse") return;
-    if (event.clientX - main.getBoundingClientRect().left < sidebar.offsetWidth / 3) render(true);
+    if (pinned || event.buttons || event.pointerType !== "mouse") return;
+    const x = event.clientX - main.getBoundingClientRect().left;
+    if (sidebar.inert && x < sidebar.offsetWidth / 3) render(true);
+    if (!sidebar.inert && x >= sidebar.offsetWidth) conceal();
   });
+  main.addEventListener("pointerleave", conceal);
   edge.onclick = () => { render(true); pin.focus(); };
   sidebar.addEventListener("pointerleave", conceal);
   sidebar.addEventListener("focusout", () => queueMicrotask(conceal));
