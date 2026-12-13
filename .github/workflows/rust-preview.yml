@@ -53,7 +53,8 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           New-Item -ItemType Directory rust-dist | Out-Null
-          Copy-Item rust-preview/target/x86_64-pc-windows-msvc/release/pacsman-rust-preview.exe rust-dist/PACSman-0.2.16-Windows-x64-Portable.exe
+          $version = (Get-Content rust-preview/tauri.conf.json -Raw | ConvertFrom-Json).version
+          Copy-Item rust-preview/target/x86_64-pc-windows-msvc/release/pacsman-rust-preview.exe "rust-dist/PACSman-$version-Windows-x64-Portable.exe"
       - name: Build the Mac disk image
         if: runner.os == 'macOS'
         working-directory: rust-preview
