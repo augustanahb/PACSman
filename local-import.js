@@ -129,7 +129,7 @@ async function readLocalStudies(files, progress = () => {}, onImage = () => {}) 
       "00200052": data.string("x00200052"),
       "00080050": data.string("x00080050"), "00080060": data.string("x00080060"),
       "00280008": data.string("x00280008"), "00280010": data.uint16("x00280010"),
-      "00280011": data.uint16("x00280011"),
+      "00280011": data.uint16("x00280011"), "00280100": data.uint16("x00280100"),
     };
     const item = Object.fromEntries(Object.entries(fields).map(([tag, value]) => [tag, { Value: [value] }]));
     for (const tag of ["00200032", "00200037", "00280030", "00281050", "00281051", "00281052", "00281053"]) {

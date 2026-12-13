@@ -70,15 +70,30 @@ function axialGeometry(items) {
   return { items: slices.map(slice => slice.item), rows, cols, spacing, axes, dz, origin: firstPos };
 }
 
-async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, maxBytes = 768 * 1024 * 1024) {
+function mprSamplingStep(geometry, budget) {
+  const bytesPerPixel = Math.ceil((Number(dicomValue(geometry.items[0], "00280100")) || 16) / 8);
+  let step = 1;
+  while (Math.ceil(geometry.rows / step) * Math.ceil(geometry.cols / step) *
+         geometry.items.length * bytesPerPixel > budget && step < Math.max(geometry.rows, geometry.cols)) {
+    step *= 2;
+  }
+  return step;
+}
+
+async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, maxBytes = 768 * 1024 * 1024, samplingStep = 1) {
   const defaultVoi = seriesDicomWindow(geometry.items);
   const { rows, cols } = geometry;
-  const planeSize = rows * cols;
+  const sampledRows = Math.ceil(rows / samplingStep), sampledCols = Math.ceil(cols / samplingStep);
+  const planeSize = sampledRows * sampledCols;
+  const sampledGeometry = samplingStep === 1 ? geometry : {
+    ...geometry, rows: sampledRows, cols: sampledCols,
+    spacing: geometry.spacing.map(value => value * samplingStep),
+  };
   const depth = stack.length;
   const limitError = "This series exceeds the full-resolution MPR memory limit.";
   if (planeSize * depth > maxBytes) throw Error(limitError);
   const slices = new Array(depth);
-  const result = { slices, geometry, depth, reformats: new Map(), complete: false };
+  const result = { slices, geometry: sampledGeometry, samplingStep, depth, reformats: new Map(), complete: false };
   let bytes = 0;
   let min = Infinity;
   let max = -Infinity;
@@ -95,14 +110,24 @@ async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, ma
       const image = applyCtRescale(await load.promise, geometry.items[i]);
       if (!isCurrent()) return null;
       const pixels = image.getPixelData();
-      if (pixels.length !== planeSize) throw Error("Unexpected source dimensions.");
-      bytes += pixels.byteLength;
+      if (pixels.length !== rows * cols) throw Error("Unexpected source dimensions.");
+      bytes += planeSize * pixels.BYTES_PER_ELEMENT;
       if (bytes > maxBytes) throw Error(limitError);
+      let sampled;
+      if (samplingStep === 1) sampled = pixels.slice();
+      else {
+        sampled = new pixels.constructor(planeSize);
+        for (let y = 0; y < sampledRows; y++) {
+          for (let x = 0; x < sampledCols; x++) {
+            sampled[y * sampledCols + x] = pixels[y * samplingStep * cols + x * samplingStep];
+          }
+        }
+      }
       const slope = image.slope ?? 1;
       const intercept = image.intercept ?? 0;
       // Keep the original sample values. Rescale only the plane being displayed.
       slices[i] = {
-        pixels: pixels.slice(), slope, intercept,
+        pixels: sampled, slope, intercept,
         minPixelValue: image.minPixelValue, maxPixelValue: image.maxPixelValue,
         windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
         modalityLUT: image.modalityLUT, voiLUT: image.voiLUT,

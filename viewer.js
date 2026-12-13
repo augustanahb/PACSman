@@ -461,7 +461,7 @@ function start() {
   const completedVolumes = new Map();
   const mprJobs = new Map();
   let runningMprJob;
-  const volumeBudget = 768 * 1024 * 1024;
+  const volumeBudget = ((navigator.deviceMemory ?? 4) <= 4 ? 384 : 768) * 1024 * 1024;
   let projectionMode = "slice";
   const thicknessOverrides = new Map();
   let previewVolume;
@@ -3024,7 +3024,7 @@ function start() {
       const description = seriesItem && (value(seriesItem, "0008103E") || value(seriesItem, "00181030"));
       count.textContent = (grid ? comparison?.byPane.get(grid)?.oblique : oblique) ? "Oblique"
         : length ? "Slice " + (position + 1) + " / " + length : "";
-      if (grid && core.getImage(grid.surface)?.uncalibratedCt) count.textContent += " · Uncalibrated";
+      if (grid && core.getImage(grid.surface)?.uncalibratedCt) count.textContent += " Â· Uncalibrated";
       if (!metadata) {
         patient.textContent = "";
         study.textContent = "";
@@ -3124,6 +3124,15 @@ function start() {
       }
       if (ticket !== generation) return;
       const settings = preserve && core.getImage(viewport) ? core.getViewport(viewport) : undefined;
+      if (settings && ready?.samplingStep > 1) {
+        const prior = core.getImage(viewport);
+        const ratio = image.columnPixelSpacing / prior.columnPixelSpacing;
+        if (Number.isFinite(ratio) && ratio > 0 && ratio !== 1) {
+          settings.scale *= ratio;
+          settings.translation.x /= ratio;
+          settings.translation.y /= ratio;
+        }
+      }
       core.displayImage(viewport, image, settings);
       if (!settings) core.reset(viewport);
       restoreViewport(viewport, saved);
@@ -3448,8 +3457,9 @@ function start() {
   function displayReadyMpr(ready) {
     volume = ready;
     previewVolume = null;
-    mprMessage = "";
+    mprMessage = ready.samplingStep > 1 ? "MPR is using reduced in-plane resolution to fit available memory." : "";
     drawMprPanes(false);
+    if (ready.samplingStep > 1) void show(index);
     if (crosshairEnabled) centerCrosshair();
     core.resize(viewport);
     updateControls(!!core.getImage(activeSurface));
@@ -3503,6 +3513,8 @@ function start() {
     // Defer a background build that would displace the volume still on screen.
     if (volume && group !== active && retainedBytes + estimate > volumeBudget) return;
 
+    const allowedBytes = Math.max(0, volumeBudget - retainedBytes);
+    const samplingStep = mprSamplingStep(geometry, allowedBytes);
     runningMprJob = job;
     const current = () => mprJobs.get(group) === job;
     const visible = () => current() && activeMprGroup() === group;
@@ -3519,7 +3531,7 @@ function start() {
               showMprJobProgress(job);
             }
           } else if (visible()) showMprJobProgress(job);
-        }, volumeBudget - retainedBytes);
+        }, allowedBytes, samplingStep);
       if (!current() || !ready) return;
       completedVolumes.set(group, {
         volume: ready,
@@ -4382,7 +4394,12 @@ function start() {
     settingsError.hidden = true;
     settings.showModal();
   };
-  settingsForm.querySelector("[data-cancel]").onclick = () => settings.close();
+  for (const button of settingsForm.querySelectorAll("[data-cancel]")) {
+    button.onclick = () => settings.close();
+  }
+  for (const button of settingsForm.querySelectorAll("[data-settings-section]")) {
+    button.onclick = () => byId("settings-" + button.dataset.settingsSection).scrollIntoView({block: "start"});
+  }
   settingsForm.onsubmit = event => {
     event.preventDefault();
     const data = new FormData(settingsForm);
