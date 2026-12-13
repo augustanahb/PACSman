@@ -28,6 +28,7 @@
     try {
       return await send();
     } catch (error) {
+      if (options?.signal?.aborted) throw error;
       // Retry only reads after losing a gateway. A retrieval or delete may already have run.
       connection = undefined;
       if (options?.method && options.method.toUpperCase() !== "GET") throw error;

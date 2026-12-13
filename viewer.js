@@ -639,7 +639,7 @@ function start() {
 
   function updateLoadingPanel() {
     const paneCount = loadingPanes.size;
-    const current = loading.get("import") || loading.get("first-image") || loading.get("mpr") ||
+    const current = loading.get("import") || loading.get("cached-study") || loading.get("first-image") || loading.get("mpr") ||
       (paneCount ? { text: paneCount === 1 ? "Preparing images in 1 pane…" : "Preparing images in " + paneCount + " panes…" } : null);
     const reconstruction = loading.get("mpr");
     const mprLoading = reconstruction || (pacsMprPlaceholder ? {} : null);
@@ -726,6 +726,7 @@ function start() {
 
   async function importFiles(files, fresh = false) {
     if (importing) return;
+    cancelCachedOpen();
     importing = true;
     if (fresh) {
       openedLocalStudies.clear();
@@ -1002,7 +1003,42 @@ function start() {
     catch (error) { imageStatus.textContent = error.message; }
   }
 
-  async function displayCachedStudies(entries, append = false) {
+  let cachedOpen;
+  function cancelCachedOpen() {
+    cachedOpen?.abort();
+    cachedOpen = undefined;
+    setLoading("cached-study");
+  }
+
+  async function readCachedMetadata(study, cache, signal, progress) {
+    const request = window.pacsmanDesktop?.request || fetch;
+    const response = await request(studyUrl(study, cache) + "/metadata?viewer=stream", {signal});
+    if (!response.ok) throw new Error((await response.json()).error || "Could not open the downloaded study.");
+    if (!response.headers.get("Content-Type")?.includes("application/x-ndjson")) return response.json();
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "";
+    try {
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        pending += value;
+        let boundary;
+        while ((boundary = pending.indexOf("\n")) >= 0) {
+          const event = JSON.parse(pending.slice(0, boundary));
+          pending = pending.slice(boundary + 1);
+          if (event.error) throw new Error(event.error);
+          if (event.items) return event.items;
+          progress(event.completed, event.total);
+        }
+      }
+      throw new Error("The study index did not finish loading.");
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  async function displayCachedStudies(entries, append, signal) {
     const loaded = [];
     const imageItems = [];
     const existing = new Set(append ? groups.map(items => value(items[0], "0020000D")) : []);
@@ -1015,8 +1051,11 @@ function start() {
     }
     for (let offset = 0; offset < requests.length; offset += 3) {
       const batch = await Promise.all(requests.slice(offset, offset + 3).map(async ({ study, cache }) => ({
-        study, cache, instances: await json(studyUrl(study, cache) + "/metadata?viewer=1"),
+        study, cache, instances: await readCachedMetadata(study, cache, signal, (completed, total) => {
+          if (requests.length === 1 && !signal.aborted) setLoading("cached-study", "Indexing downloaded images…", completed, total);
+        }),
       })));
+      if (signal.aborted) return 0;
       for (const { study, cache, instances } of batch) {
         if (!instances.some(isDisplayImage)) continue;
         for (const item of instances) cachedImageSources.set(item, cache);
@@ -1130,6 +1169,7 @@ function start() {
   }
 
   const sidebarTransfer = byId("sidebar-transfer");
+  sidebarTransfer.onclick = () => openDesktopPanel(window.pacsmanDesktop.showDownloads);
   const sidebarTransferBar = sidebarTransfer.querySelector("progress");
   let sidebarTransferTimer;
   function showSidebarTransfer({ message, detail, completed, total, finished, patient = "", state = "" }) {
@@ -1185,19 +1225,31 @@ function start() {
   })?.catch(console.error);
 
   window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
+    cancelCachedOpen();
+    if (progressive) {
+      try { await browsePacsTransfer(entries, append); }
+      catch (error) { imageStatus.textContent = error.message; }
+      return;
+    }
+    const controller = new AbortController();
+    cachedOpen = controller;
+    setLoading("cached-study", entries.length === 1 ? "Opening downloaded study…" : `Opening ${entries.length} downloaded studies…`);
     try {
-      if (progressive) {
-        await browsePacsTransfer(entries, append);
-        return;
-      }
       pacsTransfer = undefined;
       pacsLoadingStudies.clear();
-      if (!await displayCachedStudies(entries, append) && !append) imageStatus.textContent = "No supported images in the selected studies.";
-    } catch (error) { imageStatus.textContent = error.message; }
+      if (!await displayCachedStudies(entries, append, controller.signal) && !append && !controller.signal.aborted) {
+        imageStatus.textContent = "No supported images in the selected studies.";
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) imageStatus.textContent = error.message;
+    } finally {
+      if (cachedOpen === controller) cancelCachedOpen();
+    }
   });
 
   byId("close-study").onclick = () => {
     if (importing) return;
+    cancelCachedOpen();
     openedLocalStudies.clear();
     gridLayout = "";
 
@@ -3027,7 +3079,7 @@ function start() {
     const positions = items.map(item => Number(item["00200032"]?.Value?.[2]));
     if (!positions.every(Number.isFinite) || positions.every(z => z === positions[0])) return items;
     return items.map((item, i) => ({ item, z: positions[i] }))
-      .sort((a, b) => b.z - a.z).map(({ item }) => item);
+      .sort((a, b) => a.z - b.z).map(({ item }) => item);
   }
 
   function orderSeries(group) {

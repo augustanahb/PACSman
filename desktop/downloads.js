@@ -49,8 +49,12 @@ async function refresh(message) {
 
 async function openStudies(selected, target = "parent") {
   if (busy || !selected.length) return;
+  busy = true;
+  updateActions();
+  status.textContent = selected.length === 1 ? "Opening study…" : `Opening ${selected.length} studies…`;
   try { await window.pacsmanDesktop.openCachedStudies(selected, target); }
   catch (error) { status.textContent = error.message; }
+  finally { busy = false; updateActions(); }
 }
 
 async function deleteStudies(everything) {

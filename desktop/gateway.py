@@ -10,6 +10,7 @@ import tempfile
 import time
 import webbrowser
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -343,19 +344,44 @@ def listener_store(event):
 
 
 def store_received(event, study, stage, receipt):
-    status = store_object(event.dataset, event.file_meta, study, stage)
+    dataset = event.dataset
+    status = store_object(dataset, event.file_meta, study, stage)
     if status == 0 and receipt is not None:
         receipt.record(event.request.DataSet.getbuffer().nbytes)
+        receipt.index_image(dataset)
     return status
 
 
 class TransferStats:
-    def __init__(self, progress):
+    def __init__(self, progress, index_images=False):
         self.progress = progress
         self.lock = Lock()
         self.samples = deque([(time.monotonic(), 0)])
         self.received = 0
         self.last_report = None
+        self.image_index = {} if index_images else None
+
+    def index_image(self, dataset):
+        with self.lock:
+            if self.image_index is None:
+                return
+            if len(self.image_index) >= 10000:
+                self.image_index = None
+                return
+            try:
+                fields = Dataset()
+                for tag in VIEWER_METADATA_TAGS:
+                    if tag in dataset:
+                        fields.add(dataset[tag])
+                key = (str(dataset.SeriesInstanceUID), str(dataset.SOPInstanceUID))
+                self.image_index[key] = fields.to_json_dict()
+            except (ValueError, TypeError):
+                self.image_index = None
+
+    def save_index(self, directory, count):
+        with self.lock:
+            if self.image_index and len(self.image_index) == count:
+                write_viewer_index(directory, [self.image_index[key] for key in sorted(self.image_index)])
 
     def record(self, size):
         with self.lock:
@@ -555,9 +581,10 @@ def retrieve(study, patient, server, progress=lambda _: None, temporary=False, j
             transfer["stage"] = stage
     try:
         run = retrieve_move if server["retrieve"] == "C-MOVE" else retrieve_get
-        receipt = TransferStats(progress)
+        receipt = TransferStats(progress, index_images=root == persistent_root)
         count = run(study, patient, server, stage, progress, receipt, job) if job else run(study, patient, server, stage, progress, receipt)
         receipt.finish()
+        receipt.save_index(stage, count)
         with DOWNLOAD_LOCK, TRANSFER_LOCK:
             if job and job["state"] != "running":
                 raise Problem(409, "Download interrupted.")
@@ -756,28 +783,43 @@ VIEWER_METADATA_TAGS = [
 ]
 
 
-def viewer_metadata(directory):
-    index = directory / "viewer-metadata-v1.json"
-    try:
-        return index.read_bytes()
-    except FileNotFoundError:
-        pass
-    paths = sorted(directory.glob("*/*.dcm"))
-    if not paths:
-        raise Problem(404, "No cached DICOM objects. Retrieve the study first.")
-    items = [dcmread(path, stop_before_pixels=True, specific_tags=VIEWER_METADATA_TAGS).to_json_dict()
-             for path in paths]
+VIEWER_INDEX_NAME = "viewer-metadata-v1.json"
+
+
+def write_viewer_index(directory, items):
     payload = json.dumps(items, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     temporary_path = directory / ("viewer-metadata-" + uuid4().hex + ".tmp")
     try:
         temporary_path.write_bytes(payload)
-        temporary_path.replace(index)
+        temporary_path.replace(directory / VIEWER_INDEX_NAME)
     except OSError:
         try:
             temporary_path.unlink(missing_ok=True)
         except OSError:
             pass
     return payload
+
+
+def viewer_metadata(directory, progress=None):
+    try:
+        return (directory / VIEWER_INDEX_NAME).read_bytes()
+    except FileNotFoundError:
+        pass
+    paths = sorted(directory.glob("*/*.dcm"))
+    if not paths:
+        raise Problem(404, "No cached DICOM objects. Retrieve the study first.")
+    items = []
+    if progress:
+        progress({"completed": 0, "total": len(paths)})
+    def read_header(path):
+        return dcmread(path, stop_before_pixels=True, specific_tags=VIEWER_METADATA_TAGS).to_json_dict()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for offset in range(0, len(paths), 64):
+            items.extend(pool.map(read_header, paths[offset:offset + 64]))
+            if progress:
+                progress({"completed": len(items), "total": len(paths)})
+    return write_viewer_index(directory, items)
 
 
 def cache_study_directories():
@@ -1260,10 +1302,24 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/dicomweb(?:/cache/([a-f0-9]{16}))?/studies/([^/]+)(?:/series/([^/]+)(?:/instances/([^/]+))?)?(/metadata|/file)?", url.path)
         if match:
             cache_key, study, series, instance, action = match.groups()
-            if action == "/metadata" and not series and parse_qs(url.query).get("viewer") == ["1"]:
+            viewer = parse_qs(url.query).get("viewer")
+            if action == "/metadata" and not series and viewer in (["1"], ["stream"]):
                 study = uid(study)
                 directory = cached_directory(study, cache_key) if cache_key else study_directory(study)
-                self.reply(200, "application/dicom+json", viewer_metadata(directory))
+                if viewer == ["1"] or (directory / VIEWER_INDEX_NAME).is_file():
+                    self.reply(200, "application/dicom+json", viewer_metadata(directory))
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    emit = self.transfer_emitter()
+                    try:
+                        payload = viewer_metadata(directory, emit)
+                    except (Problem, OSError, ValueError, InvalidDicomError):
+                        emit({"error": "Could not index the downloaded study."})
+                    else:
+                        self.wfile.write(b'{"items":' + payload + b"}\n")
                 return
             with TRANSFER_LOCK:
                 transfer = TRANSFERS.get((uid(study), cache_key))
