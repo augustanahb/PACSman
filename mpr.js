@@ -1,5 +1,46 @@
 "use strict";
 
+function dicomWindow(item) {
+  const center = Number.parseFloat(dicomValue(item, "00281050"));
+  const width = Number.parseFloat(dicomValue(item, "00281051"));
+  if (Number.isFinite(center) && Number.isFinite(width) && width > 0) {
+    return { windowCenter: center, windowWidth: width };
+  }
+}
+
+function seriesDicomWindow(items) {
+  if (dicomValue(items[0], "00080060") !== "CT") return;
+  const candidates = new Map();
+  let best;
+  for (const item of items) {
+    if (missingCtRescale(item)) continue;
+    const voi = dicomWindow(item);
+    if (!voi) continue;
+    const key = voi.windowCenter + "/" + voi.windowWidth;
+    const candidate = candidates.get(key) ?? { voi, count: 0 };
+    candidate.count++;
+    candidates.set(key, candidate);
+    if (!best || candidate.count > best.count) best = candidate;
+  }
+  return best?.voi;
+}
+
+function applyCtRescale(image, item) {
+  if (image.modalityLUT || dicomValue(item, "00080016") !== "1.2.840.10008.5.1.4.1.1.2") return image;
+  const slope = Number.parseFloat(image.data?.string("x00281053") ?? dicomValue(item, "00281053"));
+  const intercept = Number.parseFloat(image.data?.string("x00281052") ?? dicomValue(item, "00281052"));
+  if (!Number.isFinite(slope) || !slope || !Number.isFinite(intercept) ||
+      (image.slope === slope && image.intercept === intercept)) return image;
+  return { ...image, slope, intercept, cachedLut: undefined };
+}
+
+function missingCtRescale(item) {
+  return dicomValue(item, "00080016") === "1.2.840.10008.5.1.4.1.1.2" &&
+    (!Number.isFinite(Number.parseFloat(dicomValue(item, "00281052"))) ||
+     !Number.isFinite(Number.parseFloat(dicomValue(item, "00281053"))) ||
+     Number(dicomValue(item, "00281053")) === 0);
+}
+
 // The reformatter uses patient-space geometry for regular orthogonal axial stacks.
 function axialGeometry(items) {
   if (items.length < 3 || !items.every(isGrayscaleImage)) return null;
@@ -30,6 +71,7 @@ function axialGeometry(items) {
 }
 
 async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, maxBytes = 768 * 1024 * 1024, concurrency = 1, checkpoint) {
+  const defaultVoi = seriesDicomWindow(geometry.items);
   const { rows, cols } = geometry;
   const planeSize = rows * cols;
   const depth = stack.length;
@@ -47,7 +89,7 @@ async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, ma
   async function decodeSlice(i) {
     const load = loadImage(stack[i]);
     try {
-      const image = await load.promise;
+      const image = applyCtRescale(await load.promise, geometry.items[i]);
       if (!isCurrent()) return;
       const pixels = image.getPixelData();
       if (pixels.length !== planeSize) throw Error("Unexpected source dimensions.");
@@ -67,6 +109,7 @@ async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, ma
       max = Math.max(max, a, b);
       if (i === center) reference = {
         windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
+        ...(!image.voiLUT && defaultVoi),
       };
     } finally {
       load.decache?.();
@@ -289,6 +332,7 @@ function obliqueMprImage(volume, frame, plane, revision, preview = false) {
 
 // Comparison retains only the requested planes, so multiple large series can stay open.
 async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent, progress) {
+  const defaultVoi = seriesDicomWindow(geometry.items);
   const { rows, cols, spacing, axes, dz } = geometry;
   const depth = stack.length;
   const cuts = planes.map(({ plane, index }) => {
@@ -301,13 +345,14 @@ async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent,
     if (!isCurrent()) return null;
     const request = loadImage(stack[z]);
     try {
-      const image = await request.promise;
+      const image = applyCtRescale(await request.promise, geometry.items[z]);
       if (!isCurrent()) return null;
       const pixels = image.getPixelData();
       if (pixels.length !== rows * cols) throw Error("Unexpected source dimensions.");
       const slope = image.slope ?? 1, intercept = image.intercept ?? 0;
       if (z === Math.floor(depth / 2)) {
-        reference = { windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert };
+        reference = { windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
+          ...(!image.voiLUT && defaultVoi) };
       }
       for (const cut of cuts) {
         const row = (depth - 1 - z) * cut.width;
