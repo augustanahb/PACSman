@@ -3175,20 +3175,31 @@ function start() {
     filter.setAttribute("color-interpolation-filters", "sRGB");
     const magnitude = Math.abs(step) / 4;
     if (step > 0) {
-      // Boost local detail while leaving uniform regions at their original brightness.
-      const blur = document.createElementNS(svg, "feGaussianBlur");
-      blur.setAttribute("in", "SourceGraphic");
-      blur.setAttribute("stdDeviation", "1.35");
-      blur.setAttribute("edgeMode", "duplicate");
-      blur.setAttribute("result", "local-average");
-      const gain = magnitude * .68;
+      // Mix fine texture with a wider neighborhood to strengthen boundaries.
+      // Subtract the weighted average only once so intermediate clipping cannot flatten details.
+      for (const [radius, result] of [[.8, "fine-average"], [2.4, "wide-average"]]) {
+        const blur = document.createElementNS(svg, "feGaussianBlur");
+        blur.setAttribute("in", "SourceGraphic");
+        blur.setAttribute("stdDeviation", String(radius));
+        blur.setAttribute("edgeMode", "duplicate");
+        blur.setAttribute("result", result);
+        filter.append(blur);
+      }
+      const average = document.createElementNS(svg, "feComposite");
+      average.setAttribute("in", "fine-average");
+      average.setAttribute("in2", "wide-average");
+      average.setAttribute("operator", "arithmetic");
+      average.setAttribute("k2", ".32");
+      average.setAttribute("k3", ".68");
+      average.setAttribute("result", "local-average");
+      const gain = magnitude * (.48 + .15 * magnitude);
       const detail = document.createElementNS(svg, "feComposite");
       detail.setAttribute("in", "SourceGraphic");
       detail.setAttribute("in2", "local-average");
       detail.setAttribute("operator", "arithmetic");
       detail.setAttribute("k2", String(1 + gain));
       detail.setAttribute("k3", String(-gain));
-      filter.append(blur, detail);
+      filter.append(average, detail);
     } else {
       const weight = .22 * Math.min(magnitude, 1);
       const kernel = document.createElementNS(svg, "feConvolveMatrix");
