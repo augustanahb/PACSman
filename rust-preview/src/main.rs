@@ -216,6 +216,7 @@ struct TransferProgress {
     completed: Option<u64>,
     total: Option<u64>,
     finished: bool,
+    managed: Option<bool>,
 }
 
 #[tauri::command]
@@ -342,12 +343,18 @@ fn main() {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::CloseRequested { .. }) {
                 remember_viewer_position(window, event);
             }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label().starts_with("search-") || window.label().starts_with("downloads-") {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
             if matches!(event, WindowEvent::Destroyed) && viewer_label(window.label()) {
                 let app = window.app_handle().clone();
                 let label = window.label().to_owned();
                 for tool in ["search", "downloads"] {
                     if let Some(child) = app.get_webview_window(&format!("{tool}-{label}")) {
-                        let _ = child.close();
+                        let _ = child.destroy();
                     }
                 }
                 tauri::async_runtime::spawn_blocking(move || release_viewer_studies(&app, &label));

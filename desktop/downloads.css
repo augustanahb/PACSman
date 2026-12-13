@@ -9,6 +9,15 @@ button:enabled { cursor: pointer; }
 button:hover:enabled { background: #303e3c; }
 button:disabled { opacity: .45; }
 main { overflow: auto; }
+#transfers { padding: .7rem; border-bottom: 1px solid #393939; overflow-x: auto; }
+.transfer-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+#transfer-table { width: 100%; border-collapse: collapse; text-align: left; margin-top: .45rem; }
+#transfer-table th, #transfer-table td { padding: .3rem .45rem; border-bottom: 1px solid #333; }
+#transfer-table td { white-space: nowrap; }
+#transfer-table td:last-child { white-space: normal; min-width: 9rem; }
+#transfer-table button { margin: .1rem; }
+#transfer-table progress:not([hidden]) { display: block; width: 100%; min-width: 5rem; height: .55rem; accent-color: #98dccd; }
+#transfer-error { color: #ffae9d; }
 .study-table { width: 100%; border-collapse: collapse; white-space: nowrap; }
 .study-table th { position: sticky; top: 0; background: #222; text-align: left; border: 1px solid #383838; }
 .study-table th button { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; background: transparent; }

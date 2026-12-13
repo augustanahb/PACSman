@@ -63,6 +63,7 @@
     showSearch: () => invoke("pacs_show_tool", { tool: "search" }),
     showDownloads: () => invoke("pacs_show_tool", { tool: "downloads" }),
     progressivePacs: true,
+    managedDownloads: true,
     reportTransferProgress: progress => invoke("pacs_transfer_progress", { progress }),
     onTransferProgress: callback => listen("pacsman-transfer-progress", event => callback(event.payload)),
     openCachedStudies: (entries, target, progressive = false) => invoke("pacs_open_studies", { entries, target, progressive }),

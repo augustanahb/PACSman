@@ -354,7 +354,8 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #viewer-settings .settings-actions [data-cancel] { color: var(--text); background: transparent; border-color: transparent; }
 #viewer-settings .settings-actions button, #viewer-settings select { min-height: 28px; padding-block: 2px; }
 #viewer-settings [type="submit"] { background: var(--accent); color: #102622; }
-.reference-menu .menu-panel { right: 0; left: auto; width: max-content; padding: .3rem; }
+.header-actions .reference-menu { position: static; }
+.reference-menu .menu-panel { right: 0; left: auto; width: max-content; max-width: calc(100vw - 1rem); padding: .3rem; }
 .toolbar #reference-options button { display: block; width: 100%; padding-inline: .5rem; text-align: left; border-color: transparent; }
 .toolbar #reference-options button:hover, .toolbar #reference-options button[aria-pressed="true"] { border-color: var(--accent); }
 #reference-pane { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-column: 2; grid-row: 1; }
@@ -551,3 +552,5 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #sidebar-transfer { display: grid; gap: 3px; padding: .4rem .15rem; border-top: 1px solid var(--line); font-size: 10px; }
 #sidebar-transfer progress { width: 100%; height: 5px; accent-color: var(--accent); }
 #sidebar-transfer-detail { color: var(--muted); }
+
+#sidebar-transfer-message, #sidebar-transfer-detail { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -58,6 +58,8 @@ ACTIVE_LOCK = Lock()
 POST_LOCK = Lock()
 TRANSFER_LOCK = RLock()
 TRANSFERS = {}
+DOWNLOAD_LOCK = RLock()
+DOWNLOAD_JOBS = {}
 LISTENER = {"server": None, "state": "off", "message": "Not started."}
 
 
@@ -446,10 +448,11 @@ def retrieval_progress(status, progress):
         progress({"completed": complete, "total": total})
 
 
-def retrieve_get(study, patient, server, stage, progress, receipt):
+def retrieve_get(study, patient, server, stage, progress, receipt, job=None):
     model = MODELS[CONFIG["model"]][1]
     assoc = association(model, server, lambda event: store_received(event, study, stage, receipt))
     try:
+        bind_download_association(job, assoc)
         if not any(c.as_scp for c in assoc.accepted_contexts if c.abstract_syntax in STORAGE):
             raise Problem(502, "PACS did not accept a supported Storage SCP role for C-GET. "
                                "Try the C-MOVE protocol for this server.")
@@ -469,7 +472,7 @@ def retrieve_get(study, patient, server, stage, progress, receipt):
     return count
 
 
-def retrieve_move(study, patient, server, stage, progress, receipt):
+def retrieve_move(study, patient, server, stage, progress, receipt, job=None):
     if LISTENER["state"] != "listening":
         raise Problem(502, f"C-MOVE needs the local listener. {LISTENER['message']}")
     local = CONFIG["local"]
@@ -479,6 +482,7 @@ def retrieve_move(study, patient, server, stage, progress, receipt):
     try:
         assoc = association(model, server)
         try:
+            bind_download_association(job, assoc)
             code = None
             progress({"phase": "downloading"})
             for status, _ in assoc.send_c_move(identifier(study, patient), local["ae_title"], model):
@@ -519,7 +523,7 @@ def retrieval_root(study, server, temporary):
     return persistent if (persistent / study).is_dir() else cache_root(server, temporary)
 
 
-def retrieve(study, patient, server, progress=lambda _: None, temporary=False):
+def retrieve(study, patient, server, progress=lambda _: None, temporary=False, job=None):
     persistent_root = cache_root(server)
     root = retrieval_root(study, server, temporary)
     destination = root / study
@@ -540,7 +544,11 @@ def retrieve(study, patient, server, progress=lambda _: None, temporary=False):
     if CONFIG["model"] == "patient" and (not patient or "*" in patient or "?" in patient or "\\" in patient):
         raise Problem(400, "Patient Root retrieval requires the exact Patient ID.")
     root.mkdir(parents=True, exist_ok=True)
-    stage = Path(tempfile.mkdtemp(prefix="incoming-", dir=root))
+    stage = job.get("stage") if job else None
+    if stage is None:
+        stage = Path(tempfile.mkdtemp(prefix="incoming-", dir=root))
+        if job:
+            job["stage"] = stage
     with TRANSFER_LOCK:
         transfer = TRANSFERS.get((study, root.name))
         if transfer:
@@ -548,20 +556,154 @@ def retrieve(study, patient, server, progress=lambda _: None, temporary=False):
     try:
         run = retrieve_move if server["retrieve"] == "C-MOVE" else retrieve_get
         receipt = TransferStats(progress)
-        count = run(study, patient, server, stage, progress, receipt)
+        count = run(study, patient, server, stage, progress, receipt, job) if job else run(study, patient, server, stage, progress, receipt)
         receipt.finish()
-        with TRANSFER_LOCK:
+        with DOWNLOAD_LOCK, TRANSFER_LOCK:
+            if job and job["state"] != "running":
+                raise Problem(409, "Download interrupted.")
             stage.rename(destination)
+            if job:
+                job["state"] = "finished"
+                job["stage"] = None
             if transfer:
                 transfer["stage"] = destination
         STUDY_DIRS[study] = destination
         return count, root.name
     finally:
-        with TRANSFER_LOCK:
-            if stage.exists():
+        with DOWNLOAD_LOCK, TRANSFER_LOCK:
+            if stage.exists() and (not job or job["state"] not in ("pausing", "paused")):
                 if transfer:
                     transfer["stage"] = None
+                if job:
+                    job["stage"] = None
                 shutil.rmtree(stage)
+
+
+def bind_download_association(job, assoc):
+    if not job:
+        return
+    with DOWNLOAD_LOCK:
+        if job["state"] == "running":
+            job["association"] = assoc
+            return
+    assoc.abort(block=False)
+    raise Problem(409, "Download interrupted.")
+
+
+def download_snapshot():
+    with DOWNLOAD_LOCK:
+        rows = []
+        for job in DOWNLOAD_JOBS.values():
+            row = {k: job.get(k) for k in (
+                "id", "name", "date", "state", "completed", "total", "received_bytes",
+                "bytes_per_second", "error",
+            )}
+            row["seconds"] = round(job.get("seconds", 0) +
+                (time.monotonic() - job["started"] if job.get("started") else 0))
+            rows.append(row)
+        return rows
+
+
+def queue_downloads(body):
+    entries = body.get("studies")
+    server_id = body.get("server", "")
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 30 or not isinstance(server_id, str):
+        raise Problem(400, "Select between 1 and 30 studies.")
+    server = pick_server(server_id)
+    jobs = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not all(isinstance(entry.get(key, ""), str) for key in ("study", "patient", "name", "date")):
+            raise Problem(400, "Invalid study in the download list.")
+        jobs.append({
+            "id": uuid4().hex, "study": uid(entry.get("study", "")), "patient": entry.get("patient", "")[:64],
+            "name": entry.get("name", "")[:160] or "DICOM study", "date": entry.get("date", "")[:16],
+            "server": server, "state": "queued",
+        })
+    with DOWNLOAD_LOCK:
+        if len([job for job in DOWNLOAD_JOBS.values() if job["state"] not in ("finished", "failed", "canceled")]) + len(jobs) > 60:
+            raise Problem(409, "The download queue is full.")
+        for job in jobs:
+            DOWNLOAD_JOBS[job["id"]] = job
+        finished = [key for key, job in DOWNLOAD_JOBS.items() if job["state"] in ("finished", "failed", "canceled")]
+        for key in finished[:-60]:
+            del DOWNLOAD_JOBS[key]
+    for job in jobs:
+        Thread(target=run_download_job, args=(job,), daemon=True).start()
+    return {"queued": len(jobs)}
+
+
+def run_download_job(job):
+    # Serialize DIMSE requests with the existing retrievals, especially C-MOVE.
+    with POST_LOCK:
+        with DOWNLOAD_LOCK:
+            if job["state"] != "queued":
+                return
+            job.update(state="running", started=time.monotonic(), error=None, bytes_per_second=0)
+
+        def progress(event):
+            with DOWNLOAD_LOCK:
+                if job["state"] == "running":
+                    job.update(event)
+
+        try:
+            count, _ = retrieve(job["study"], job["patient"], job["server"], progress, job=job)
+            with DOWNLOAD_LOCK:
+                if job["state"] in ("running", "finished"):
+                    job.update(state="finished", completed=count, total=count)
+        except Exception as error:
+            with DOWNLOAD_LOCK:
+                if job["state"] == "running":
+                    job.update(state="failed", error=str(error) if isinstance(error, Problem) else "PACS transfer failed.")
+        finally:
+            with DOWNLOAD_LOCK:
+                if job["state"] == "pausing":
+                    job["state"] = "paused"
+                elif job["state"] == "canceling":
+                    job["state"] = "canceled"
+                job["seconds"] = job.get("seconds", 0) + time.monotonic() - job.pop("started")
+                job["bytes_per_second"] = 0
+                job.pop("association", None)
+
+
+def control_download(body):
+    id, action = body.get("id"), body.get("action")
+    if action == "clear-queue":
+        with DOWNLOAD_LOCK:
+            queued = [job for job in DOWNLOAD_JOBS.values() if job["state"] == "queued"]
+            stages = [job.pop("stage", None) for job in queued]
+            for job in queued:
+                job["state"] = "canceled"
+        for stage in stages:
+            if stage:
+                shutil.rmtree(stage, ignore_errors=True)
+        return {"cleared": len(queued)}
+    if not isinstance(id, str) or action not in ("pause", "resume", "cancel"):
+        raise Problem(400, "Unknown download action.")
+    association_to_abort = None
+    stage_to_remove = None
+    with DOWNLOAD_LOCK:
+        job = DOWNLOAD_JOBS.get(id)
+        if not job:
+            raise Problem(404, "Download no longer exists.")
+        state = job["state"]
+        if action == "resume" and state in ("paused", "failed"):
+            job.update(state="queued", error=None)
+            Thread(target=run_download_job, args=(job,), daemon=True).start()
+        elif action == "pause" and state in ("queued", "running"):
+            job["state"] = "pausing" if state == "running" else "paused"
+            association_to_abort = job.get("association")
+        elif action == "cancel" and state in ("queued", "running", "paused", "failed"):
+            job["state"] = "canceling" if state == "running" else "canceled"
+            association_to_abort = job.get("association")
+            if state != "running":
+                stage_to_remove = job.pop("stage", None)
+        else:
+            raise Problem(409, "That download is no longer in a state for this action.")
+    if association_to_abort and association_to_abort.is_established:
+        association_to_abort.abort(block=False)
+    if stage_to_remove:
+        shutil.rmtree(stage_to_remove, ignore_errors=True)
+    return {"ok": True}
 
 
 def study_directory(study):
@@ -599,6 +741,41 @@ def cached(study, series=None, instance=None, cache_key=None):
 def metadata(path):
     ds = dcmread(path, stop_before_pixels=True)
     return ds.to_json_dict()
+
+
+VIEWER_METADATA_TAGS = [
+    int(tag, 16) for tag in (
+        "00080008 00080016 00080018 00080020 00080030 00080050 00080060 00080080 "
+        "00081030 0008103E 00100010 00100020 00100030 00100040 00101010 00180015 "
+        "00180050 00181030 0020000D 0020000E 00200011 00200013 00200032 00200037 "
+        "00200052 00201209 00280004 00280008 00280010 00280011 00280030 00280100 "
+        "00281050 00281051 00281052 00281053"
+    ).split()
+]
+
+
+def viewer_metadata(directory):
+    index = directory / "viewer-metadata-v1.json"
+    try:
+        return index.read_bytes()
+    except FileNotFoundError:
+        pass
+    paths = sorted(directory.glob("*/*.dcm"))
+    if not paths:
+        raise Problem(404, "No cached DICOM objects. Retrieve the study first.")
+    items = [dcmread(path, stop_before_pixels=True, specific_tags=VIEWER_METADATA_TAGS).to_json_dict()
+             for path in paths]
+    payload = json.dumps(items, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    temporary_path = directory / ("viewer-metadata-" + uuid4().hex + ".tmp")
+    try:
+        temporary_path.write_bytes(payload)
+        temporary_path.replace(index)
+    except OSError:
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return payload
 
 
 def cache_study_directories():
@@ -870,6 +1047,9 @@ class Handler(BaseHTTPRequestHandler):
         self.run_route(self.get)
 
     def do_POST(self):
+        if self.path in ("/api/download-jobs", "/api/download-jobs/control"):
+            self.run_route(self.post)
+            return
         with POST_LOCK:
             self.run_route(self.post)
 
@@ -891,7 +1071,11 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def post(self):
-        if self.path == "/api/downloads/export":
+        if self.path == "/api/download-jobs":
+            self.json(202, queue_downloads(self.read_json(32768)))
+        elif self.path == "/api/download-jobs/control":
+            self.json(200, control_download(self.read_json(1024)))
+        elif self.path == "/api/downloads/export":
             if not EXPORT_TOKEN or not compare_digest(self.headers.get("X-PACSman-Export", "").encode(), EXPORT_TOKEN.encode()):
                 raise Problem(403, "Use the desktop export dialog.")
             try:
@@ -1040,6 +1224,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/settings":
             self.json(200, public_settings())
             return
+        if url.path == "/api/download-jobs":
+            self.json(200, download_snapshot())
+            return
         if url.path == "/api/downloads":
             self.json(200, downloaded_studies())
             return
@@ -1071,6 +1258,11 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/dicomweb(?:/cache/([a-f0-9]{16}))?/studies/([^/]+)(?:/series/([^/]+)(?:/instances/([^/]+))?)?(/metadata|/file)?", url.path)
         if match:
             cache_key, study, series, instance, action = match.groups()
+            if action == "/metadata" and not series and parse_qs(url.query).get("viewer") == ["1"]:
+                study = uid(study)
+                directory = cached_directory(study, cache_key) if cache_key else study_directory(study)
+                self.reply(200, "application/dicom+json", viewer_metadata(directory))
+                return
             with TRANSFER_LOCK:
                 transfer = TRANSFERS.get((uid(study), cache_key))
                 stage = transfer["stage"] if transfer and not transfer["finished"] else None

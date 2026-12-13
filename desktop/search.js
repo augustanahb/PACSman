@@ -142,8 +142,34 @@ byId("search").addEventListener("submit", async (event) => {
   }
 });
 
+async function queueManagedDownload(selected) {
+  if (!selected.length) return;
+  const columns = studyColumns();
+  const patientName = columns.find(([key]) => key === "patient")[2];
+  const studyDate = columns.find(([key]) => key === "date")[2];
+  try {
+    const result = await json("/api/download-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        server: selected[0].server,
+        studies: selected.map(entry => ({
+          study: entry.study, patient: entry.patient,
+          name: String(studyField(entry, "00081030")).trim() || patientName(entry),
+          date: studyDate(entry),
+        })),
+      }),
+    });
+    status.textContent = result.queued + (result.queued === 1 ? " study queued." : " studies queued.");
+    await window.pacsmanDesktop.reportTransferProgress({
+      message: "Downloads queued", detail: "", finished: false, managed: true,
+    });
+  } catch (error) { status.textContent = error.message; }
+}
+
 async function retrieveSelected(action, selected = searchResults.selection(), exportOptions = {}) {
   if (!selected.length) return;
+  if (action === "download" && window.pacsmanDesktop?.managedDownloads) return queueManagedDownload(selected);
   if (retrievalRunning) {
     queuedTransfers.push({ action, selected: [...selected], exportOptions });
     status.textContent = "Queued " + queuedTransfers.length + (queuedTransfers.length === 1 ? " action" : " actions") +
@@ -208,7 +234,8 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
           }
           if (Number.isFinite(event.received_bytes)) {
             const speed = Number.isFinite(event.bytes_per_second) ? formatTransferBytes(event.bytes_per_second) + "/s" : "—";
-            pacsTransfer(label + " · Downloading", formatTransferBytes(event.received_bytes) + " received · " + speed, false, counts);
+            const detail = formatTransferBytes(event.received_bytes) + " received · " + speed;
+            pacsTransfer(label + " · Downloading", detail, false, counts);
           }
           if (event.error) {
             lastError = event.error;

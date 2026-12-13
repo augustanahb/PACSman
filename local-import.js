@@ -57,35 +57,47 @@ async function readDesktopZip(file, reserve, accept) {
   const directory = await storage.getDirectoryHandle(crypto.randomUUID(), { create: true });
   let nextFile = 0;
   let operations = [];
-  let writer;
   let inflatedBytes = 0;
-  const queue = operation => operations.push(operation);
   const unzip = new window.fflate.Unzip(entry => {
     if (entry.name.endsWith("/")) return;
     reserve(0, 1);
     const name = String(++nextFile);
     let handle;
-    queue(async () => {
-      handle = await directory.getFileHandle(name, { create: true });
-      writer = await handle.createWritable();
-    });
+    let writer;
+    let chunks = [];
+    let buffered = 0;
     entry.ondata = (error, chunk, final) => {
       if (error) throw error;
       if (chunk.length) {
         inflatedBytes += chunk.length;
-        queue(() => writer.write(chunk));
+        chunks.push(chunk);
+        buffered += chunk.length;
       }
-      if (final) queue(async () => {
-        await writer.close();
-        writer = undefined;
-        if (!await accept(await handle.getFile())) await directory.removeEntry(name);
+      if (!final && buffered < 8 * 1024 * 1024) return;
+      const bytes = new Blob(chunks);
+      chunks = [];
+      buffered = 0;
+      operations.push(async () => {
+        handle ??= await directory.getFileHandle(name, { create: true });
+        writer ??= await handle.createWritable();
+        try {
+          if (bytes.size) await writer.write(bytes);
+          if (final) {
+            await writer.close();
+            writer = undefined;
+            if (!await accept(await handle.getFile())) await directory.removeEntry(name);
+          }
+        } catch (error) {
+          await writer?.abort().catch(() => {});
+          throw error;
+        }
       });
     };
     entry.start();
   });
   unzip.register(window.fflate.UnzipInflate);
   try {
-    // Use larger reads for typical DICOM data, stepping down for highly compressed archives.
+    // Accumulate output per entry across reads so typical DICOM files take one write.
     const maxReadSize = 512 * 1024;
     let readSize = 32768;
     for (let offset = 0; offset < file.size;) {
@@ -98,16 +110,42 @@ async function readDesktopZip(file, reserve, accept) {
       readSize = inflatedBytes > 8 * 1024 * 1024 ? 32768 : Math.min(readSize * 2, maxReadSize);
     }
   } catch (error) {
-    await writer?.abort().catch(() => {});
     await storage.removeEntry(directory.name, { recursive: true }).catch(() => {});
     if (error.name === "QuotaExceededError") throw new Error("The ZIP exceeded the available space for temporary DICOM files.");
     throw error;
   }
 }
 
+async function fitsInMemoryZip(file) {
+  // ZIP64, split archives, and unknown sizes use the disk-backed path.
+  const tail = new DataView(await file.slice(Math.max(0, file.size - 65557)).arrayBuffer());
+  for (let end = tail.byteLength - 22; end >= 0; end--) {
+    if (tail.getUint32(end, true) !== 0x06054b50 ||
+        end + 22 + tail.getUint16(end + 20, true) !== tail.byteLength) continue;
+    const count = tail.getUint16(end + 10, true);
+    const size = tail.getUint32(end + 12, true);
+    const offset = tail.getUint32(end + 16, true);
+    if (tail.getUint32(end + 4, true) || count > fileLimit || size > 8 * 1024 * 1024 ||
+        offset + size !== file.size - tail.byteLength + end) return false;
+    const directory = new DataView(await file.slice(offset, offset + size).arrayBuffer());
+    let total = 0;
+    let cursor = 0;
+    for (let i = 0; i < count; i++) {
+      if (cursor + 46 > size || directory.getUint32(cursor, true) !== 0x02014b50) return false;
+      total += directory.getUint32(cursor + 24, true);
+      if (total > 64 * 1024 * 1024) return false;
+      cursor += 46 + directory.getUint16(cursor + 28, true) +
+        directory.getUint16(cursor + 30, true) + directory.getUint16(cursor + 32, true);
+    }
+    return cursor === size;
+  }
+  return false;
+}
+
 async function readZip(file, reserve, accept) {
   if (!window.fflate) throw new Error("ZIP support is missing. Install the viewer dependencies and reload.");
-  if (window.pacsmanDesktop?.diskBackedZip) return readDesktopZip(file, reserve, accept);
+  if (window.pacsmanDesktop?.diskBackedZip &&
+      (file.size > importLimit || !await fitsInMemoryZip(file))) return readDesktopZip(file, reserve, accept);
   if (file.size > importLimit) throw new Error("The ZIP exceeds the 256 MB import limit.");
   const pending = [];
   const unzip = new window.fflate.Unzip((entry) => {
@@ -123,8 +161,9 @@ async function readZip(file, reserve, accept) {
     entry.start();
   });
   unzip.register(window.fflate.UnzipInflate);
-  for (let offset = 0; offset < file.size; offset += 32768) {
-    const chunk = new Uint8Array(await file.slice(offset, offset + 32768).arrayBuffer());
+  const readSize = 256 * 1024;
+  for (let offset = 0; offset < file.size; offset += readSize) {
+    const chunk = new Uint8Array(await file.slice(offset, offset + readSize).arrayBuffer());
     unzip.push(chunk, offset + chunk.length === file.size);
     for (const blob of pending.splice(0)) await accept(blob);
   }

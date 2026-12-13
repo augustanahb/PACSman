@@ -24,6 +24,18 @@
   </div>
 </header>
 <main>
+  <section id="transfers" hidden aria-labelledby="transfers-title">
+    <div class="transfer-heading">
+      <h2 id="transfers-title">PACS transfers</h2>
+      <button id="clear-transfer-queue" disabled>Clear download queue</button>
+    </div>
+    <p id="transfers-empty">No transfers in this session.</p>
+    <table id="transfer-table" hidden aria-labelledby="transfers-title">
+      <thead><tr><th>Study</th><th>Progress</th><th>Elapsed</th><th>Transferred</th><th>Speed</th><th>Actions</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p id="transfer-error" role="status" hidden></p>
+  </section>
   <table id="downloads" class="study-table" aria-label="Downloaded studies">
     <thead><tr></tr></thead><tbody></tbody>
   </table>

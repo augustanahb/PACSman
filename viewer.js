@@ -816,7 +816,9 @@ function start() {
         preview.className = "series-thumb";
         preview.setAttribute("aria-hidden", "true");
         const caption = document.createElement("div");
-        count.textContent = items.length + (items.length === 1 ? " image read" : " images read");
+        count.textContent = total > items.length ? `${items.length} / ${total} images` :
+            items.length + (items.length === 1 ? (complete ? " image" : " image read") :
+              (complete ? " images" : " images read"));
         caption.append(title, count, bar);
         const button = document.createElement("button");
         button.type = "button";
@@ -982,15 +984,23 @@ function start() {
     const loaded = [];
     const imageItems = [];
     const existing = new Set(append ? groups.map(items => value(items[0], "0020000D")) : []);
-    const seen = new Set();
+    const seen = new Set(existing);
+    const requests = [];
     for (const { study, cache } of entries) {
-      if (existing.has(study) || seen.has(study)) continue;
-      const instances = await json(studyUrl(study, cache) + "/metadata");
-      if (!instances.some(isDisplayImage)) continue;
-      for (const item of instances) cachedImageSources.set(item, cache);
-      imageItems.push(...instances);
-      loaded.push(study);
+      if (seen.has(study)) continue;
       seen.add(study);
+      requests.push({ study, cache });
+    }
+    for (let offset = 0; offset < requests.length; offset += 3) {
+      const batch = await Promise.all(requests.slice(offset, offset + 3).map(async ({ study, cache }) => ({
+        study, cache, instances: await json(studyUrl(study, cache) + "/metadata?viewer=1"),
+      })));
+      for (const { study, cache, instances } of batch) {
+        if (!instances.some(isDisplayImage)) continue;
+        for (const item of instances) cachedImageSources.set(item, cache);
+        imageItems.push(...instances);
+        loaded.push(study);
+      }
     }
     if (loaded.length) {
       if (!append) {
@@ -1100,17 +1110,50 @@ function start() {
   const sidebarTransfer = byId("sidebar-transfer");
   const sidebarTransferBar = sidebarTransfer.querySelector("progress");
   let sidebarTransferTimer;
-  window.pacsmanDesktop?.onTransferProgress?.(({ message, detail, completed, total, finished }) => {
+  function showSidebarTransfer({ message, detail, completed, total, finished }) {
     clearTimeout(sidebarTransferTimer);
     byId("sidebar-transfer-message").textContent = message;
     byId("sidebar-transfer-detail").textContent = detail;
+    byId("sidebar-transfer-detail").title = detail;
     sidebarTransfer.hidden = false;
-    sidebarTransferBar.hidden = finished;
+    sidebarTransferBar.hidden = Boolean(finished);
     if (total > 0 && completed != null) {
       sidebarTransferBar.max = total;
       sidebarTransferBar.value = completed;
     } else sidebarTransferBar.removeAttribute("value");
     if (finished) sidebarTransferTimer = setTimeout(() => { sidebarTransfer.hidden = true; }, 3500);
+  }
+  let monitoringDownloads = false;
+  async function monitorDownloads() {
+    if (monitoringDownloads) return;
+    monitoringDownloads = true;
+    try {
+      while (true) {
+        const jobs = await json("/api/download-jobs");
+        const active = jobs.filter(job => ["queued", "running", "pausing", "paused", "canceling"].includes(job.state));
+        const current = active.find(job => job.state === "running") ?? active[0];
+        if (!current) {
+          const last = jobs.at(-1);
+          showSidebarTransfer({
+            message: last?.state === "failed" ? "PACS download failed" : "PACS download queue is idle",
+            detail: last?.error ?? last?.name ?? "", finished: true,
+          });
+          break;
+        }
+        showSidebarTransfer({
+          message: current.name + " · " + (current.state === "running" ? "Downloading" : current.state),
+          detail: current.total > 0 ? `${current.completed ?? 0} / ${current.total} images` : "",
+          completed: current.completed, total: current.total, finished: false,
+        });
+        await new Promise(resolve => setTimeout(resolve, 750));
+      }
+    } catch (error) {
+      showSidebarTransfer({message: "Download status unavailable", detail: error.message, finished: true});
+    } finally { monitoringDownloads = false; }
+  }
+  window.pacsmanDesktop?.onTransferProgress?.(progress => {
+    if (progress.managed) void monitorDownloads();
+    else if (!monitoringDownloads) showSidebarTransfer(progress);
   })?.catch(console.error);
 
   window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
@@ -1688,8 +1731,7 @@ function start() {
     column.oblique = null;
     column.building = false;
     const geometry = ctGeometry(groups[group]);
-    const items = geometry?.items || groups[group].slice().sort((a, b) =>
-      Number(value(a, "00200013")) - Number(value(b, "00200013")));
+    const items = geometry?.items || orderSeries(groups[group]).items;
     column.axialWindow = seriesDicomWindow(items);
     column.frame = value(items[0], "00200052");
     for (const state of column.states) {
@@ -2443,9 +2485,7 @@ function start() {
     state.group = group;
     state.view = "axial";
     state.geometry = ctGeometry(groups[group]);
-    state.items = state.geometry?.items || groups[group].slice().sort((a, b) =>
-      Number(value(a, "00200013")) - Number(value(b, "00200013")) ||
-      value(a, "00080018").localeCompare(value(b, "00080018")));
+    state.items = state.geometry?.items || orderSeries(groups[group]).items;
     if (saved && state.geometry) state.view = saved.primary;
     state.restoredView = saved?.views[state.view];
     state.index = savedIndex(saved?.views[state.view], state.items, gridLength(state), 0);
@@ -2942,13 +2982,23 @@ function start() {
     }
   }
 
+  function orderMrAxial(items) {
+    if (value(items[0], "00080060") !== "MR") return items;
+    const [rx, ry, , cx, cy] = (items[0]["00200037"]?.Value ?? []).map(Number);
+    if (!(Math.abs(rx * cy - ry * cx) >= .5)) return items;
+    const positions = items.map(item => Number(item["00200032"]?.Value?.[2]));
+    if (!positions.every(Number.isFinite) || positions.every(z => z === positions[0])) return items;
+    return items.map((item, i) => ({ item, z: positions[i] }))
+      .sort((a, b) => b.z - a.z).map(({ item }) => item);
+  }
+
   function orderSeries(group) {
     const source = axialGeometry(group);
     const items = source?.items ?? group.slice().sort((a, b) =>
       Number(value(a, "00200013")) - Number(value(b, "00200013")) ||
       value(a, "00080018").localeCompare(value(b, "00080018")));
     const geometry = source && group.every(item => value(item, "00080060") === "CT") ? source : null;
-    return { items, geometry };
+    return { items: orderMrAxial(items), geometry };
   }
 
   function clearWarmedSeries() {
