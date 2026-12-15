@@ -610,17 +610,18 @@ function start() {
         graphicsProbe ??= viewerPerformance.probeGraphics();
         const previous = effectiveProfile;
         effectiveProfile = viewerPerformance.choose(hardware, graphicsProbe, preferences.performanceTier, previous);
-        const { tier, requested, workers, retained, ram, gpu, pressure, adapter } = effectiveProfile;
+        const { tier, requested, workers, retained, ram, mpr, gpu, pressure, adapter } = effectiveProfile;
         appliedMemoryBudget = ram;
         decodedBudget = Math.max(16 * mib, Math.floor(ram / (4 * mib)) * mib);
         const borrowed = runningMprJob?.borrowedCache || 0;
         const cacheLimit = Math.max(16 * mib, decodedBudget - borrowed);
         if (core.imageCache.getCacheInfo().maximumSizeInBytes !== cacheLimit) core.imageCache.setMaximumSizeBytes(cacheLimit);
         volumeBudget = ram - decodedBudget;
-        comparisonBudget = volumeBudget;
+        comparisonBudget = Math.max(volumeBudget, mpr);
         maxRetainedVolumes = retained;
         mprConcurrency = Math.min(workers, logicalCores, hardware.logicalCores);
-        sliceTextureBudget = Math.floor(gpu * .35);
+        // Use Cornerstone's direct canvas path on low-tier desktops, as on the web.
+        sliceTextureBudget = tier === "low" ? 0 : Math.floor(gpu * .35);
         grayscaleRenderer?.setBudget(sliceTextureBudget);
         trimRetainedVolumes();
         if (previous && (previous.ram > ram || previous.tier !== tier)) preloadEpoch++;
@@ -648,7 +649,7 @@ function start() {
         if (performanceLogging && profileKey !== lastProfileLog) {
           lastProfileLog = profileKey;
           recordPerformance("profile", { tier, requested, pressure, ramBudgetBytes: ram, gpuBudgetBytes: gpu,
-            availableBytes: hardware.availableBytes, totalBytes: hardware.totalBytes,
+            mprBudgetBytes: comparisonBudget, availableBytes: hardware.availableBytes, totalBytes: hardware.totalBytes,
             logicalCores: hardware.logicalCores, adapter, renderer: graphicsProbe.renderer });
         }
         return true;
@@ -2072,6 +2073,11 @@ function start() {
   }
 
   async function prepareComparisonVolume(column) {
+    if (desktopMemory && !effectiveProfile) {
+      const revision = column.revision;
+      await refreshCacheBudget();
+      if (!comparison?.columns.includes(column) || revision !== column.revision) return;
+    }
     const axial = column.states[0];
     const geometry = axial.geometry;
     const axialOnly = comparison.columns.length >= 3;
@@ -4004,8 +4010,9 @@ function start() {
         return;
       }
     }
-    const budget = volumeBudget + (desktopMemory && group === active
-      ? Math.max(0, Math.min(fullBytes - volumeBudget, decodedBudget - 64 * mib)) : 0);
+    const residentBudget = desktopMemory && group === active ? comparisonBudget : volumeBudget;
+    const budget = residentBudget + (desktopMemory && group === active
+      ? Math.max(0, Math.min(fullBytes - residentBudget, decodedBudget - 64 * mib)) : 0);
     const estimate = Math.min(budget, fullBytes);
     const reserved = reservedMprBytes();
     const retainedBytes = trimRetainedVolumes(estimate + reserved);
@@ -4016,7 +4023,7 @@ function start() {
 
     const allowedBytes = Math.max(0, budget - retainedBytes - reserved);
     job.reservedBytes = Math.min(allowedBytes, estimate);
-    job.borrowedCache = budget - volumeBudget;
+    job.borrowedCache = budget - residentBudget;
     if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget - job.borrowedCache);
     async function waitForPriority() {
       if (!current()) return;

@@ -41,9 +41,14 @@ const viewerPerformance = (() => {
     const profile = profiles[tier];
     const availableBudget = Math.floor(availableBytes / Math.max(viewers, 1) / (128 * mib)) * 32;
     const ram = Math.min(profile.ramMiB, Math.max(64, availableBudget)) * mib;
+    // The reformat volume holds original pixels. Its limit is independent of the
+    // cache tier when the machine has enough memory for a full-size volume.
+    const availablePerViewer = availableBytes / Math.max(viewers, 1);
+    const availableForVolume = Math.min(availablePerViewer * .4, (availableBytes - 768 * mib) / Math.max(viewers, 1));
+    const mpr = Math.max(0, Math.min(768 * mib, availableForVolume - ram / 4));
     const gpu = graphics.available ? Math.min(profile.gpuMiB * mib,
       desktopVram ? Math.floor(desktopVram / Math.max(viewers, 1) / 8) : profile.gpuMiB * mib) : 0;
-    return { ...profile, requested, tier, pressure: effectivePressure, healthy, ram, gpu, adapter, logicalCores };
+    return { ...profile, requested, tier, pressure: effectivePressure, healthy, ram, mpr, gpu, adapter, logicalCores };
   }
 
   return { probeGraphics, choose };
