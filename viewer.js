@@ -3137,15 +3137,6 @@ function start() {
       }
       if (ticket !== generation) return;
       const settings = preserve && core.getImage(viewport) ? core.getViewport(viewport) : undefined;
-      if (settings && ready?.samplingStep > 1) {
-        const prior = core.getImage(viewport);
-        const ratio = image.columnPixelSpacing / prior.columnPixelSpacing;
-        if (Number.isFinite(ratio) && ratio > 0 && ratio !== 1) {
-          settings.scale *= ratio;
-          settings.translation.x /= ratio;
-          settings.translation.y /= ratio;
-        }
-      }
       core.displayImage(viewport, image, settings);
       if (!settings) core.reset(viewport);
       restoreViewport(viewport, saved);
@@ -3481,9 +3472,8 @@ function start() {
   function displayReadyMpr(ready) {
     volume = ready;
     previewVolume = null;
-    mprMessage = ready.samplingStep > 1 ? "MPR is using reduced in-plane resolution to fit available memory." : "";
+    mprMessage = "";
     drawMprPanes(false);
-    if (ready.samplingStep > 1) void show(index);
     if (crosshairEnabled) centerCrosshair();
     core.resize(viewport);
     updateControls(!!core.getImage(activeSurface));
@@ -3538,7 +3528,6 @@ function start() {
     if (volume && group !== active && retainedBytes + estimate > volumeBudget) return;
 
     const allowedBytes = Math.max(0, volumeBudget - retainedBytes);
-    const samplingStep = mprSamplingStep(geometry, allowedBytes);
     runningMprJob = job;
     const current = () => mprJobs.get(group) === job;
     const visible = () => current() && activeMprGroup() === group;
@@ -3555,7 +3544,7 @@ function start() {
               showMprJobProgress(job);
             }
           } else if (visible()) showMprJobProgress(job);
-        }, allowedBytes, samplingStep);
+        }, allowedBytes);
       if (!current() || !ready) return;
       completedVolumes.set(group, {
         volume: ready,
