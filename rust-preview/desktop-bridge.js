@@ -62,7 +62,10 @@
         throw Error("Unknown cached DICOM image.");
       }
       const response = await request(resource.pathname + resource.search);
-      if (!response.ok) throw Error(`Could not read the cached DICOM image (HTTP ${response.status}).`);
+      if (!response.ok) {
+        throw Object.assign(new Error(`Could not read the cached DICOM image (HTTP ${response.status}).`),
+          { status: response.status });
+      }
       return response.arrayBuffer();
     },
     dicomHeaders: requestUrl => {

@@ -878,16 +878,18 @@ def cached(study, series=None, instance=None, cache_key=None):
         directory /= uid(series)
     if instance:
         path = directory / (uid(instance) + ".dcm")
-        paths = [path] if path.is_file() else []
+        paths = [path] if extended_io_path(path).is_file() else []
     else:
-        paths = sorted(directory.glob("*.dcm" if series else "*/*.dcm"))
+        storage = extended_io_path(directory)
+        paths = sorted(directory / path.relative_to(storage)
+                       for path in storage.glob("*.dcm" if series else "*/*.dcm"))
     if not paths:
         raise Problem(404, "No cached DICOM objects. Retrieve the study first.")
     return paths
 
 
 def metadata(path):
-    ds = dcmread(path, stop_before_pixels=True)
+    ds = dcmread(extended_io_path(path), stop_before_pixels=True)
     return ds.to_json_dict()
 
 
@@ -920,6 +922,7 @@ def write_viewer_index(directory, items):
 
 
 def viewer_metadata(directory, progress=None):
+    directory = extended_io_path(directory)
     try:
         return (directory / VIEWER_INDEX_NAME).read_bytes()
     except FileNotFoundError:
@@ -1031,6 +1034,13 @@ def export_study_labels(path):
     return identity, f"{name} {patient_id}", f"{date} {clock}"
 
 
+def extended_io_path(path):
+    name = str(path)
+    if os.name != "nt" or name.startswith("\\\\?\\"):
+        return path
+    return Path("\\\\?\\UNC\\" + name[2:] if name.startswith("\\\\") else "\\\\?\\" + name)
+
+
 def export_downloads(body):
     entries = body.get("entries")
     folder = body.get("folder")
@@ -1043,10 +1053,7 @@ def export_downloads(body):
     selected_folder = Path(folder)
     if not selected_folder.is_absolute():
         raise Problem(400, "The export folder is unavailable.")
-    destination = selected_folder
-    if os.name == "nt" and not str(destination).startswith("\\\\?\\"):
-        name = str(destination.resolve())
-        destination = Path("\\\\?\\UNC\\" + name[2:] if name.startswith("\\\\") else "\\\\?\\" + name)
+    destination = extended_io_path(selected_folder.resolve())
     if not destination.is_dir():
         raise Problem(400, "The export folder is unavailable.")
     studies = {}
@@ -1061,7 +1068,7 @@ def export_downloads(body):
         for file in paths:
             if file.resolve() != expected / file.parent.name / file.name:
                 raise Problem(400, "A cached DICOM file redirects outside its expected location.")
-        studies[study, key] = paths
+        studies[study, key] = [extended_io_path(file) for file in paths]
     labeled = [(*export_study_labels(paths[0]), paths) for paths in studies.values()]
     patients = {}
     used_names = set()
@@ -1531,9 +1538,9 @@ class Handler(BaseHTTPRequestHandler):
                         preview = stage / uid(series) / (uid(instance) + ".dcm")
                         if not preview.is_file():
                             raise Problem(404, "That image has not arrived yet.")
-                        data = preview.read_bytes()
+                        data = extended_io_path(preview).read_bytes()
                 if data is None:
-                    data = cached(study, series, instance, cache_key)[0].read_bytes()
+                    data = extended_io_path(cached(study, series, instance, cache_key)[0]).read_bytes()
                 self.reply(200, "application/dicom", data)
                 return
             paths = cached(study, series, instance, cache_key)
@@ -1577,6 +1584,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         for path in paths:
+            path = extended_io_path(path)
             syntax = dcmread(path, stop_before_pixels=True).file_meta.TransferSyntaxUID
             self.wfile.write(f"--{boundary}\r\nContent-Type: application/dicom; transfer-syntax={syntax}\r\n\r\n".encode())
             with path.open("rb") as source:

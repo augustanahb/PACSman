@@ -66,15 +66,80 @@ if (!window.cornerstone || !window.dicomParser || !loader) {
 
 function start() {
   const core = window.cornerstone;
+  const desktopMemory = window.pacsmanDesktop?.hardware;
   const archivedItems = new Map();
   const archiveIds = new WeakMap();
   const releaseArchiveId = new FinalizationRegistry(id => archivedItems.delete(id));
+
+  function nativeMonochromeImage(data, imageId) {
+    const syntax = data?.string("x00020010");
+    if (syntax !== "1.2.840.10008.1.2" && syntax !== "1.2.840.10008.1.2.1") return;
+    const photometric = data.string("x00280004");
+    const rows = data.uint16("x00280010");
+    const columns = data.uint16("x00280011");
+    const allocated = data.uint16("x00280100");
+    const stored = data.uint16("x00280101");
+    const representation = data.uint16("x00280103");
+    const pixels = data.elements.x7fe00010;
+    const count = rows * columns;
+    const byteCount = count * allocated / 8;
+    if ((photometric !== "MONOCHROME1" && photometric !== "MONOCHROME2") ||
+        data.uint16("x00280002") !== 1 || (data.intString("x00280008") ?? 1) !== 1 ||
+        (allocated !== 8 && allocated !== 16) || !(stored > 0 && stored <= allocated) ||
+        data.uint16("x00280102") !== stored - 1 || (representation !== 0 && representation !== 1) ||
+        !pixels || pixels.encapsulatedPixelData || !Number.isSafeInteger(count) || count <= 0 ||
+        (pixels.length !== byteCount && pixels.length !== byteCount + (byteCount % 2)) ||
+        pixels.dataOffset + pixels.length > data.byteArray.byteLength ||
+        data.elements.x00283000 || data.elements.x00283010 ||
+        !["", "LINEAR"].includes(data.string("x00281056") ?? "")) return;
+    const raw = new DataView(data.byteArray.buffer, data.byteArray.byteOffset + pixels.dataOffset, byteCount);
+    const signed = representation === 1;
+    const values = signed ? new Int16Array(count) : new Uint16Array(count);
+    const range = 2 ** stored;
+    let min = Infinity;
+    let max = -Infinity;
+    for (let i = 0; i < count; i++) {
+      const sample = (allocated === 8 ? raw.getUint8(i) : raw.getUint16(i * 2, true)) & (range - 1);
+      const value = signed && sample >= range / 2 ? sample - range : sample;
+      values[i] = value;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    }
+    const slope = data.floatString("x00281053") || 1;
+    const intercept = data.floatString("x00281052") || 0;
+    const center = data.floatString("x00281050");
+    const width = data.floatString("x00281051");
+    return {
+      data, imageId, rows, columns, width: columns, height: rows,
+      rowPixelSpacing: data.floatString("x00280030", 0) || 1,
+      columnPixelSpacing: data.floatString("x00280030", 1) || 1,
+      slope, intercept, minPixelValue: min, maxPixelValue: max,
+      windowCenter: Number.isFinite(center) ? center : (min + max) * slope / 2 + intercept,
+      windowWidth: width > 0 ? width : Math.max(1, Math.abs((max - min) * slope)),
+      color: false, rgba: false, invert: photometric === "MONOCHROME1",
+      getPixelData: () => values, sizeInBytes: values.byteLength + data.byteArray.byteLength,
+      render: core.rendering.grayscaleImage,
+    };
+  }
+
+  function loadWadoSlice(id, read) {
+    const options = read ? { loader: read } : undefined;
+    const load = loader.wadouri.loadImage(id, options);
+    if (!desktopMemory) return load;
+    return { ...load, decache: () => load.decache?.(), promise: load.promise.catch(error => {
+      const { url } = loader.wadouri.parseImageId(id);
+      const data = error?.dataSet ?? loader.wadouri.dataSetCacheManager.get(url);
+      const image = nativeMonochromeImage(data, id);
+      if (!image) throw error;
+      if (performanceLogging) recordPerformance("slice-native-decode", { ...imageErrorDetails(error) });
+      return image;
+    }) };
+  }
+
   function loadSliceImage(id) {
     const readCachedDicom = window.pacsmanDesktop?.readCachedDicom;
     if (!id.startsWith("pacsman-zip:")) {
-      return loader.wadouri.loadImage(id, readCachedDicom && window.pacsmanDesktop.dicomHeaders?.(id)
-        ? { loader: readCachedDicom }
-        : undefined);
+      return loadWadoSlice(id, readCachedDicom && window.pacsmanDesktop.dicomHeaders?.(id) ? readCachedDicom : undefined);
     }
     const item = archivedItems.get(id)?.deref();
     return { promise: (async () => {
@@ -82,7 +147,7 @@ function start() {
       const url = URL.createObjectURL(await item.archiveRead());
       let load;
       try {
-        load = loader.wadouri.loadImage("wadouri:" + url);
+        load = loadWadoSlice("wadouri:" + url);
         const image = await load.promise;
         image.imageId = id;
         return image;
@@ -94,12 +159,11 @@ function start() {
   }
   core.registerImageLoader("pacsman-zip", loadSliceImage);
   let preferences = viewerPreferences.read();
-  const desktopMemory = window.pacsmanDesktop?.hardware;
   const mib = 1024 * 1024;
   loader.external.cornerstone = core;
   loader.external.dicomParser = window.dicomParser;
   loader.configure({ useWebWorkers: true, beforeSend: (xhr, imageId) => window.pacsmanDesktop?.dicomHeaders?.(imageId) });
-  if (window.pacsmanDesktop?.readCachedDicom) core.registerImageLoader("wadouri", loadSliceImage);
+  if (desktopMemory) core.registerImageLoader("wadouri", loadSliceImage);
   const logicalCores = navigator.hardwareConcurrency || 2;
   let mprConcurrency = 1;
   loader.webWorkerManager.initialize({
@@ -3495,14 +3559,16 @@ function start() {
 
   function imageErrorDetails(error) {
     const cause = error?.error ?? error;
-    const status = cause?.request?.status ?? cause?.xhr?.status ?? cause?.status;
+    const status = cause?.request?.status ?? cause?.xhr?.status ?? cause?.target?.status ?? cause?.status;
     const message = typeof cause === "string" ? cause : cause?.message ?? "";
+    const syntax = error?.dataSet?.string("x00020010");
     const kind = /transfer syntax|unsupported|codec/i.test(message) ? "codec"
       : /worker/i.test(message) ? "worker"
       : /memory|allocation/i.test(message) ? "memory"
       : /dimension|pixel/i.test(message) ? "pixel-data"
       : Number.isInteger(status) ? "image-request" : "unknown";
-    return { kind, ...(Number.isInteger(status) && { status }) };
+    return { kind, ...(Number.isInteger(status) && { status }),
+      ...(/^1\.2\.840\.10008\.1\.2(?:\.\d+)*$/.test(syntax ?? "") && { transferSyntax: syntax }) };
   }
 
   function schedulePrefetch(imageId, isCurrent) {
