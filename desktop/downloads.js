@@ -36,14 +36,17 @@ async function request(url, data) {
   return result;
 }
 
-async function refresh(message) {
+async function refresh(message, preserveStatus = false) {
   const ticket = ++revision;
   try {
     const items = await request("/api/downloads");
     if (ticket !== revision) return;
     all = items;
     table.setItems(items, true);
-    status.textContent = message || (items.length ? items.length + " downloaded studies" : "No downloaded studies.");
+    if (!preserveStatus || !busy) {
+      status.textContent = message || (items.length ? items.length + " downloaded studies" : "No downloaded studies.");
+    }
+    return true;
   } catch (error) {
     if (ticket === revision) status.textContent = error.message;
   }
@@ -111,7 +114,7 @@ if (window.pacsmanDesktop?.managedDownloads) {
     queued: "Queued", running: "Downloading", pausing: "Pausing", paused: "Paused",
     canceling: "Canceling", canceled: "Canceled", failed: "Failed", finished: "Finished",
   };
-  let finished = null;
+  let finished = new Set();
   let polling = false;
   let clearing = false;
   section.hidden = false;
@@ -132,6 +135,14 @@ if (window.pacsmanDesktop?.managedDownloads) {
   const menuElement = byId("transfer-menu");
   const transferMenu = connectStudyMenu(menuElement, async action => {
     const id = menuJob;
+    const entry = rows.get(id)?.entry;
+    if (action === "open" || action === "export") {
+      if (entry && !busy) {
+        if (action === "open") await openStudies([entry]);
+        else chooseExport([entry]);
+      }
+      return;
+    }
     pendingActions.add(id);
     showTransferError();
     try {
@@ -158,9 +169,12 @@ if (window.pacsmanDesktop?.managedDownloads) {
       cancel: ["queued", "running", "paused", "failed"],
     };
     const state = rows.get(id)?.state;
-    if (pendingActions.has(id) || !Object.values(allowed).some(states => states.includes(state))) return;
+    const completed = state === "finished" && !!rows.get(id)?.entry && !busy;
+    if (pendingActions.has(id) || (!completed && !Object.values(allowed).some(states => states.includes(state)))) return;
     for (const button of menuElement.querySelectorAll("button")) {
-      button.disabled = !allowed[button.dataset.action].includes(state);
+      const states = allowed[button.dataset.action];
+      button.hidden = completed === !!states;
+      button.disabled = states ? !states.includes(state) : !completed;
     }
     menuJob = id;
     transferMenu.show(event.type === "contextmenu" ? event : null, row);
@@ -180,8 +194,16 @@ if (window.pacsmanDesktop?.managedDownloads) {
       progress.setAttribute("aria-label", "Download progress");
       cells[4].append(progress, summary);
       element.tabIndex = 0;
+      const openFinished = () => {
+        if (row.entry) void openStudies([row.entry]);
+      };
+      element.addEventListener("dblclick", openFinished);
       element.addEventListener("contextmenu", event => showJobMenu(event, element, job.id));
       element.addEventListener("keydown", event => {
+        if (event.key === "Enter" && row.entry) {
+          event.preventDefault();
+          openFinished();
+        }
         if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
           showJobMenu(event, element, job.id);
         }
@@ -191,6 +213,7 @@ if (window.pacsmanDesktop?.managedDownloads) {
     }
     if (row.state !== job.state && menuJob === job.id && !menuElement.hidden) transferMenu.hide();
     row.state = job.state;
+    row.entry = job.state === "finished" && job.cache && job.study ? {study: job.study, cache: job.cache} : null;
     const {cells, label, received, progress} = row;
     for (const [index, value] of [job.date, job.patient_name, job.patient_id, job.name].entries()) {
       cells[index].textContent = value || "—";
@@ -229,9 +252,8 @@ if (window.pacsmanDesktop?.managedDownloads) {
       clearQueue.disabled = clearing || !jobs.some(job => job.state === "queued");
       transferTable.hidden = !jobs.length;
       byId("transfers-empty").hidden = !!jobs.length;
-      const completed = new Set(jobs.filter(job => job.state === "finished").map(job => job.id));
-      if (finished && [...completed].some(id => !finished.has(id))) refresh();
-      finished = completed;
+      const completed = new Set(jobs.filter(job => job.state === "finished" && job.cache).map(job => job.id));
+      if (![...completed].some(id => !finished.has(id)) || await refresh(undefined, true)) finished = completed;
     } catch (error) {
       showTransferError(error.message);
     } finally {

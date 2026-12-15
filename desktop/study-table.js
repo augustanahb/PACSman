@@ -246,7 +246,7 @@ function createStudyTable(table, columns, { reorder = false, dragSelection = fal
 }
 
 function connectStudyMenu(menu, onAction) {
-  const enabledButtons = () => [...menu.querySelectorAll("button:enabled")];
+  const enabledButtons = () => [...menu.querySelectorAll("button:enabled:not([hidden])")];
   let sourceRow;
   function hide() {
     menu.hidden = true;

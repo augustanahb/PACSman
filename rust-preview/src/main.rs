@@ -293,7 +293,7 @@ async fn pacs_close_studies(window: WebviewWindow, app: AppHandle) -> Result<(),
 async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool, format: String) -> Result<Option<Value>, String> {
     owner_label(&window)?;
     validate_entries(&entries)?;
-    let Some(folder) = rfd::AsyncFileDialog::new().set_title("Choose an export folder").pick_folder().await else {
+    let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window).set_title("Choose an export folder").pick_folder().await else {
         return Ok(None);
     };
     let folder = folder.path().to_path_buf();

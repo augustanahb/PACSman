@@ -10,12 +10,13 @@ import tempfile
 import time
 import webbrowser
 from collections import deque
+from contextlib import contextmanager, nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Empty
-from threading import Event, Lock, RLock, Thread
+from threading import BoundedSemaphore, Event, Lock, RLock, Thread
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -54,14 +55,17 @@ HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 CONFIG = {}
 # Where each study was last cached, so cached routes find it whichever server it came from.
 STUDY_DIRS = {}
-# The study a C-MOVE is currently delivering to the local listener (one retrieval at a time).
+# Active C-MOVE destinations keyed by the incoming study UID.
 ACTIVE = {}
 ACTIVE_LOCK = Lock()
 POST_LOCK = Lock()
+CACHE_MUTATION_LOCK = Lock()
+STUDY_LOCKS = {}
 TRANSFER_LOCK = RLock()
 TRANSFERS = {}
 DOWNLOAD_LOCK = RLock()
 DOWNLOAD_JOBS = {}
+DOWNLOAD_SLOTS = BoundedSemaphore(4)
 LISTENER = {"server": None, "state": "off", "message": "Not started."}
 
 
@@ -194,11 +198,14 @@ def public_settings():
 
 def save_settings(data):
     global CONFIG
-    clean = clean_settings(data, CONFIG["http_port"])
-    updated = {**CONFIG, **clean}
-    write_config(updated)
-    CONFIG = updated
-    start_listener()
+    with DOWNLOAD_LOCK:
+        if any(job.get("started") for job in DOWNLOAD_JOBS.values()):
+            raise Problem(409, "Pause or finish the current PACS downloads before changing the connection settings.")
+        clean = clean_settings(data, CONFIG["http_port"])
+        updated = {**CONFIG, **clean}
+        write_config(updated)
+        CONFIG = updated
+        start_listener()
     return public_settings()
 
 
@@ -336,11 +343,12 @@ def store_object(ds, file_meta, study, stage):
 
 
 def listener_store(event):
-    # Only accept objects for the study a C-MOVE is currently delivering.
+    study = str(event.dataset.get("StudyInstanceUID", ""))
     with ACTIVE_LOCK:
-        study, stage, receipt = ACTIVE.get("study"), ACTIVE.get("stage"), ACTIVE.get("receipt")
-    if not study:
+        target = ACTIVE.get(study)
+    if not target:
         return 0xC000
+    stage, receipt = target
     return store_received(event, study, stage, receipt)
 
 
@@ -526,7 +534,7 @@ def retrieve_move(study, patient, server, stage, progress, receipt, job=None):
     local = CONFIG["local"]
     model = MODELS[CONFIG["model"]][2]
     with ACTIVE_LOCK:
-        ACTIVE.update(study=study, stage=stage, receipt=receipt)
+        ACTIVE[study] = (stage, receipt)
     try:
         assoc = association(model, server)
         try:
@@ -549,7 +557,7 @@ def retrieve_move(study, patient, server, stage, progress, receipt, job=None):
             count = count_objects(stage)
     finally:
         with ACTIVE_LOCK:
-            ACTIVE.clear()
+            ACTIVE.pop(study, None)
     if code == 0xA801:
         raise Problem(502, f"The PACS does not know the move destination \"{local['ae_title']}\". Register it "
                            f"in the PACS with this computer's IP address and listener port {local['listener_port']}.")
@@ -574,7 +582,32 @@ def retrieval_root(study, server, temporary):
     return persistent if (persistent / study).is_dir() else cache_root(server, temporary)
 
 
+@contextmanager
+def study_access(study):
+    with TRANSFER_LOCK:
+        lock, users = STUDY_LOCKS.get(study, (RLock(), 0))
+        STUDY_LOCKS[study] = lock, users + 1
+    try:
+        with lock:
+            yield
+    finally:
+        with TRANSFER_LOCK:
+            _, users = STUDY_LOCKS[study]
+            if users == 1:
+                del STUDY_LOCKS[study]
+            else:
+                STUDY_LOCKS[study] = lock, users - 1
+
+
 def retrieve(study, patient, server, progress=lambda _: None, temporary=False, job=None):
+    # Managed jobs take their slot before switching from Queued to Downloading.
+    with (DOWNLOAD_SLOTS if job is None else nullcontext()), study_access(study):
+        if job is not None and job["state"] != "running":
+            raise Problem(409, "Download interrupted.")
+        return retrieve_study(study, patient, server, progress, temporary, job)
+
+
+def retrieve_study(study, patient, server, progress, temporary, job):
     persistent_root = cache_root(server)
     root = retrieval_root(study, server, temporary)
     destination = root / study
@@ -619,12 +652,15 @@ def retrieve(study, patient, server, progress=lambda _: None, temporary=False, j
             raise Problem(409, "Download interrupted.")
         receipt.finish()
         receipt.save_index(stage, count)
+        if root == persistent_root:
+            cache_download_summary(stage, study, root.name)
         with DOWNLOAD_LOCK, TRANSFER_LOCK:
             if job and job["state"] != "running":
                 raise Problem(409, "Download interrupted.")
             stage.rename(destination)
             if job:
                 job["state"] = "finished"
+                job["cache"] = root.name
                 job["stage"] = None
             if transfer:
                 transfer["stage"] = destination
@@ -696,7 +732,7 @@ def download_snapshot():
         for job in DOWNLOAD_JOBS.values():
             row = {k: job.get(k) for k in (
                 "id", "name", "patient_name", "date", "state", "completed", "total", "received_bytes",
-                "bytes_per_second", "error",
+                "bytes_per_second", "error", "study", "cache",
             )}
             row["patient_id"] = job["patient"]
             row["seconds"] = round(job.get("seconds", 0) +
@@ -737,8 +773,7 @@ def queue_downloads(body):
 
 
 def run_download_job(job):
-    # Serialize DIMSE requests with the existing retrievals, especially C-MOVE.
-    with POST_LOCK:
+    with DOWNLOAD_SLOTS:
         with DOWNLOAD_LOCK:
             if job["state"] != "queued":
                 return
@@ -754,10 +789,10 @@ def run_download_job(job):
                                    bytes_per_second=event["bytes_per_second"])
 
         try:
-            count, _ = retrieve(job["study"], job["patient"], job["server"], progress, job=job)
+            count, cache = retrieve(job["study"], job["patient"], job["server"], progress, job=job)
             with DOWNLOAD_LOCK:
                 if job["state"] in ("running", "finished"):
-                    job.update(state="finished", completed=count, total=count)
+                    job.update(state="finished", cache=cache, completed=count, total=count)
         except Exception as error:
             with DOWNLOAD_LOCK:
                 if job["state"] == "running":
@@ -912,33 +947,59 @@ def cache_study_directories():
                 yield directory
 
 
+DOWNLOAD_SUMMARY_NAME = "download-summary-v1.json"
+
+
+def cache_download_summary(directory, study, cache):
+    index = directory / DOWNLOAD_SUMMARY_NAME
+    try:
+        saved = json.loads(index.read_bytes())
+        if saved.get("study") == study and saved.get("cache") == cache:
+            return saved
+    except (OSError, ValueError, AttributeError):
+        pass
+
+    instances = 0
+    bytes_on_disk = 0
+    modalities = set()
+    item = None
+    series_seen = set()
+    for path in directory.glob("*/*.dcm"):
+        try:
+            size = path.stat().st_size
+            if path.parent not in series_seen:
+                ds = dcmread(path, stop_before_pixels=True, specific_tags=[
+                    "PatientName", "PatientID", "StudyDescription", "StudyDate", "StudyTime", "Modality",
+                ])
+                series_seen.add(path.parent)
+                if ds.get("Modality"):
+                    modalities.add(str(ds.Modality))
+                if item is None:
+                    item = ds.to_json_dict()
+        except (OSError, ValueError, InvalidDicomError):
+            continue
+        instances += 1
+        bytes_on_disk += size
+    if item is None:
+        return None
+    item.update(study=study, cache=cache, instances=instances, size=bytes_on_disk, modalities=sorted(modalities))
+    temporary = directory / ("download-summary-" + uuid4().hex + ".tmp")
+    try:
+        temporary.write_text(json.dumps(item), encoding="utf-8")
+        temporary.replace(index)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return item
+
+
 def downloaded_studies():
     result = []
     for directory in cache_study_directories():
-        instances = 0
-        bytes_on_disk = 0
-        modalities = set()
-        item = None
-        series_seen = set()
-        for path in directory.glob("*/*.dcm"):
-            try:
-                size = path.stat().st_size
-                if path.parent not in series_seen:
-                    ds = dcmread(path, stop_before_pixels=True, specific_tags=[
-                        "PatientName", "PatientID", "StudyDescription", "StudyDate", "StudyTime", "Modality",
-                    ])
-                    series_seen.add(path.parent)
-                    if ds.get("Modality"):
-                        modalities.add(str(ds.Modality))
-                    if item is None:
-                        item = ds.to_json_dict()
-            except (OSError, ValueError, InvalidDicomError):
-                continue
-            instances += 1
-            bytes_on_disk += size
+        item = cache_download_summary(directory, directory.name, directory.parent.name)
         if item is not None:
-            item.update(study=directory.name, cache=directory.parent.name, instances=instances,
-                        size=bytes_on_disk, modalities=sorted(modalities))
             result.append(item)
     return sorted(result, key=study_order, reverse=True)
 
@@ -976,8 +1037,14 @@ def export_downloads(body):
         raise Problem(400, "Choose DICOM, JPEG, or MP4.")
     if not isinstance(entries, list) or not entries or not isinstance(folder, str) or not isinstance(zipped, bool):
         raise Problem(400, "Select studies and a destination folder.")
-    destination = Path(folder)
-    if not destination.is_absolute() or not destination.is_dir():
+    selected_folder = Path(folder)
+    if not selected_folder.is_absolute():
+        raise Problem(400, "The export folder is unavailable.")
+    destination = selected_folder
+    if os.name == "nt" and not str(destination).startswith("\\\\?\\"):
+        name = str(destination.resolve())
+        destination = Path("\\\\?\\UNC\\" + name[2:] if name.startswith("\\\\") else "\\\\?\\" + name)
+    if not destination.is_dir():
         raise Problem(400, "The export folder is unavailable.")
     studies = {}
     for entry in entries:
@@ -985,7 +1052,8 @@ def export_downloads(body):
                 not re.fullmatch(r"[a-f0-9]{16}", str(entry.get("cache", ""))):
             raise Problem(400, "Invalid cached study.")
         study, key = uid(entry["study"]), entry["cache"]
-        expected = cached_directory(study, key).absolute()
+        directory = cached_directory(study, key)
+        expected = directory.parent.resolve() / directory.name
         paths = cached(study, cache_key=key)
         for file in paths:
             if file.resolve() != expected / file.parent.name / file.name:
@@ -1065,7 +1133,7 @@ def export_downloads(body):
             folders = [move_export(folder, destination, folder.name)
                        for folder in sorted(staging.iterdir()) if folder.is_dir()]
             output = folders[0] if len(folders) == 1 else destination
-    return {"path": str(output), "instances": count}
+    return {"path": str(selected_folder / output.relative_to(destination)), "instances": count}
 
 
 def move_export(source, destination, name, extension=""):
@@ -1105,6 +1173,10 @@ def delete_downloads(body):
             continue
         if STUDY_DIRS.get(study) == directory:
             STUDY_DIRS.pop(study)
+        with DOWNLOAD_LOCK:
+            for job in DOWNLOAD_JOBS.values():
+                if job["study"] == study and job.get("cache") == key:
+                    job.pop("cache", None)
         deleted.append({"study": study, "cache": key})
     return {"deleted": deleted, "failed": failed}
 
@@ -1175,7 +1247,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/api/download-jobs", "/api/download-jobs/control"):
             self.run_route(self.post)
             return
-        with POST_LOCK:
+        lock = CACHE_MUTATION_LOCK if self.path in ("/api/downloads/export", "/api/downloads/delete") else POST_LOCK
+        with lock:
             self.run_route(self.post)
 
     def read_json(self, limit):
