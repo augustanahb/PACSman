@@ -50,6 +50,8 @@ UID_PATTERN = r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+"
 CACHE_BASE = Path(tempfile.gettempdir()).resolve() / "PACSman Desktop" / sha256(str(DATA).encode()).hexdigest()[:16] / "cache"
 SESSION_CACHE = Path(os.environ["PACSMAN_SESSION_CACHE"]).resolve() if os.environ.get("PACSMAN_SESSION_CACHE") else None
 SETTINGS_FILE = DATA / "pacs.json"
+DOWNLOAD_LOCATION_FILE = DATA / "download-location.json"
+DOWNLOAD_LOCATION = (None, ())
 PROTOCOLS = ("C-GET", "C-MOVE")
 MAX_SERVERS = 30
 HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
@@ -82,6 +84,69 @@ def uid(value):
     if len(value) > 64 or not re.fullmatch(UID_PATTERN, value, re.ASCII):
         raise Problem(400, "Invalid DICOM UID.")
     return value
+
+
+def load_download_location():
+    try:
+        saved = json.loads(DOWNLOAD_LOCATION_FILE.read_text(encoding="utf-8"))
+        current = Path(saved["current"]) if saved["current"] else None
+        previous = tuple(Path(path) for path in saved["previous"])
+        if all(path.is_absolute() for path in (*previous, *((current,) if current else ()))):
+            return current, previous
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return None, ()
+
+
+def download_roots():
+    current, previous = DOWNLOAD_LOCATION
+    return tuple(dict.fromkeys((current or CACHE_BASE, CACHE_BASE, *previous)))
+
+
+def download_location():
+    return {"path": str(download_roots()[0]), "custom": DOWNLOAD_LOCATION[0] is not None}
+
+
+def set_download_location(folder):
+    global DOWNLOAD_LOCATION
+    if folder is not None and (not isinstance(folder, str) or not Path(folder).is_absolute()):
+        raise Problem(400, "Choose an absolute download folder.")
+    acquired = 0
+    try:
+        for _ in range(DOWNLOAD_LIMIT):
+            if not DOWNLOAD_SLOTS.acquire(blocking=False):
+                raise Problem(409, "Wait for active transfers to finish before changing the download folder.")
+            acquired += 1
+        with DOWNLOAD_LOCK:
+            if any(job.get("stage") for job in DOWNLOAD_JOBS.values()):
+                raise Problem(409, "Finish or cancel paused downloads before changing the download folder.")
+            try:
+                current = None
+                if folder is not None:
+                    selection = Path(folder).resolve(strict=True)
+                    current = (selection / "PACSman Studies").resolve()
+                    if current.parent != selection:
+                        raise Problem(400, "The PACSman Studies folder redirects to another location.")
+                    if any(current != root and (current.is_relative_to(root) or root.is_relative_to(current))
+                           for root in download_roots()):
+                        raise Problem(400, "Choose a folder outside the existing PACSman study directories.")
+                target = extended_io_path(current or CACHE_BASE)
+                target.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=target) as probe:
+                    probe.write(b"pacsman")
+                    probe.flush()
+                previous = tuple(path for path in download_roots() if path not in (current, CACHE_BASE))
+                temporary = DOWNLOAD_LOCATION_FILE.with_suffix(".tmp")
+                temporary.write_text(json.dumps({"current": str(current) if current else None,
+                                                 "previous": [str(path) for path in previous]}), encoding="utf-8")
+                os.replace(temporary, DOWNLOAD_LOCATION_FILE)
+                DOWNLOAD_LOCATION = current, previous
+            except OSError:
+                raise Problem(400, "PACSman could not save the download folder. Choose a folder it can write to.") from None
+    finally:
+        for _ in range(acquired):
+            DOWNLOAD_SLOTS.release()
+    return download_location()
 
 
 # ---------------------------------------------------------------- settings
@@ -475,7 +540,7 @@ def start_listener():
 def cache_root(server, temporary=False):
     # Same inputs as before multi-server support, so existing caches stay valid.
     endpoint = [server["host"], server["port"], server["ae_title"], CONFIG["local"]["ae_title"], CONFIG["model"]]
-    base = SESSION_CACHE if temporary and SESSION_CACHE is not None else CACHE_BASE
+    base = SESSION_CACHE if temporary and SESSION_CACHE is not None else download_roots()[0]
     key = sha256(json.dumps(endpoint + (["session"] if base == SESSION_CACHE else [])).encode()).hexdigest()[:16]
     return base / key
 
@@ -582,7 +647,8 @@ def identifier(study, patient):
 
 def retrieval_root(study, server, temporary):
     persistent = cache_root(server)
-    return persistent if (persistent / study).is_dir() else cache_root(server, temporary)
+    existing = persistent_study_directory(study, persistent.name)
+    return existing.parent if existing else cache_root(server, temporary)
 
 
 @contextmanager
@@ -858,17 +924,23 @@ def study_directory(study):
     known = STUDY_DIRS.get(study)
     if known and known.is_dir():
         return known
-    for root in sorted(CACHE_BASE.glob("*/")):
-        if (root / study).is_dir():
-            return root / study
+    for base in download_roots():
+        for root in sorted(base.glob("*/")):
+            if (root / study).is_dir():
+                return root / study
     return CACHE_BASE / "none" / study
 
 
+def persistent_study_directory(study, cache_key):
+    for base in download_roots():
+        path = base / cache_key / study
+        if extended_io_path(path).is_dir():
+            return path
+    return None
+
+
 def cached_directory(study, cache_key):
-    persistent = CACHE_BASE / cache_key / study
-    if SESSION_CACHE is not None and not persistent.is_dir():
-        return SESSION_CACHE / cache_key / study
-    return persistent
+    return persistent_study_directory(study, cache_key) or (SESSION_CACHE or download_roots()[0]) / cache_key / study
 
 
 def cached(study, series=None, instance=None, cache_key=None):
@@ -945,12 +1017,13 @@ def viewer_metadata(directory, progress=None):
 
 
 def cache_study_directories():
-    for root in CACHE_BASE.glob("*/"):
-        if not re.fullmatch(r"[a-f0-9]{16}", root.name):
-            continue
-        for directory in root.glob("*/"):
-            if len(directory.name) <= 64 and re.fullmatch(UID_PATTERN, directory.name, re.ASCII):
-                yield directory
+    for base in download_roots():
+        for root in base.glob("*/"):
+            if not re.fullmatch(r"[a-f0-9]{16}", root.name):
+                continue
+            for directory in root.glob("*/"):
+                if len(directory.name) <= 64 and re.fullmatch(UID_PATTERN, directory.name, re.ASCII):
+                    yield directory
 
 
 DOWNLOAD_SUMMARY_NAME = "download-summary-v1.json"
@@ -1003,9 +1076,14 @@ def cache_download_summary(directory, study, cache):
 
 def downloaded_studies():
     result = []
+    seen = set()
     for directory in cache_study_directories():
-        item = cache_download_summary(directory, directory.name, directory.parent.name)
+        key = (directory.name, directory.parent.name)
+        if key in seen:
+            continue
+        item = cache_download_summary(directory, *key)
         if item is not None:
+            seen.add(key)
             result.append(item)
     return sorted(result, key=study_order, reverse=True)
 
@@ -1172,20 +1250,17 @@ def delete_downloads(body):
         if (set(body) != {"study", "cache"} or not isinstance(study, str)
                 or not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{16}", key)):
             raise Problem(400, "Invalid cached study.")
-        targets = [CACHE_BASE / key / uid(study)]
+        directory = persistent_study_directory(uid(study), key)
+        targets = [directory] if directory else []
     deleted, failed = [], 0
-    base = CACHE_BASE.resolve()
-    if base != CACHE_BASE.absolute():
-        raise Problem(400, "The cache directory redirects outside its expected location.")
     for directory in targets:
         study, key = directory.name, directory.parent.name
         try:
-            expected = base / key / study
-            if directory.resolve() != expected or directory.is_symlink() or directory.parent.is_symlink():
+            if directory.resolve() != directory or directory.is_symlink() or directory.parent.is_symlink():
                 raise OSError("Cache directory redirects outside its expected location.")
             if not directory.is_dir():
                 continue
-            shutil.rmtree(expected)
+            shutil.rmtree(extended_io_path(directory))
         except OSError:
             failed += 1
             continue
@@ -1203,8 +1278,8 @@ def open_download_folder(body):
     study, cache = body.get("study"), body.get("cache")
     if not isinstance(study, str) or not isinstance(cache, str) or not re.fullmatch(r"[a-f0-9]{16}", cache):
         raise Problem(400, "Invalid downloaded study.")
-    expected = CACHE_BASE.resolve() / cache / uid(study)
-    if expected.resolve() != expected or not expected.is_dir():
+    expected = persistent_study_directory(uid(study), cache)
+    if expected is None or expected.resolve() != expected:
         raise Problem(404, "The downloaded study folder is no longer available.")
     try:
         if sys.platform == "win32":
@@ -1283,7 +1358,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/api/download-jobs", "/api/download-jobs/control", "/api/retrieve", "/api/downloads/open-folder"):
             self.run_route(self.post)
             return
-        lock = CACHE_MUTATION_LOCK if self.path in ("/api/downloads/export", "/api/downloads/delete") else POST_LOCK
+        lock = CACHE_MUTATION_LOCK if self.path in ("/api/downloads/export", "/api/downloads/delete", "/api/download-location") else POST_LOCK
         with lock:
             self.run_route(self.post)
 
@@ -1305,7 +1380,14 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def post(self):
-        if self.path == "/api/download-jobs":
+        if self.path == "/api/download-location":
+            if not EXPORT_TOKEN or not compare_digest(self.headers.get("X-PACSman-Export", "").encode(), EXPORT_TOKEN.encode()):
+                raise Problem(403, "Use the desktop download folder picker.")
+            body = self.read_json(65536)
+            if "folder" not in body:
+                raise Problem(400, "Choose a download folder.")
+            self.json(200, set_download_location(body["folder"]))
+        elif self.path == "/api/download-jobs":
             self.json(202, queue_downloads(self.read_json(32768)))
         elif self.path == "/api/download-jobs/control":
             self.json(200, control_download(self.read_json(1024)))
@@ -1476,6 +1558,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/settings":
             self.json(200, public_settings())
             return
+        if url.path == "/api/download-location":
+            self.json(200, download_location())
+            return
         if url.path == "/api/download-jobs":
             self.json(200, download_snapshot())
             return
@@ -1595,6 +1680,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     DATA.mkdir(parents=True, exist_ok=True)
+    DOWNLOAD_LOCATION = load_download_location()
     CONFIG = load_config()
     try:
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:

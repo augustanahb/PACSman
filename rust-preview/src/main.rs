@@ -290,6 +290,37 @@ async fn pacs_close_studies(window: WebviewWindow, app: AppHandle) -> Result<(),
 }
 
 #[tauri::command]
+async fn pacs_set_download_location(window: WebviewWindow, app: AppHandle, reset: bool) -> Result<Option<Value>, String> {
+    if !viewer_label(window.label()) {
+        return Err("Unknown PACSman viewer.".into());
+    }
+    let folder = if reset {
+        None
+    } else {
+        let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
+            .set_title("Choose a PACSman download folder").pick_folder().await else {
+            return Ok(None);
+        };
+        Some(folder.path().to_path_buf())
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let (connection, token) = app.state::<GatewayState>().export_credentials(&app)?;
+        let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(15)).build().map_err(message)?;
+        let response = client.post(format!("{}/api/download-location", connection.origin))
+            .header("Origin", connection.origin.as_str())
+            .header("X-PACSman-Session", connection.token.as_str())
+            .header("X-PACSman-Export", token)
+            .json(&json!({ "folder": folder }))
+            .send().map_err(message)?;
+        let status = response.status();
+        let data: Value = response.json().map_err(message)?;
+        if status.is_success() { Ok(Some(data)) } else {
+            Err(data["error"].as_str().unwrap_or("Could not change the download folder.").into())
+        }
+    }).await.map_err(message)?
+}
+
+#[tauri::command]
 async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool, format: String) -> Result<Option<Value>, String> {
     owner_label(&window)?;
     validate_entries(&entries)?;
@@ -327,7 +358,7 @@ fn main() {
         .manage(OpenStudies::default())
         .manage(TransferViewers::default())
         .manage(LastViewerPosition::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, viewer_hardware, pacs_transfer_progress])
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, pacs_set_download_location, viewer_hardware, pacs_transfer_progress])
         .on_window_event(|window, event| {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::CloseRequested { .. }) {
                 remember_viewer_position(window, event);

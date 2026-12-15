@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/png" href="./desktop/icons/pacsman.png">
-<link rel="stylesheet" href="./style.css?v=0.2.25">
+<link rel="stylesheet" href="./style.css?v=0.2.26">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
-<script defer src="./local-import.js?v=0.2.25"></script>
+<script defer src="./local-import.js?v=0.2.26"></script>
 <script defer src="./mpr.js?v=full-resolution"></script>
 <script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
 <script defer src="./viewer-preferences.js?v=0.2.14"></script>
@@ -197,6 +197,16 @@
         <div class="settings-fields">
         <label><input type="checkbox" name="crosshair"> Show crosshair</label>
         <label><input type="checkbox" name="annotations"> Show annotations</label>
+        </div>
+      </details>
+      <details id="download-location-settings" hidden>
+        <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2 2h9v11H3zM12 11v6m-2-2 2 2 2-2"/></svg>Downloads</summary>
+        <div class="settings-fields">
+          <output id="download-location-path" aria-live="polite"></output>
+          <div class="settings-performance-actions">
+            <button type="button" id="choose-download-location">Change folder…</button>
+            <button type="button" id="reset-download-location">Use default</button>
+          </div>
         </div>
       </details>
       <details>

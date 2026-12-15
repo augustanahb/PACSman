@@ -4945,6 +4945,43 @@ function start() {
   const settingsButton = byId("open-viewer-settings");
   const settingsForm = settings.querySelector("form");
   const settingsError = settings.querySelector(".settings-error");
+  const downloadLocationSettings = byId("download-location-settings");
+  const downloadLocationPath = byId("download-location-path");
+  const chooseDownloadLocation = byId("choose-download-location");
+  const resetDownloadLocation = byId("reset-download-location");
+  let downloadLocationBusy = false;
+  let downloadLocationCustom = false;
+
+  async function updateDownloadLocation(change) {
+    if (downloadLocationBusy) return;
+    downloadLocationBusy = true;
+    chooseDownloadLocation.disabled = resetDownloadLocation.disabled = true;
+    settingsError.hidden = true;
+    try {
+      const location = change === undefined ? await json("/api/download-location")
+        : await window.pacsmanDesktop.setDownloadLocation(change === "reset");
+      if (location) {
+        downloadLocationPath.textContent = location.path;
+        downloadLocationCustom = location.custom;
+      }
+    } catch (error) {
+      settingsError.textContent = error.message;
+      settingsError.hidden = false;
+    } finally {
+      downloadLocationBusy = false;
+      chooseDownloadLocation.disabled = false;
+      resetDownloadLocation.disabled = !downloadLocationCustom;
+    }
+  }
+
+  if (window.pacsmanDesktop?.setDownloadLocation) {
+    downloadLocationSettings.hidden = false;
+    downloadLocationSettings.addEventListener("toggle", () => {
+      if (downloadLocationSettings.open) void updateDownloadLocation();
+    });
+    chooseDownloadLocation.onclick = () => updateDownloadLocation("choose");
+    resetDownloadLocation.onclick = () => updateDownloadLocation("reset");
+  }
   const detectPerformance = byId("auto-detect-performance");
   detectPerformance.hidden = !desktopMemory;
   detectPerformance.onclick = async () => {
