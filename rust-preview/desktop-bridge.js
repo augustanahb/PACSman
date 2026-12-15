@@ -56,8 +56,17 @@
     hardware: () => invoke("viewer_hardware"),
     request,
     dicomUrl: path => new URL(path, connection.origin).href,
-    dicomHeaders: imageId => {
-      if (connection && imageId.startsWith("wadouri:" + connection.origin + "/dicomweb/")) {
+    async readCachedDicom(url) {
+      const resource = new URL(url);
+      if (resource.origin !== connection?.origin || !resource.pathname.startsWith("/dicomweb/")) {
+        throw Error("Unknown cached DICOM image.");
+      }
+      const response = await request(resource.pathname + resource.search);
+      if (!response.ok) throw Error(`Could not read the cached DICOM image (HTTP ${response.status}).`);
+      return response.arrayBuffer();
+    },
+    dicomHeaders: requestUrl => {
+      if (connection && requestUrl?.replace(/^wadouri:/, "").startsWith(connection.origin + "/dicomweb/")) {
         return { "X-PACSman-Session": connection.token };
       }
     },

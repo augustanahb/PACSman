@@ -1,10 +1,12 @@
 """Loopback-only DIMSE to DICOMweb demo gateway with configurable PACS servers."""
+import errno
 from hmac import compare_digest
 import ipaddress
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -65,7 +67,8 @@ TRANSFER_LOCK = RLock()
 TRANSFERS = {}
 DOWNLOAD_LOCK = RLock()
 DOWNLOAD_JOBS = {}
-DOWNLOAD_SLOTS = BoundedSemaphore(4)
+DOWNLOAD_LIMIT = 4
+DOWNLOAD_SLOTS = BoundedSemaphore(DOWNLOAD_LIMIT)
 LISTENER = {"server": None, "state": "off", "message": "Not started."}
 
 
@@ -1090,7 +1093,7 @@ def export_downloads(body):
             for number, paths_in_series in enumerate(series.values(), 1):
                 series_exports[directory / f"Series-{number:03d}"] = paths_in_series
 
-    with tempfile.TemporaryDirectory(prefix=".pacsman-export-", dir=destination) as temporary:
+    with tempfile.TemporaryDirectory(prefix=".px-", dir=destination) as temporary:
         staging = Path(temporary) / "studies"
         count = len(sources)
         if series_exports:
@@ -1142,7 +1145,15 @@ def move_export(source, destination, name, extension=""):
     while output.exists():
         output = destination / f"{name} ({suffix}){extension}"
         suffix += 1
-    source.rename(output)
+    for attempt in range(4):
+        try:
+            source.rename(output)
+            break
+        except OSError as error:
+            # A Windows scanner can briefly hold a newly written archive open.
+            if getattr(error, "winerror", None) not in (32, 33) or attempt == 3:
+                raise
+            time.sleep(.1 * (attempt + 1))
     return output
 
 
@@ -1179,6 +1190,24 @@ def delete_downloads(body):
                     job.pop("cache", None)
         deleted.append({"study": study, "cache": key})
     return {"deleted": deleted, "failed": failed}
+
+
+def open_download_folder(body):
+    study, cache = body.get("study"), body.get("cache")
+    if not isinstance(study, str) or not isinstance(cache, str) or not re.fullmatch(r"[a-f0-9]{16}", cache):
+        raise Problem(400, "Invalid downloaded study.")
+    expected = CACHE_BASE.resolve() / cache / uid(study)
+    if expected.resolve() != expected or not expected.is_dir():
+        raise Problem(404, "The downloaded study folder is no longer available.")
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(expected))
+        elif sys.platform == "darwin":
+            subprocess.run(["/usr/bin/open", str(expected)], check=True)
+        else:
+            subprocess.run(["xdg-open", str(expected)], check=True)
+    except (OSError, subprocess.SubprocessError):
+        raise Problem(500, "Could not open the downloaded study folder.") from None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1244,7 +1273,7 @@ class Handler(BaseHTTPRequestHandler):
         self.run_route(self.get)
 
     def do_POST(self):
-        if self.path in ("/api/download-jobs", "/api/download-jobs/control"):
+        if self.path in ("/api/download-jobs", "/api/download-jobs/control", "/api/retrieve", "/api/downloads/open-folder"):
             self.run_route(self.post)
             return
         lock = CACHE_MUTATION_LOCK if self.path in ("/api/downloads/export", "/api/downloads/delete") else POST_LOCK
@@ -1278,10 +1307,24 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(403, "Use the desktop export dialog.")
             try:
                 self.json(200, export_downloads(self.read_json(1048576)))
-            except OSError:
-                raise Problem(400, "Could not write the export. Check the destination and available space.") from None
+            except OSError as error:
+                code = getattr(error, "winerror", None)
+                if code in (5, 32, 33) or error.errno in (errno.EACCES, errno.EPERM):
+                    detail = "The export was blocked by folder permissions or a file in use."
+                elif code in (39, 112) or error.errno == errno.ENOSPC:
+                    detail = "The destination reported insufficient space."
+                elif code == 206 or error.errno == errno.ENAMETOOLONG:
+                    detail = "The export path is too long. Choose a folder closer to the drive root."
+                elif error.errno == errno.ENOENT:
+                    detail = "The destination or a cached source file is no longer available."
+                else:
+                    detail = f"Could not write the export (system error {code or error.errno or 'unknown'})."
+                raise Problem(400, detail) from None
         elif self.path == "/api/downloads/delete":
             self.json(200, delete_downloads(self.read_json(1024)))
+        elif self.path == "/api/downloads/open-folder":
+            open_download_folder(self.read_json(1024))
+            self.json(200, {"opened": True})
         elif self.path == "/api/retrieve":
             body = self.read_json(8192)
             if "studies" in body:
@@ -1366,7 +1409,8 @@ class Handler(BaseHTTPRequestHandler):
                         "stage": None, "files": [], "finished": False, "error": None,
                     }
             emit({"preview": manifest})
-        for index, (study, patient) in enumerate(targets):
+        def retrieve_target(target):
+            index, (study, patient) = target
             def report(event):
                 emit({**event, "index": index})
             report({"started": True})
@@ -1387,6 +1431,9 @@ class Handler(BaseHTTPRequestHandler):
                         entry = manifest[index]
                         transfer = TRANSFERS[study, entry["cache"]]
                         transfer.update(finished=True, error=failure)
+        with ThreadPoolExecutor(max_workers=min(DOWNLOAD_LIMIT, len(targets))) as pool:
+            for _ in pool.map(retrieve_target, enumerate(targets)):
+                pass
         emit({"finished": True})
 
     def get(self):
@@ -1475,22 +1522,23 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         self.wfile.write(b'{"items":' + payload + b"}\n")
                 return
-            with TRANSFER_LOCK:
-                transfer = TRANSFERS.get((uid(study), cache_key))
-                stage = transfer["stage"] if transfer and not transfer["finished"] else None
-                if stage and action == "/file" and series and instance:
-                    preview = stage / uid(series) / (uid(instance) + ".dcm")
-                    if not preview.is_file():
-                        raise Problem(404, "That image has not arrived yet.")
-                    data = preview.read_bytes()
-                    paths = None
-                else:
-                    paths = cached(study, series, instance, cache_key)
-                    data = paths[0].read_bytes() if action == "/file" and instance else None
+            if action == "/file" and instance:
+                data = None
+                with TRANSFER_LOCK:
+                    transfer = TRANSFERS.get((uid(study), cache_key))
+                    stage = transfer["stage"] if transfer and not transfer["finished"] else None
+                    if stage and series:
+                        preview = stage / uid(series) / (uid(instance) + ".dcm")
+                        if not preview.is_file():
+                            raise Problem(404, "That image has not arrived yet.")
+                        data = preview.read_bytes()
+                if data is None:
+                    data = cached(study, series, instance, cache_key)[0].read_bytes()
+                self.reply(200, "application/dicom", data)
+                return
+            paths = cached(study, series, instance, cache_key)
             if action == "/metadata":
                 self.json(200, [metadata(p) for p in paths], "application/dicom+json")
-            elif action == "/file" and instance:
-                self.reply(200, "application/dicom", data)
             elif not action:
                 self.multipart(paths)
             else:

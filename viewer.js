@@ -70,7 +70,12 @@ function start() {
   const archiveIds = new WeakMap();
   const releaseArchiveId = new FinalizationRegistry(id => archivedItems.delete(id));
   function loadSliceImage(id) {
-    if (!id.startsWith("pacsman-zip:")) return loader.wadouri.loadImage(id);
+    const readCachedDicom = window.pacsmanDesktop?.readCachedDicom;
+    if (!id.startsWith("pacsman-zip:")) {
+      return loader.wadouri.loadImage(id, readCachedDicom && window.pacsmanDesktop.dicomHeaders?.(id)
+        ? { loader: readCachedDicom }
+        : undefined);
+    }
     const item = archivedItems.get(id)?.deref();
     return { promise: (async () => {
       if (!item) throw new Error("The ZIP study is closed.");
@@ -94,6 +99,7 @@ function start() {
   loader.external.cornerstone = core;
   loader.external.dicomParser = window.dicomParser;
   loader.configure({ useWebWorkers: true, beforeSend: (xhr, imageId) => window.pacsmanDesktop?.dicomHeaders?.(imageId) });
+  if (window.pacsmanDesktop?.readCachedDicom) core.registerImageLoader("wadouri", loadSliceImage);
   const logicalCores = navigator.hardwareConcurrency || 2;
   let mprConcurrency = 1;
   loader.webWorkerManager.initialize({
@@ -1304,7 +1310,8 @@ function start() {
       while (true) {
         const jobs = await json("/api/download-jobs");
         const active = jobs.filter(job => ["queued", "running", "pausing", "paused", "canceling"].includes(job.state));
-        const current = active.find(job => job.state === "running") ?? active[0];
+        const running = active.filter(job => job.state === "running");
+        const current = running[0] ?? active[0];
         if (!current) {
           const last = jobs.at(-1);
           showSidebarTransfer({
@@ -1317,7 +1324,7 @@ function start() {
           message: current.name,
           patient: [current.patient_name, current.patient_id].filter(Boolean).join(" "),
           state: current.state === "running" ? "Downloading" : current.state,
-          detail: current.date ?? "",
+          detail: [current.date, running.length > 1 && `${running.length} active downloads`].filter(Boolean).join(" · "),
           completed: current.completed, total: current.total, finished: false,
         });
         await new Promise(resolve => setTimeout(resolve, 750));
@@ -2416,6 +2423,7 @@ function start() {
         target.index = next;
         scheduleComparisonCuts(column);
       }
+      refreshComparisonDisplay(column, target);
     }
   }
 
@@ -2447,26 +2455,29 @@ function start() {
       scheduleComparisonCuts(column);
       syncComparison(state, position - previous);
     }
-    refreshComparisonDisplay(true);
+    refreshComparisonDisplay(column, state);
   }
 
   let comparisonDisplayFrame = 0;
-  let comparisonGuidesDirty = false;
+  const comparisonGuidesDirty = new Set();
 
-  function refreshComparisonDisplay(guides = false) {
-    comparisonGuidesDirty ||= guides;
+  function refreshComparisonDisplay(column, scrolled) {
+    if (column && crosshairEnabled) {
+      for (const state of column.states) {
+        if (state !== scrolled || state.view !== "axial") comparisonGuidesDirty.add(state);
+      }
+    }
     if (comparisonDisplayFrame) return;
     comparisonDisplayFrame = requestAnimationFrame(() => {
       comparisonDisplayFrame = 0;
-      const redraw = comparisonGuidesDirty;
-      comparisonGuidesDirty = false;
-      if (!comparison) return;
-      updateControls(!!core.getImage(activeSurface));
-      if (redraw && comparison.columns.length === 2) for (const group of comparison.columns) {
-        for (const state of group.states) {
-          if (state.surface.classList.contains("has-image")) drawMeasurements(state.surface);
+      if (comparison) {
+        updateControls(!!core.getImage(activeSurface));
+        if (comparison.columns.length === 2) for (const state of comparisonGuidesDirty) {
+          if (comparison.byPane.has(state) && !state.surface.closest(".pane").hidden &&
+              state.surface.classList.contains("has-image")) drawMeasurements(state.surface);
         }
       }
+      comparisonGuidesDirty.clear();
     });
   }
 
@@ -3307,6 +3318,9 @@ function start() {
   }
 
   function updateViewportOverlays(onlyPlane) {
+    const setText = (element, text) => {
+      if (element.textContent !== text) element.textContent = text;
+    };
     const formatTime = (time) => /^\d{4}/.test(time) ? time.slice(0, 2) + ":" + time.slice(2, 4) : "";
     for (const { plane, patient, study, count } of overlay) {
       if (onlyPlane && plane !== onlyPlane) continue;
@@ -3317,26 +3331,26 @@ function start() {
       const seriesItem = grid ? grid.items[grid.view === "axial" ? position : 0] : stackItems[index];
       const metadata = grid ? seriesItem : studyMetadata;
       const description = seriesItem && (value(seriesItem, "0008103E") || value(seriesItem, "00181030"));
-      count.textContent = (grid ? comparison?.byPane.get(grid)?.oblique : oblique) ? "Oblique"
+      const sliceText = (grid ? comparison?.byPane.get(grid)?.oblique : oblique) ? "Oblique"
         : length ? "Slice " + (position + 1) + " / " + length : "";
-      if (grid && core.getImage(grid.surface)?.uncalibratedCt) count.textContent += " · Uncalibrated";
+      setText(count, sliceText + (grid && core.getImage(grid.surface)?.uncalibratedCt ? " · Uncalibrated" : ""));
       if (!metadata) {
-        patient.textContent = "";
-        study.textContent = "";
+        setText(patient, "");
+        setText(study, "");
         continue;
       }
       const id = value(metadata, "00100020");
       const rawAge = String(value(metadata, "00101010"));
       const age = /^\d{3}Y$/i.test(rawAge) ? String(parseInt(rawAge, 10)) : rawAge;
       const demographics = [age, value(metadata, "00100040")].filter(Boolean).join("/");
-      patient.textContent = [name(metadata), id && "ID " + id, demographics].filter(Boolean).join("\n");
+      setText(patient, [name(metadata), id && "ID " + id, demographics].filter(Boolean).join("\n"));
       const dateTime = [formatDate(value(metadata, "00080020")), formatTime(value(metadata, "00080030"))].filter(Boolean).join(" ");
       const planeName = plane[0].toUpperCase() + plane.slice(1);
-      study.textContent = [
+      setText(study, [
         value(metadata, "00080080"), value(metadata, "00081030"), dateTime,
         volume ? (oblique ? "Oblique MPR " : "MPR ") + planeName : description,
         grid && canChangeComparisonView(grid) && grid.geometry && grid.view[0].toUpperCase() + grid.view.slice(1),
-      ].filter(Boolean).join("\n");
+      ].filter(Boolean).join("\n"));
     }
   }
 

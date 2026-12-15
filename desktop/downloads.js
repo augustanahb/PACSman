@@ -7,6 +7,7 @@ let all = [];
 let revision = 0;
 const studyMenu = connectStudyMenu(byId("downloads-study-menu"), action => {
   if (action === "export") showExport();
+  else if (action === "open-folder") openStudyFolder(table.selection()[0]);
   else if (action === "delete") deleteStudies(false);
   else openStudies(table.selection(), action === "open" ? "parent" : action);
 });
@@ -17,7 +18,10 @@ const table = createStudyTable(byId("downloads"), studyColumns(true), {
   onSelection: updateActions,
   onOpen: openStudies,
   onContext(event, row) {
-    if (!busy) studyMenu.show(event, row);
+    if (!busy) {
+      byId("downloads-study-menu").querySelector('[data-action="open-folder"]').disabled = table.selection().length !== 1;
+      studyMenu.show(event, row);
+    }
   },
 });
 
@@ -60,6 +64,12 @@ async function openStudies(selected, target = "parent") {
   try { await window.pacsmanDesktop.openCachedStudies(selected, target); }
   catch (error) { status.textContent = error.message; }
   finally { busy = false; updateActions(); }
+}
+
+async function openStudyFolder(entry) {
+  if (!entry) return;
+  try { await request("/api/downloads/open-folder", {study: entry.study, cache: entry.cache}); }
+  catch (error) { status.textContent = error.message; }
 }
 
 async function deleteStudies(everything) {
@@ -136,9 +146,10 @@ if (window.pacsmanDesktop?.managedDownloads) {
   const transferMenu = connectStudyMenu(menuElement, async action => {
     const id = menuJob;
     const entry = rows.get(id)?.entry;
-    if (action === "open" || action === "export") {
+    if (action === "open" || action === "open-folder" || action === "export") {
       if (entry && !busy) {
         if (action === "open") await openStudies([entry]);
+        else if (action === "open-folder") await openStudyFolder(entry);
         else chooseExport([entry]);
       }
       return;

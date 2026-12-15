@@ -188,9 +188,9 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
   const target = action === "open" ? "parent" : action;
   let previewOpened = false;
   const pending = new Set(selected);
-  const ready = [];
+  const results = new Map();
   let lastError;
-  let counts = {};
+  const countsByStudy = new Map();
   setBusy(true);
   status.textContent = "Retrieving selected studies…";
   pacsTransfer("Starting PACS transfer…", "");
@@ -230,25 +230,25 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
           if (!entry) continue;
           const label = `Study ${event.index + 1} / ${selected.length}`;
           if (event.started) {
-            counts = {};
             pacsTransfer(label + " · Contacting PACS…", "");
           }
           if (Number.isInteger(event.completed)) {
-            counts = { completed: event.completed, total: event.total };
+            const counts = { completed: event.completed, total: event.total };
+            countsByStudy.set(event.index, counts);
             const detail = event.total > 0 ? event.completed + " / " + event.total + " images" : event.completed + " images";
             pacsTransfer(label + " · Downloading", detail, false, counts);
           }
           if (Number.isFinite(event.received_bytes)) {
             const speed = Number.isFinite(event.bytes_per_second) ? formatTransferBytes(event.bytes_per_second) + "/s" : "—";
             const detail = formatTransferBytes(event.received_bytes) + " received · " + speed;
-            pacsTransfer(label + " · Downloading", detail, false, counts);
+            pacsTransfer(label + " · Downloading", detail, false, countsByStudy.get(event.index));
           }
           if (event.error) {
             lastError = event.error;
             pending.delete(entry);
           } else if (Number.isInteger(event.instances)) {
             pending.delete(entry);
-            ready.push({ study: entry.study, cache: event.cache });
+            results.set(entry, { study: entry.study, cache: event.cache });
           }
         }
       }
@@ -256,6 +256,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
       reader.releaseLock();
     }
     if (!finished || pending.size) throw Error("The download connection ended before all studies reported a result.");
+    const ready = selected.map(entry => results.get(entry)).filter(Boolean);
     const completed = ready.length;
     if (completed && action === "export") {
       const exported = await window.pacsmanDesktop.exportStudies(ready, exportOptions.zip, exportOptions.format);
