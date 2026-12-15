@@ -53,7 +53,7 @@
   window.pacsmanDesktop = Object.freeze({
     diskBackedZip: typeof navigator.storage?.getDirectory === "function",
     prepareZipStorage,
-    memoryBudget: () => invoke("viewer_memory_budget"),
+    hardware: () => invoke("viewer_hardware"),
     request,
     dicomUrl: path => new URL(path, connection.origin).href,
     dicomHeaders: imageId => {

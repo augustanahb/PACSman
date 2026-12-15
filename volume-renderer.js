@@ -205,7 +205,7 @@ function drawOrientationCube(canvas, right, up, camera) {
   }
 }
 
-function createVolumeRenderer(panel, volume, log) {
+function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = () => undefined) {
   const setupStarted = performance.now();
   // A fresh canvas releases the previous series' WebGL resources on mode exit.
   const canvas = document.createElement("canvas");
@@ -230,10 +230,16 @@ function createVolumeRenderer(panel, volume, log) {
     const native = quality.value === "native";
     const maxScale = Math.min(1, Math.min(native ? limit : 384, limit) / Math.max(cols, rows));
     let size, attempted;
-    for (const budget of native ? [256] : [96, 64]) {
+    const auxiliaryBytes = 512 * 512 * maxVolumeExclusions + 4096;
+    const capMiB = textureBudget == null ? Infinity : (textureBudget - auxiliaryBytes) / 1048576;
+    let uploadMs = 0;
+    const budgets = (native ? [256, 128, 64] : [96, 64, 32]).map(budget => Math.min(budget, capMiB));
+    for (const budget of [...new Set(budgets)]) {
+      if (budget <= 0) break;
       // Spend the texture budget on in-plane detail while preserving Z coverage.
       const scale = Math.min(maxScale, Math.sqrt(budget * 1024 * 1024 / (2 * cols * rows * depth)));
       const dimensions = [Math.max(1, Math.floor(cols * scale)), Math.max(1, Math.floor(rows * scale)), depth];
+      if (dimensions.reduce((count, dimension) => count * dimension, 2) > budget * 1048576) continue;
       if (attempted && dimensions.every((count, axis) => count === attempted[axis])) break;
       attempted = dimensions;
       texture = gl.createTexture();
@@ -285,14 +291,18 @@ function createVolumeRenderer(panel, volume, log) {
           if (hu > maxHu) maxHu = hu;
         }
       }
+      const startUpload = performance.now();
       gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, z, nx, ny, 1, gl.RED, half ? gl.HALF_FLOAT : gl.FLOAT, upload);
+      uploadMs += performance.now() - startUpload;
     }
     const uploadError = gl.getError();
     if (uploadError !== gl.NO_ERROR) {
       log("texture-upload-error", { code: uploadError });
       throw Error("The graphics device could not load this CT volume.");
     }
-    log("texture-ready", { allocatedMiB: Math.round(nx * ny * nz * 2 / 1048576), textureSize: size, sourceSlices: volume.depth, setupMs: Math.round(performance.now() - setupStarted) });
+    log("texture-ready", { textureBytes: nx * ny * nz * 2 + auxiliaryBytes,
+      textureBudgetBytes: textureBudget, uploadSubmitMs: Math.round(uploadMs),
+      textureSize: size, sourceSlices: volume.depth, setupMs: Math.round(performance.now() - setupStarted) });
     const maskSize = 512;
     const mask = document.createElement("canvas");
     mask.width = mask.height = maskSize;
@@ -385,7 +395,7 @@ function createVolumeRenderer(panel, volume, log) {
     const maskTrigger = maskMenu.querySelector("summary");
     const maskButtons = [...maskMenu.querySelectorAll("[data-mask]")];
     let maskTool = maskButtons[0];
-    const autoLevels = ["low", "balanced"];
+    const autoLevels = ["low", "balanced", "high"];
     let frameRequested = 0;
     let autoLevel = 1;
     let lastFrame = 0;
@@ -490,7 +500,10 @@ function createVolumeRenderer(panel, volume, log) {
       frame = 0;
       const width = canvas.clientWidth, height = canvas.clientHeight;
       if (!width || !height) return;
+      const tier = hardwareTier();
+      const cap = tier === "low" ? 0 : tier === "high" ? 2 : 1;
       if (quality.value === "auto") {
+        autoLevel = Math.min(autoLevel, cap);
         const elapsed = now - lastFrame;
         const continuous = lastFrame > 0 && elapsed < 250;
         slowFrames = continuous && elapsed > 34 && performance.now() - frameRequested > 18 ? slowFrames + 1 : 0;
@@ -498,7 +511,7 @@ function createVolumeRenderer(panel, volume, log) {
         if (slowFrames >= 3 && autoLevel > 0) {
           autoLevel--;
           slowFrames = 0;
-        } else if (fastFrames >= 90 && autoLevel < 1) {
+        } else if (fastFrames >= 90 && autoLevel < cap) {
           autoLevel++;
           fastFrames = 0;
         }

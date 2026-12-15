@@ -163,20 +163,45 @@ async function zipDirectory(file) {
   return null;
 }
 
-function parseLocalHeader(bytes) {
-  return window.dicomParser.parseDicom(bytes, { untilTag: "x7fe00010" });
+function extractLocalMetadata(data) {
+  const study = data.string("x0020000d");
+  const series = data.string("x0020000e");
+  const sop = data.string("x00080018");
+  if (!study || !series || !sop || !data.elements.x7fe00010 ||
+      !supportedLocalSyntax.has(data.string("x00020010"))) {
+    return null;
+  }
+
+  const fields = {
+    "0020000D": study, "0020000E": series, "00080018": sop, "00080016": data.string("x00080016"),
+    "00201209": data.string("x00201209"),
+    "00200011": data.string("x00200011"), "00200013": data.string("x00200013"),
+    "00081030": data.string("x00081030"), "0008103E": data.string("x0008103e"),
+    "00181030": data.string("x00181030"), "00180015": data.string("x00180015"),
+    "00180050": data.string("x00180050"),
+    "00080020": data.string("x00080020"), "00280004": data.string("x00280004"),
+    "00100010": data.string("x00100010"), "00100020": data.string("x00100020"),
+    "00100030": data.string("x00100030"), "00100040": data.string("x00100040"),
+    "00101010": data.string("x00101010"), "00080030": data.string("x00080030"),
+    "00080080": data.string("x00080080"),
+    "00200052": data.string("x00200052"),
+    "00080050": data.string("x00080050"), "00080060": data.string("x00080060"),
+    "00280008": data.string("x00280008"), "00280010": data.uint16("x00280010"),
+    "00280011": data.uint16("x00280011"), "00280100": data.uint16("x00280100"),
+  };
+  const item = Object.fromEntries(Object.entries(fields).map(([tag, value]) => [tag, { Value: [value] }]));
+  item["00080008"] = { Value: data.string("x00080008")?.split("\\") ?? [] };
+  for (const tag of ["00200032", "00200037", "00280030", "00281050", "00281051", "00281052", "00281053"]) {
+    item[tag] = { Value: data.string("x" + tag)?.split("\\").map(Number) || [] };
+  }
+  return item;
 }
 
-async function readIndexedEntry(file, entry) {
-  const chunkSize = 16 * 1024;
-  const prefix = new Uint8Array(await file.slice(entry.local, entry.local + chunkSize).arrayBuffer());
-  const local = new DataView(prefix.buffer);
-  if (local.getUint32(0, true) !== 0x04034b50 || local.getUint16(8, true) !== entry.method) return null;
-  const headerLength = 30 + local.getUint16(26, true) + local.getUint16(28, true);
-  const start = entry.local + headerLength;
-  if (start + entry.compressed > entry.limit) return null;
-  const source = file.slice(start, start + entry.compressed);
-  const read = async () => {
+function parseLocalHeader(bytes) {
+  return globalThis.dicomParser.parseDicom(bytes, { untilTag: "x7fe00010" });
+}
+
+async function readArchivePayload(source, entry) {
     if (entry.method === 0) return source;
     const stream = source.stream().pipeThrough(new DecompressionStream("deflate-raw"));
     let size = 0;
@@ -190,9 +215,19 @@ async function readIndexedEntry(file, entry) {
     const blob = await new Response(bounded).blob();
     if (size !== entry.length) throw new Error("Incomplete ZIP entry.");
     return blob;
-  };
+}
+
+async function readIndexedEntry(file, entry) {
+  const chunkSize = 16 * 1024;
+  const prefix = new Uint8Array(await file.slice(entry.local, entry.local + chunkSize).arrayBuffer());
+  const local = new DataView(prefix.buffer);
+  if (local.getUint32(0, true) !== 0x04034b50 || local.getUint16(8, true) !== entry.method) return null;
+  const headerLength = 30 + local.getUint16(26, true) + local.getUint16(28, true);
+  const start = entry.local + headerLength;
+  if (start + entry.compressed > entry.limit) return null;
+  const source = file.slice(start, start + entry.compressed);
   const chunks = [];
-  const inflater = entry.method === 8 ? new window.fflate.Inflate(chunk => {
+  const inflater = entry.method === 8 ? new globalThis.fflate.Inflate(chunk => {
     if (chunk.length) chunks.push(chunk);
   }) : null;
   let offset = 0;
@@ -206,30 +241,36 @@ async function readIndexedEntry(file, entry) {
     else chunks.push(bytes);
     try {
       const data = parseLocalHeader(new Uint8Array(await new Blob(chunks).arrayBuffer()));
-      if (data.elements.x7fe00010) return { data, read };
+      if (data.elements.x7fe00010) return { item: extractLocalMetadata(data), start };
     } catch {
       // Some DICOM headers span multiple compressed chunks.
     }
   }
   if (offset >= entry.compressed) return null;
-  const data = parseLocalHeader(new Uint8Array(await (await read()).arrayBuffer()));
-  return data.elements.x7fe00010 ? { data, read } : null;
+  const data = parseLocalHeader(new Uint8Array(await (await readArchivePayload(source, entry)).arrayBuffer()));
+  return data.elements.x7fe00010 ? { item: extractLocalMetadata(data), start } : null;
 }
 
-async function readIndexedZip(file, entries, reserve, accept) {
+async function readIndexedZip(file, entries, reserve, accept, pool) {
   for (let offset = 0; offset < entries.length; offset += 12) {
     const batch = entries.slice(offset, offset + 12);
     reserve(0, batch.length);
-    const headers = await Promise.all(batch.map(entry => readIndexedEntry(file, entry).catch(() => null)));
-    for (const header of headers) await accept(null, header);
+    const headers = await Promise.all(batch.map(entry => (pool ? pool.parse(file, entry) : readIndexedEntry(file, entry)).catch(() => null)));
+    for (let index = 0; index < headers.length; index++) {
+      const header = headers[index];
+      const entry = batch[index];
+      const archive = header && { item: header.item,
+        read: () => readArchivePayload(file.slice(header.start, header.start + entry.compressed), entry) };
+      await accept(null, archive);
+    }
   }
 }
 
-async function readZip(file, reserve, accept) {
+async function readZip(file, reserve, accept, pool) {
   if (!window.fflate) throw new Error("ZIP support is missing. Install the viewer dependencies and reload.");
   if (window.pacsmanDesktop?.diskBackedZip) {
     const entries = typeof DecompressionStream === "function" ? await zipDirectory(file) : null;
-    if (entries) return readIndexedZip(file, entries, reserve, accept);
+    if (entries) return readIndexedZip(file, entries, reserve, accept, pool);
     return readDesktopZip(file, reserve, accept);
   }
   if (file.size > importLimit) throw new Error("The ZIP exceeds the 256 MB import limit.");
@@ -255,7 +296,66 @@ async function readZip(file, reserve, accept) {
   }
 }
 
-async function readLocalStudies(files, progress = () => {}, onImage = () => {}) {
+async function readFileMetadata(blob) {
+  const parse = async source => parseLocalHeader(new Uint8Array(await source.arrayBuffer()));
+  const headerSize = 16384;
+  let data;
+  if (blob.size > headerSize) data = await parse(blob.slice(0, headerSize)).catch(() => undefined);
+  if (!data?.elements.x7fe00010) data = await parse(blob);
+  return extractLocalMetadata(data);
+}
+
+function createHeaderPool(workerCount) {
+  const workers = [];
+  const queue = [];
+  function dispatch() {
+    for (const entry of workers) {
+      if (!queue.length) break;
+      if (entry.task) continue;
+      entry.task = queue.shift();
+      entry.worker.postMessage(entry.task.input);
+    }
+  }
+  let failed = false;
+  function rejectQueue() {
+    failed = true;
+    for (const worker of workers) {
+      worker.task?.reject(new Error("DICOM worker unavailable."));
+      worker.worker.terminate();
+    }
+    for (const task of queue.splice(0)) task.reject(new Error("DICOM worker unavailable."));
+  }
+  try {
+    for (let index = 0; index < workerCount; index++) {
+      const worker = new Worker("./dicom-header-worker.js");
+      const entry = { worker };
+      worker.onmessage = event => {
+        entry.task.resolve(event.data);
+        entry.task = undefined;
+        dispatch();
+      };
+      worker.onerror = rejectQueue;
+      workers.push(entry);
+    }
+  } catch {
+    rejectQueue();
+    return null;
+  }
+  return {
+    parse(file, archive) {
+      const local = () => archive ? readIndexedEntry(file, archive) : readFileMetadata(file).then(item => ({ item }));
+      if (failed) return local();
+      return new Promise((resolve, reject) => {
+        queue.push({ input: { file, archive }, resolve, reject });
+        dispatch();
+      }).catch(local);
+    },
+    close: rejectQueue,
+  };
+}
+
+async function readLocalStudies(files, progress = () => {}, onImage = () => {}, workerCount = 0) {
+  const pool = workerCount > 0 && typeof Worker === "function" ? createHeaderPool(workerCount) : null;
   const studies = new Map();
   let zipBytes = 0;
   let count = 0;
@@ -270,56 +370,19 @@ async function readLocalStudies(files, progress = () => {}, onImage = () => {}) 
     if (count > fileLimit) throw new Error("This import exceeds 10,000 files. Open a smaller folder or ZIP.");
   }
 
-  async function accept(blob, archived) {
-    let data = archived?.data;
-    if (!blob && !data) {
+  async function accept(blob, archived, pendingHeader) {
+    if (!blob && !archived?.item) {
       skipped++;
       return;
     }
-    if (blob) try {
-      const parse = async source => window.dicomParser.parseDicom(
-        new Uint8Array(await source.arrayBuffer()), { untilTag: "x7fe00010" });
-      const headerSize = 16384;
-      if (blob.size > headerSize) {
-        data = await parse(blob.slice(0, headerSize)).catch(() => undefined);
-      }
-      if (!data?.elements.x7fe00010) data = await parse(blob);
-    } catch {
-      skipped++;
-      return;
+    let item = archived?.item;
+    if (blob) {
+      try { item = pendingHeader ? (await pendingHeader)?.item : pool ? (await pool.parse(blob))?.item : await readFileMetadata(blob); }
+      catch { item = await readFileMetadata(blob).catch(() => null); }
     }
-    const study = data.string("x0020000d");
-    const series = data.string("x0020000e");
-    const sop = data.string("x00080018");
-    if (!study || !series || !sop || !data.elements.x7fe00010 ||
-        !supportedLocalSyntax.has(data.string("x00020010"))) {
-      skipped++;
-      return;
-    }
-
-    const fields = {
-      "0020000D": study, "0020000E": series, "00080018": sop, "00080016": data.string("x00080016"),
-      "00201209": data.string("x00201209"),
-      "00200011": data.string("x00200011"), "00200013": data.string("x00200013"),
-      "00081030": data.string("x00081030"), "0008103E": data.string("x0008103e"),
-      "00181030": data.string("x00181030"), "00180015": data.string("x00180015"),
-      "00180050": data.string("x00180050"),
-      "00080020": data.string("x00080020"), "00280004": data.string("x00280004"),
-      "00100010": data.string("x00100010"), "00100020": data.string("x00100020"),
-      "00100030": data.string("x00100030"), "00100040": data.string("x00100040"),
-      "00101010": data.string("x00101010"), "00080030": data.string("x00080030"),
-      "00080080": data.string("x00080080"),
-      "00200052": data.string("x00200052"),
-      "00080050": data.string("x00080050"), "00080060": data.string("x00080060"),
-      "00280008": data.string("x00280008"), "00280010": data.uint16("x00280010"),
-      "00280011": data.uint16("x00280011"), "00280100": data.uint16("x00280100"),
-    };
-    const item = Object.fromEntries(Object.entries(fields).map(([tag, value]) => [tag, { Value: [value] }]));
-    item["00080008"] = { Value: data.string("x00080008")?.split("\\") ?? [] };
-    for (const tag of ["00200032", "00200037", "00280030", "00281050", "00281051", "00281052", "00281053"]) {
-      item[tag] = { Value: data.string("x" + tag)?.split("\\").map(Number) || [] };
-    }
-    if (!isDisplayImage(item) || studies.get(study)?.has(sop)) {
+    const study = dicomValue(item ?? {}, "0020000D");
+    const sop = dicomValue(item ?? {}, "00080018");
+    if (!item || !isDisplayImage(item) || studies.get(study)?.has(sop)) {
       skipped++;
       return;
     }
@@ -330,14 +393,28 @@ async function readLocalStudies(files, progress = () => {}, onImage = () => {}) 
     return true;
   }
 
-  for await (const file of files) {
-    if (/\.zip$/i.test(file.name)) {
-      reserve(0, 1);
-      await readZip(file, reserve, accept);
-    } else {
-      reserve(0, 1);
-      await accept(file);
+  const pendingFiles = [];
+  async function flushFiles() {
+    for (const { file, header } of pendingFiles.splice(0)) await accept(file, null, header);
+  }
+  try {
+    for await (const file of files) {
+      if (/\.zip$/i.test(file.name)) {
+        await flushFiles();
+        reserve(0, 1);
+        await readZip(file, reserve, accept, pool);
+      } else {
+        reserve(0, 1);
+        if (!pool) await accept(file);
+        else {
+          pendingFiles.push({ file, header: pool.parse(file).catch(() => null) });
+          if (pendingFiles.length >= workerCount * 2) await flushFiles();
+        }
+      }
     }
+    await flushFiles();
+  } finally {
+    pool?.close();
   }
   return { studies, skipped, count };
 }

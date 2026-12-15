@@ -89,20 +89,20 @@ function start() {
   }
   core.registerImageLoader("pacsman-zip", loadSliceImage);
   let preferences = viewerPreferences.read();
-  const desktopMemory = window.pacsmanDesktop?.memoryBudget;
+  const desktopMemory = window.pacsmanDesktop?.hardware;
   const mib = 1024 * 1024;
   loader.external.cornerstone = core;
   loader.external.dicomParser = window.dicomParser;
   loader.configure({ useWebWorkers: true, beforeSend: (xhr, imageId) => window.pacsmanDesktop?.dicomHeaders?.(imageId) });
   const logicalCores = navigator.hardwareConcurrency || 2;
-  const mprConcurrency = desktopMemory && logicalCores >= 8 ? Math.min(6, Math.floor(logicalCores / 2)) : 1;
+  let mprConcurrency = 1;
   loader.webWorkerManager.initialize({
-    maxWebWorkers: Math.max(mprConcurrency, Math.min(4, logicalCores)),
+    maxWebWorkers: Math.max(1, Math.min(desktopMemory ? 6 : 4, logicalCores)),
     startWebWorkersOnDemand: true,
     webWorkerTaskPaths: [],
     taskConfiguration: { decodeTask: { initializeCodecsOnStartup: false, strict: false } },
   });
-  core.imageCache.setMaximumSizeBytes(128 * 1024 * 1024);
+  core.imageCache.setMaximumSizeBytes((desktopMemory ? 64 : 128) * mib);
   core.enable(viewport);
   const maxRows = 5;
   const maxColumns = 6;
@@ -132,7 +132,7 @@ function start() {
   const volumeButton = byId("toggle-volume-rendering");
   const volumePanel = byId("volume-rendering");
   let volumeRenderJob;
-  const performanceLogging = new URLSearchParams(location.search).get("perf") === "1";
+  let performanceLogging = new URLSearchParams(location.search).get("perf") === "1";
   const volumeLogKey = "pacsman-3d-diagnostics-v1";
   const volumeLogButton = byId("download-3d-log");
   let volumeLog = [];
@@ -221,7 +221,11 @@ function start() {
         }
         if (!current() || !series.source) return;
       }
-      job.dispose = createVolumeRenderer(volumePanel, series.source, recordVolumeEvent);
+      job.dispose = createVolumeRenderer(volumePanel, series.source, (event, fields) => {
+        if (event === "texture-ready") job.textureBytes = fields.textureBytes;
+        recordVolumeEvent(event, fields);
+        if (performanceLogging) recordPerformance(event, fields);
+      }, effectiveProfile ? effectiveProfile.gpu - sliceTextureBudget : undefined, () => effectiveProfile?.tier);
       status.textContent = "";
     } catch (error) {
       if (volumeRenderJob !== job) return;
@@ -241,6 +245,30 @@ function start() {
   const performanceLogLimit = 5000;
   let performanceEventCount = 0;
   const ms = value => Math.round(value * 10) / 10;
+  const scrollTrace = new WeakMap();
+
+  function performanceEvents() {
+    const start = performanceEventCount % performanceLogLimit;
+    return performanceEventCount > performanceLogLimit
+      ? [...performanceLog.slice(start), ...performanceLog.slice(0, start)] : performanceLog;
+  }
+
+  function performanceReport() {
+    const events = performanceEvents();
+    return JSON.stringify({ version: 2, droppedEvents: performanceEventCount - events.length, events }, null, 2);
+  }
+
+  function traceScrollPaint(surface, image) {
+    const input = scrollTrace.get(surface);
+    if (!input || !image || image === input.previous) return;
+    scrollTrace.delete(surface);
+    const grid = gridPanes.get(surface.id);
+    recordPerformance("scroll-paint", { pane: surface.id, plane: grid?.view ?? surface.closest(".pane").dataset.plane,
+      elapsedMs: ms(performance.now() - input.at), inputsCoalesced: input.count,
+      comparison: comparison?.columns.length ?? 0 });
+  }
+  for (const surface of mprSurfaces) surface.addEventListener("cornerstoneimagerendered",
+    event => traceScrollPaint(surface, event.detail.image));
 
   function recordPerformance(event, fields) {
     performanceLog[performanceEventCount++ % performanceLogLimit] = {
@@ -248,30 +276,38 @@ function start() {
     };
   }
 
-  if (performanceLogging) {
+  let performanceLogInitialized = false;
+  function enablePerformanceLogging() {
+    performanceLogging = true;
+    if (performanceLogInitialized) return;
+    performanceLogInitialized = true;
     const download = byId("download-performance-log");
     download.hidden = false;
     download.onclick = () => {
-      const start = performanceEventCount % performanceLogLimit;
-      const events = performanceEventCount > performanceLogLimit
-        ? [...performanceLog.slice(start), ...performanceLog.slice(0, start)] : performanceLog;
-      const data = { version: 1, droppedEvents: performanceEventCount - events.length, events };
-      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const url = URL.createObjectURL(new Blob([performanceReport()], { type: "application/json" }));
       const link = document.createElement("a");
       link.href = url;
       link.download = "pacsman-performance.json";
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
+    setInterval(() => {
+      const consolePanel = byId("performance-console");
+      if (!consolePanel.open || byId("viewer-settings").hidden) return;
+      const lines = byId("performance-console-lines");
+      const text = performanceEvents().slice(-18).map(({atMs, event, ...fields}) =>
+        `${atMs.toFixed(1)}  ${event}  ${JSON.stringify(fields)}`).join("\n");
+      if (lines.textContent !== text) lines.textContent = text;
+    }, 500);
     if (window.PerformanceObserver?.supportedEntryTypes.includes("longtask")) {
       new PerformanceObserver(list => {
-        if (!comparison) return;
         for (const entry of list.getEntries()) {
           recordPerformance("long-task", { startMs: ms(entry.startTime), durationMs: ms(entry.duration) });
         }
       }).observe({ type: "longtask" });
     }
   }
+  if (performanceLogging) enablePerformanceLogging();
   for (const [key, { name }] of windowPresets) {
     const button = document.createElement("button");
     button.type = "button";
@@ -485,35 +521,103 @@ function start() {
   const completedVolumes = new Map();
   const mprJobs = new Map();
   let runningMprJob;
-  let volumeBudget = 768 * mib;
-  let comparisonBudget = 0;
-  let maxRetainedVolumes = 3;
+  let volumeBudget = (desktopMemory ? 256 : 768) * mib;
+  let comparisonBudget = desktopMemory ? volumeBudget : 0;
+  let maxRetainedVolumes = desktopMemory ? 2 : 3;
   let appliedMemoryBudget;
-  let decodedBudget = 128 * mib;
+  let decodedBudget = (desktopMemory ? 64 : 128) * mib;
   let budgetRequest;
+  let effectiveProfile;
+  let graphicsProbe;
+  let grayscaleRenderer;
+  let sliceTextureBudget = 0;
+  let lastProfileLog = "";
   async function refreshCacheBudget() {
     if (!desktopMemory) return;
     budgetRequest ??= (async () => {
       try {
-        const limit = await desktopMemory();
-        if (!Number.isFinite(limit) || limit === appliedMemoryBudget) return;
-        appliedMemoryBudget = limit;
-        const decoded = Math.max(96, Math.floor(limit / 4));
-        decodedBudget = decoded * mib;
-        if (!runningMprJob?.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget);
-        volumeBudget = (limit - decoded) * mib;
+        const hardware = await desktopMemory();
+        graphicsProbe ??= viewerPerformance.probeGraphics();
+        const previous = effectiveProfile;
+        effectiveProfile = viewerPerformance.choose(hardware, graphicsProbe, preferences.performanceTier, previous);
+        const { tier, requested, workers, retained, ram, gpu, pressure, adapter } = effectiveProfile;
+        appliedMemoryBudget = ram;
+        decodedBudget = Math.max(16 * mib, Math.floor(ram / (4 * mib)) * mib);
+        const borrowed = runningMprJob?.borrowedCache || 0;
+        const cacheLimit = Math.max(16 * mib, decodedBudget - borrowed);
+        if (core.imageCache.getCacheInfo().maximumSizeInBytes !== cacheLimit) core.imageCache.setMaximumSizeBytes(cacheLimit);
+        volumeBudget = ram - decodedBudget;
         comparisonBudget = volumeBudget;
-        maxRetainedVolumes = volumeBudget > 768 * mib ? 6 : 3;
+        maxRetainedVolumes = retained;
+        mprConcurrency = Math.min(workers, logicalCores, hardware.logicalCores);
+        sliceTextureBudget = Math.floor(gpu * .35);
+        grayscaleRenderer?.setBudget(sliceTextureBudget);
         trimRetainedVolumes();
+        if (previous && (previous.ram > ram || previous.tier !== tier)) preloadEpoch++;
+        if (previous && pressure > previous.pressure && comparison) {
+          const perColumn = Math.floor(comparisonBudget / comparison.columns.length);
+          for (const column of comparison.columns) {
+            if (column.oblique || (column.reservedBytes ?? 0) <= perColumn) continue;
+            column.revision++;
+            column.reservedBytes = 0;
+            column.volume = null;
+            column.previewVolume = null;
+            column.building = false;
+            column.cuts.clear();
+            for (const state of column.states) state.cutIndex = null;
+            void prepareComparisonVolume(column);
+          }
+        }
+        const profileLabel = tier[0].toUpperCase() + tier.slice(1);
+        byId("performance-tier-status").textContent = profileLabel + (pressure ? " · memory pressure" : "");
+        const label = byId("performance-tier-status");
+        label.title = [adapter?.name || graphicsProbe.renderer, Math.round(hardware.totalBytes / (1024 * mib)) + " GB RAM",
+          hardware.logicalCores + " logical cores", adapter?.dedicatedBytes ? Math.round(adapter.dedicatedBytes / mib) + " MiB dedicated VRAM" : ""]
+          .filter(Boolean).join(" · ");
+        const profileKey = [tier, requested, ram, gpu, pressure].join("/");
+        if (performanceLogging && profileKey !== lastProfileLog) {
+          lastProfileLog = profileKey;
+          recordPerformance("profile", { tier, requested, pressure, ramBudgetBytes: ram, gpuBudgetBytes: gpu,
+            availableBytes: hardware.availableBytes, totalBytes: hardware.totalBytes,
+            logicalCores: hardware.logicalCores, adapter, renderer: graphicsProbe.renderer });
+        }
+        return true;
       } catch {
-        // Keep the previous limits if the desktop memory query fails.
+        // The initial conservative limits also cover unavailable hardware data.
+        return false;
       }
     })().finally(() => { budgetRequest = undefined; });
-    await budgetRequest;
+    return budgetRequest;
   }
+
+  function presentImage(surface, image, settings) {
+    if (sliceTextureBudget && !image.color) {
+      if (grayscaleRenderer === undefined) {
+        grayscaleRenderer = createSliceRenderer(core, (event, fields) => {
+          if (performanceLogging) recordPerformance(event, fields);
+        });
+        grayscaleRenderer?.setBudget(sliceTextureBudget);
+      }
+      if (grayscaleRenderer) {
+        const fallback = image.render || core.rendering.grayscaleImage;
+        image = { ...image, render: (enabled, invalidated) => grayscaleRenderer.render(enabled, invalidated, fallback) };
+      }
+    }
+    core.displayImage(surface, image, settings);
+  }
+
   if (desktopMemory) {
     setTimeout(refreshCacheBudget, 0);
-    setInterval(refreshCacheBudget, 30_000);
+    setInterval(refreshCacheBudget, 5000);
+    setInterval(() => {
+      if (!performanceLogging) return;
+      recordPerformance("cache", { tier: effectiveProfile?.tier, decodedBytes: core.imageCache.getCacheInfo().cacheSizeInBytes,
+        decodedLimitBytes: decodedBudget, gpuTextureBytes: grayscaleRenderer?.bytes ?? 0, gpuTextureLimitBytes: sliceTextureBudget,
+        volumeTextureBytes: volumeRenderJob?.textureBytes ?? 0, gpuBudgetBytes: effectiveProfile?.gpu ?? 0,
+        mprBytes: (comparison?.columns.reduce((total, column) => total + (column.reservedBytes ?? 0), 0) ?? 0) +
+          [...completedVolumes.values()].reduce((total, retained) => total + retained.bytes, 0) + reservedMprBytes(),
+      });
+    }, 3000);
   }
   let projectionMode = "slice";
   const thicknessOverrides = new Map();
@@ -928,7 +1032,7 @@ function start() {
     try {
       const result = await readLocalStudies(files, count => {
         setLoading("import", "Reading local files · " + count + (total ? " / " + total : ""), count, total);
-      }, updateSeriesProgress);
+      }, updateSeriesProgress, desktopMemory ? Math.min(4, effectiveProfile?.workers ?? 2) : 0);
       if (!result.studies.size) {
         importStatus.textContent = result.count
           ? "No supported images found. The viewer accepts single-frame grayscale or RGB DICOM in uncompressed or JPEG Lossless SV1 format."
@@ -1705,7 +1809,11 @@ function start() {
   function clearGrid() {
     setExpandedPane(null);
     closeGridViewMenu();
-    comparison?.columns.forEach(column => { column.revision++; clearTimeout(column.timer); });
+    comparison?.columns.forEach(column => {
+      column.revision++;
+      clearTimeout(column.timer);
+      cancelAnimationFrame(column.renderFrame);
+    });
     comparison = null;
     autoAlign.disabled = true;
     stopAutoAlignment();
@@ -1811,6 +1919,7 @@ function start() {
     if (!groups[group]) return;
     column.revision++;
     clearTimeout(column.timer);
+    cancelAnimationFrame(column.renderFrame);
     column.volume = retained?.volume ?? null;
     column.reservedBytes = retained?.reservedBytes ?? 0;
     column.previewVolume = null;
@@ -1878,16 +1987,16 @@ function start() {
       ? Math.max(0, Math.min(Math.floor(pool / comparison.columns.length), pool - reserved))
       : 384 * mib;
     const bits = Number(value(axial.items[0], "00280100")) || 16;
-    const estimatedBytes = geometry.rows * geometry.cols * axial.items.length * Math.max(2, Math.ceil(bits / 8));
-    if (estimatedBytes > budget) {
+    const fullBytes = geometry.rows * geometry.cols * axial.items.length * Math.max(2, Math.ceil(bits / 8));
+    if (fullBytes > budget) {
       scheduleComparisonCuts(column, 0);
       return;
     }
     const revision = column.revision;
     const current = () => comparison?.columns.includes(column) && column.revision === revision;
     const loadingPanes = axialOnly ? column.states : column.states.slice(1);
-    const resources = axial.items.map(openImage);
-    column.reservedBytes = estimatedBytes;
+    const resources = axial.items.map(item => desktopMemory ? { id: desktopImageId(item) } : openImage(item));
+    column.reservedBytes = fullBytes;
     column.building = true;
     const progress = (count, total, preview) => {
       if (axialOnly && preview) column.previewVolume = preview;
@@ -1895,10 +2004,18 @@ function start() {
         axialOnly ? "Caching axial slices…" : "Preparing MPR…", count, total));
     };
     progress(0, resources.length);
+    const load = id => {
+      const cached = core.imageCache.getImageLoadObject(id);
+      return cached ? { promise: cached.promise } : loadSliceImage(id);
+    };
+    async function waitForScroll() {
+      while (current() && performance.now() - lastSliceRequest < 100) await new Promise(resolve => setTimeout(resolve, 40));
+    }
     try {
-      const ready = await readMprVolume(loadSliceImage, geometry, resources.map(resource => resource.id),
-        current, progress, budget, axialOnly ? 1 : Math.max(1, Math.floor(mprConcurrency / comparison.columns.length)));
-      if (current()) column.volume = ready;
+      const ready = await readMprVolume(load, geometry, resources.map(resource => resource.id),
+        current, progress, budget, axialOnly ? 1 : Math.max(1, Math.floor((mprConcurrency - 1) / comparison.columns.length)),
+        desktopMemory ? waitForScroll : undefined);
+      if (current() && ready) column.volume = ready;
     } catch {
       // Large or unsupported stacks can still use the individual-cut renderer.
     } finally {
@@ -1921,6 +2038,7 @@ function start() {
   function scheduleComparisonCuts(column, delay = 100) {
     if (column.building) return;
     clearTimeout(column.timer);
+    cancelAnimationFrame(column.renderFrame);
     const revision = ++column.revision;
     const axial = column.states[0];
     let requested = column.states.filter(state => state.view !== "axial" &&
@@ -1930,7 +2048,7 @@ function start() {
     const displayCut = (state, index, image) => {
       const settings = comparisonSliceViewport(state.surface, image);
       state.cutIndex = index;
-      core.displayImage(state.surface, image, settings);
+      presentImage(state.surface, image, settings);
       if (!settings) core.reset(state.surface);
       restoreViewport(state.surface, state.restoredView);
       state.restoredView = undefined;
@@ -1940,18 +2058,21 @@ function start() {
       if (state.view !== "axial") setGridLoading(state);
     }
     if (!requested.length || !axial.geometry) return;
-    if (column.volume) {
-      column.timer = setTimeout(() => {
+    const resident = column.volume;
+    if (resident) {
+      column.renderFrame = requestAnimationFrame(() => {
         if (!current()) return;
-        for (const { state, plane, index } of requested) displayCut(state, index, mprImage(column.volume, plane, index));
+        for (const { state, plane, index } of requested) displayCut(state, index, mprImage(resident, plane, index));
         refreshComparisonDisplay();
-      }, 0);
+      });
       return;
     }
     const key = ({ plane, index }) => plane + ":" + index;
     requested = requested.filter(cut => {
       const cached = column.cuts.get(key(cut));
       if (!cached) return true;
+      column.cuts.delete(key(cut));
+      column.cuts.set(key(cut), cached);
       displayCut(cut.state, cut.index, cached);
       refreshComparisonDisplay();
       return false;
@@ -1960,7 +2081,8 @@ function start() {
     // Extract nearby cuts in the same pass through the source stack.
     const batch = new Map();
     for (const cut of requested) {
-      for (let offset = -6; offset <= 6; offset++) {
+      const radius = Math.min(6, effectiveProfile?.lookahead ?? 6);
+      for (let offset = -radius; offset <= radius; offset++) {
         const index = cut.index + offset;
         if (index < 0 || index >= gridLength(cut.state)) continue;
         const neighbor = { plane: cut.plane, index };
@@ -2390,7 +2512,7 @@ function start() {
         settings.translation.x /= ratio;
         settings.translation.y /= ratio;
       }
-      core.displayImage(state.surface, image, settings);
+      presentImage(state.surface, image, settings);
       drawMeasurements(state.surface);
     }
     updateViewportOverlays();
@@ -2587,12 +2709,13 @@ function start() {
   async function showGridSlice(state, position, preserve = true) {
     lastSliceRequest = performance.now();
     if (!state.items.length) return;
+    if (position !== state.index) state.scrollDirection = Math.sign(position - state.index);
     state.index = position;
     if (!preserve && !loadingPanes.has(state)) setGridLoading(state, "Preparing first image…");
     const column = comparison?.byPane.get(state);
     const regularAxialScroll = !column && state.view === "axial" && preserve;
-    if (regularAxialScroll || (column && state.view === "axial" && (!column.volume || comparison.columns.length >= 3))) {
-      const paced = Boolean(column && comparison.columns.length >= 3);
+    if (regularAxialScroll || (column && state.view === "axial")) {
+      const paced = Boolean(column && preserve);
       if (performanceLogging && state.pendingAxial) recordPerformance("slice-queue-replaced", { pane: state.surface.id });
       state.pendingAxial = { position, preserve, revision: paced || regularAxialScroll ? state.revision : ++state.revision, paced };
       if (state.loadingAxial) return;
@@ -2603,6 +2726,8 @@ function start() {
           state.pendingAxial = null;
           await renderGridSlice(state, request.position, request.preserve, request.revision, request.paced);
           if (request.paced && state.pendingAxial) {
+            // A burst can replace the next request without forcing the first slice to
+            // wait an additional animation frame after the wheel handler.
             await new Promise(resolve => requestAnimationFrame(resolve));
           }
         }
@@ -2631,7 +2756,7 @@ function start() {
     Object.assign(job, { position, direction });
     state.axialWarmup = job;
     if (job.running) return;
-    const capacity = Math.min(24, Math.floor(12 * 1024 * 1024 /
+    const capacity = Math.min(effectiveProfile ? effectiveProfile.lookahead * 2 : 24, Math.floor(12 * 1024 * 1024 /
       (image.rows * image.columns * (image.color ? 4 : 2))));
     const total = Math.min(capacity, state.items.length - 1);
     if (!total) { job.done = true; return; }
@@ -2705,7 +2830,7 @@ function start() {
       } else if (state.view === "axial") {
         const imageId = gridAxialImageId(state, position);
         if (profile) cacheLookup = Boolean(core.imageCache.getImageLoadObject(imageId));
-        image = await core.loadAndCacheImage(imageId);
+        image = await measuredSliceLoad(imageId, "visible");
       } else {
         const ready = await getGridVolume(state, revision);
         if (!ready || revision !== state.revision) return;
@@ -2716,6 +2841,7 @@ function start() {
         source: comparisonVolume ? "volume" : cacheLookup === undefined ? "reformat" : cacheLookup ? "cache" : "decode",
         frameWaitMs: ms(started - scheduled), loadMs: ms(decoded - started), superseded: revision !== state.revision });
       if (revision !== state.revision) return;
+      if (paced && state.pendingAxial && performance.now() - (state.lastAxialPaint ?? -Infinity) < 32) return;
       if (column && state.view === "axial") {
         const item = state.items[position];
         image = applyCtRescale(image, item);
@@ -2742,7 +2868,11 @@ function start() {
         settings.voiLUT = initial.voiLUT;
         settings.modalityLUT = initial.modalityLUT;
       }
-      core.displayImage(state.surface, image, settings);
+      presentImage(state.surface, image, settings);
+      if (state.view === "axial") {
+        state.lastAxialPaint = performance.now();
+        if (state.surface === activeSurface && !comparisonVolume) queueAdjacentPrefetch();
+      }
       if (!settings) core.reset(state.surface);
       restoreViewport(state.surface, state.restoredView);
       state.restoredView = undefined;
@@ -3003,55 +3133,75 @@ function start() {
   const seriesPreload = new WeakMap();
   let preloadingSeries = false;
   let backgroundDecode;
-  let preloadSelection;
+  let preloadEpoch = 0;
   let lastSliceRequest = 0;
-  if (desktopMemory) setInterval(preloadSeries, 180);
+  let adjacentPrefetchTimer;
+  if (desktopMemory) setInterval(preloadSeries, 120);
+
+  function queueAdjacentPrefetch() {
+    if (!desktopMemory || !effectiveProfile) return;
+    clearTimeout(adjacentPrefetchTimer);
+    adjacentPrefetchTimer = setTimeout(preloadSeries, effectiveProfile.frameMs + 2);
+  }
 
   async function preloadSeries() {
-    if (preloadingSeries || !appliedMemoryBudget || !groups.length) return;
+    if (preloadingSeries || !appliedMemoryBudget || !groups.length || !effectiveProfile) return;
+    const activeGrid = gridPanes.get(activeSurface.id);
+    if (activeGrid && activeGrid.view !== "axial") return;
+    const activeItems = activeGrid?.items.length ? activeGrid.items : stackItems;
+    const activePosition = activeGrid?.index ?? index;
+    const activeGroup = groups[activeGrid?.group ?? Number(series.value)];
+    const epoch = preloadEpoch;
+    const lastInput = lastSliceRequest;
+    const { lookahead, pressure } = effectiveProfile;
+    const mayWork = () => epoch === preloadEpoch && lastInput === lastSliceRequest && !document.hidden &&
+      !importing && !pacsLoadingStudies.size && !runningMprJob && !volumeRenderJob &&
+      !loading.size && !loadingPanes.size;
+    if (!mayWork() || performance.now() - lastInput < effectiveProfile.frameMs) return;
     preloadingSeries = true;
     try {
-      while (!document.hidden && !importing && !pacsLoadingStudies.size && !runningMprJob && !volumeRenderJob &&
-             !loading.size && !loadingPanes.size) {
-        const active = groups[Number(series.value)];
-        if (active !== preloadSelection) {
-          const activePreload = seriesPreload.get(active);
-          if (activePreload) {
-            activePreload.cursor = 0;
-            activePreload.done = false;
+      const visible = activeGrid && comparison ? comparison.columns.flatMap(column =>
+        column.states.filter(state => state !== activeGrid && state.view === "axial" && state.items.length)
+          .map(state => ({ items: state.items, position: state.index, group: groups[state.group], direction: state.scrollDirection }))) : [];
+      const candidates = [{ items: comparison?.byPane.get(activeGrid)?.volume ? [] : activeItems, position: activePosition, group: activeGroup,
+        direction: activeGrid?.scrollDirection ?? stackScrollDirection, foreground: true }, ...visible];
+      if (!pressure && performance.now() - lastInput >= 300) {
+        const peer = groups.find(group => group !== activeGroup && group.length > 1 && visibleSeries(group) &&
+          !candidates.some(candidate => candidate.group === group) && !seriesPreload.get(group)?.warmed);
+        if (peer) {
+          const { items } = orderSeries(peer);
+          candidates.push({ items, position: initialStackIndex(items, usesMprByDefault(peer)), group: peer, inactive: true });
+        }
+      }
+      for (const { items, position, group, inactive, foreground, direction = -1 } of candidates) {
+        if (!group || items.length < 2 || completedVolumes.has(group)) continue;
+        const job = seriesPreload.get(group) ?? { cached: new Set() };
+        seriesPreload.set(group, job);
+        const window = foreground && pressure ? Math.min(2, lookahead) : inactive ? Math.min(3, lookahead) : lookahead;
+        for (let distance = 1; distance <= window; distance++) {
+          const ahead = position + distance * direction;
+          const targets = pressure && !inactive ? [ahead] : [ahead, position - distance * direction];
+          for (const target of targets) {
+            if (!mayWork()) return;
+            const item = items[target];
+            if (!item) continue;
+            const { maximumSizeInBytes, cacheSizeInBytes } = core.imageCache.getCacheInfo();
+            const footprint = Number(value(item, "00280010")) * Number(value(item, "00280011")) * 4;
+            // The foreground window may cycle the LRU when it is full. Peer and
+            // inactive work still stops early so it cannot evict useful nearby slices.
+            if (!footprint || footprint > maximumSizeInBytes / 4 ||
+                (!foreground && cacheSizeInBytes + footprint > maximumSizeInBytes * (inactive ? .6 : .82))) break;
+            const id = desktopImageId(item);
+            if (core.imageCache.getImageLoadObject(id)) continue;
+            job.cached.add(id);
+            while (job.cached.size > 64) job.cached.delete(job.cached.values().next().value);
+            backgroundDecode = measuredSliceLoad(id, "prefetch");
+            try { await backgroundDecode; }
+            catch { job.cached.delete(id); }
+            finally { backgroundDecode = undefined; }
           }
-          preloadSelection = active;
         }
-        const candidates = [active, ...groups.filter(group => group !== active)];
-        const group = candidates.find(items => items?.length > 1 && visibleSeries(items) &&
-          !completedVolumes.has(items) && !seriesPreload.get(items)?.done);
-        if (!group) break;
-        let job = seriesPreload.get(group);
-        if (!job) {
-          const { items, geometry } = orderSeries(group);
-          job = { items, center: initialStackIndex(items, preferMpr && geometry), cursor: 0, cached: new Set() };
-          seriesPreload.set(group, job);
-        }
-        const { items, center } = job;
-        const { maximumSizeInBytes, cacheSizeInBytes } = core.imageCache.getCacheInfo();
-        const bytesPerImage = Number(value(items[0], "00280010")) * Number(value(items[0], "00280011")) * 4;
-        if (!bytesPerImage || cacheSizeInBytes + bytesPerImage > maximumSizeInBytes * (group === active ? .8 : .6)) break;
-        while (job.cursor < items.length) {
-          const offset = job.cursor++;
-          const item = items[(center + offset) % items.length];
-          const id = desktopImageId(item);
-          if (core.imageCache.getImageLoadObject(id)) continue;
-          job.cached.add(id);
-          backgroundDecode = core.loadAndCacheImage(id);
-          try { await backgroundDecode; }
-          catch { job.cached.delete(id); }
-          finally { backgroundDecode = undefined; }
-          break;
-        }
-        job.done = job.cursor === items.length;
-        // Keep the next background decode behind any pending scroll paint.
-        const delay = performance.now() - lastSliceRequest < 160 ? 16 : 0;
-        await new Promise(resolve => setTimeout(resolve, delay));
+        if (inactive) job.warmed = true;
       }
     } finally {
       preloadingSeries = false;
@@ -3244,10 +3394,12 @@ function start() {
     projection.value = projection.disabled ? "slice" : projectionMode;
   }
 
+  let stackScrollDirection = -1;
   async function show(position, preserve = true, saved) {
     lastSliceRequest = performance.now();
     if (!stack.length || position < 0 || position >= stack.length) return;
     const ticket = ++generation;
+    if (preserve && position !== index) stackScrollDirection = Math.sign(position - index);
     index = position;
     if (!preserve || !core.getImage(viewport)) setLoading("first-image", "Preparing first image…");
     if (!core.getImage(viewport)) {
@@ -3263,31 +3415,22 @@ function start() {
       let image = slab
         ? mprSlabImage(volume, "axial", position, projectionMode, slab)
         : ready?.slices[position] ? mprAxialImage(ready, position, stack[position])
-        : await core.loadAndCacheImage(stack[position]);
+        : await measuredSliceLoad(stack[position], "visible");
       if (!slab) image = applyCtRescale(image, stackItems[position]);
       if (selectedSeriesWindow && !image.voiLUT && !missingCtRescale(stackItems[position])) {
         image = { ...image, ...selectedSeriesWindow };
       }
       if (ticket !== generation) return;
       const settings = preserve && core.getImage(viewport) ? core.getViewport(viewport) : undefined;
-      if (settings && ready?.samplingStep > 1) {
-        const prior = core.getImage(viewport);
-        const ratio = image.columnPixelSpacing / prior.columnPixelSpacing;
-        if (Number.isFinite(ratio) && ratio > 0 && ratio !== 1) {
-          settings.scale *= ratio;
-          settings.translation.x /= ratio;
-          settings.translation.y /= ratio;
-        }
-      }
-      core.displayImage(viewport, image, settings);
+      presentImage(viewport, image, settings);
       if (!settings) core.reset(viewport);
       restoreViewport(viewport, saved);
       viewport.classList.add("has-image");
       updateControls(!!core.getImage(activeSurface));
       reportTools();
-      if (!volume && !volumeLoading) {
+      if (!desktopMemory && !volume && !volumeLoading) {
         schedulePrefetch(stack[position + 1] || stack[position - 1], () => ticket === generation);
-      }
+      } else if (desktopMemory && !ready?.slices[position]) queueAdjacentPrefetch();
     } catch {
       if (ticket !== generation) return;
       core.disable(viewport);
@@ -3299,6 +3442,14 @@ function start() {
     } finally {
       if (ticket === generation) setLoading("first-image");
     }
+  }
+
+  async function measuredSliceLoad(id, reason) {
+    const cached = Boolean(core.imageCache.getImageLoadObject(id));
+    const start = performanceLogging && !cached ? performance.now() : 0;
+    const image = await core.loadAndCacheImage(id);
+    if (start) recordPerformance("slice-decode", { reason, elapsedMs: ms(performance.now() - start), bytes: image.sizeInBytes });
+    return image;
   }
 
   function schedulePrefetch(imageId, isCurrent) {
@@ -3410,7 +3561,35 @@ function start() {
     for (const button of presetOptions.children) button.setAttribute("aria-pressed", String(button.dataset.preset === selected));
   }
 
+  let windowDrag;
+  let lastWindowDragAt = -Infinity;
   function dragWindowLevel(source, dx, dy) {
+    if (!dx && !dy) return;
+    if (windowDrag && windowDrag.source !== source) {
+      cancelAnimationFrame(windowDrag.frame);
+      if (core.getImage(windowDrag.source) === windowDrag.image) applyWindowDrag(windowDrag.source, windowDrag.dx, windowDrag.dy);
+      windowDrag = undefined;
+    }
+    if (windowDrag) {
+      windowDrag.dx += dx;
+      windowDrag.dy += dy;
+      return;
+    }
+    windowDrag = { source, dx, dy, image: core.getImage(source) };
+    function flush(timestamp) {
+      if (timestamp - lastWindowDragAt < (effectiveProfile?.frameMs ?? 16) - 1) {
+        windowDrag.frame = requestAnimationFrame(flush);
+        return;
+      }
+      const request = windowDrag;
+      windowDrag = undefined;
+      lastWindowDragAt = timestamp;
+      if (core.getImage(request.source) === request.image) applyWindowDrag(request.source, request.dx, request.dy);
+    }
+    windowDrag.frame = requestAnimationFrame(flush);
+  }
+
+  function applyWindowDrag(source, dx, dy) {
     if (!dx && !dy) return;
     const image = core.getImage(source);
     if (!image) return;
@@ -3422,6 +3601,8 @@ function start() {
       if (surface !== source && (image.color || surface.closest(".pane").hidden ||
           !surface.classList.contains("has-image") || core.getImage(surface)?.color ||
           Boolean(image.uncalibratedCt) !== Boolean(core.getImage(surface)?.uncalibratedCt))) continue;
+      const target = core.getViewport(surface);
+      if (target.voi.windowWidth === windowWidth && target.voi.windowCenter === windowCenter && !target.voiLUT) continue;
       changeViewport(settings => {
         settings.voi.windowWidth = windowWidth;
         settings.voi.windowCenter = windowCenter;
@@ -3623,10 +3804,9 @@ function start() {
   function displayReadyMpr(ready) {
     volume = ready;
     previewVolume = null;
-    mprMessage = ready.samplingStep > 1 ? "MPR is using reduced in-plane resolution to fit available memory." : "";
+    mprMessage = "";
     setPacsMprPlaceholder(false);
     drawMprPanes(false);
-    if (ready.samplingStep > 1) void show(index);
     if (crosshairEnabled) centerCrosshair();
     core.resize(viewport);
     updateControls(!!core.getImage(activeSurface));
@@ -3716,7 +3896,6 @@ function start() {
     }
 
     const allowedBytes = Math.max(0, budget - retainedBytes - reserved);
-    const samplingStep = mprSamplingStep(geometry, allowedBytes);
     job.reservedBytes = Math.min(allowedBytes, estimate);
     job.borrowedCache = budget - volumeBudget;
     if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget - job.borrowedCache);
@@ -3755,7 +3934,7 @@ function start() {
               showMprJobProgress(job);
             }
           } else if (visible()) showMprJobProgress(job);
-        }, allowedBytes, samplingStep === 1 ? mprConcurrency : 1, waitForPriority, samplingStep);
+        }, allowedBytes, mprConcurrency, waitForPriority);
       if (!current() || !ready) return;
       completedVolumes.set(group, {
         volume: ready,
@@ -3812,7 +3991,7 @@ function start() {
     const image = slab
       ? mprSlabImage(volume, plane, positions[plane], projectionMode, slab)
       : mprImage(ready, plane, positions[plane]);
-    core.displayImage(surface, image, settings);
+    presentImage(surface, image, settings);
     if (!settings) core.reset(surface);
     surface.classList.add("has-image");
     drawMeasurements(surface);
@@ -3827,6 +4006,13 @@ function start() {
   }
 
   function step(surface, delta) {
+    lastSliceRequest = performance.now();
+    if (performanceLogging) {
+      const previous = core.getImage(surface);
+      const pending = scrollTrace.get(surface);
+      const current = pending && pending.previous === previous && lastSliceRequest - pending.at < 1000;
+      scrollTrace.set(surface, { at: lastSliceRequest, previous, count: current ? pending.count + 1 : 1 });
+    }
     const grid = gridPanes.get(surface.id);
     if (grid) {
       if (comparison) { stepComparison(grid, delta); return; }
@@ -4021,7 +4207,7 @@ function start() {
     view.translation.x /= ratio;
     view.translation.y /= ratio;
     view.pixelReplication = false;
-    core.displayImage(surface, image, view);
+    presentImage(surface, image, view);
   }
 
   function renderOblique(except = "", preview = false) {
@@ -4632,6 +4818,32 @@ function start() {
   const settingsButton = byId("open-viewer-settings");
   const settingsForm = settings.querySelector("form");
   const settingsError = settings.querySelector(".settings-error");
+  const detectPerformance = byId("auto-detect-performance");
+  detectPerformance.hidden = !desktopMemory;
+  detectPerformance.onclick = async () => {
+    detectPerformance.disabled = true;
+    settingsError.hidden = true;
+    try {
+      await budgetRequest;
+      graphicsProbe = undefined;
+      const previous = preferences;
+      preferences = { ...preferences, performanceTier: "auto" };
+      try {
+        if (!await refreshCacheBudget()) throw new Error("Hardware detection is unavailable.");
+        viewerPreferences.save(preferences);
+        settingsForm.elements.namedItem("performanceTier").value = "auto";
+      } catch (error) {
+        preferences = previous;
+        await refreshCacheBudget();
+        throw error;
+      }
+    } catch (error) {
+      settingsError.textContent = error.message;
+      settingsError.hidden = false;
+    } finally {
+      detectPerformance.disabled = false;
+    }
+  };
 
   function positionSettings() {
     const header = settingsButton.closest("header");
@@ -4648,6 +4860,7 @@ function start() {
     if (!settings.hidden) { closeSettings(); return; }
     for (const [name, value] of Object.entries(preferences)) {
       const field = settingsForm.elements.namedItem(name);
+      if (!field) continue;
       if (typeof value === "boolean") field.checked = value;
       else field.value = value;
     }
@@ -4656,6 +4869,29 @@ function start() {
     settings.hidden = false;
     settingsButton.setAttribute("aria-expanded", "true");
     settingsForm.querySelector("summary").focus({preventScroll: true});
+  };
+  byId("enable-performance-log").onclick = event => {
+    enablePerformanceLogging();
+    event.currentTarget.textContent = "Recording performance";
+    event.currentTarget.disabled = true;
+    void refreshCacheBudget();
+  };
+  byId("performance-console").addEventListener("toggle", event => {
+    if (event.currentTarget.open) byId("enable-performance-log").click();
+  });
+  byId("export-performance-log").onclick = () => {
+    enablePerformanceLogging();
+    byId("download-performance-log").click();
+  };
+  byId("copy-performance-log").onclick = async event => {
+    const button = event.currentTarget;
+    try {
+      await navigator.clipboard.writeText(performanceReport());
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Use Export log";
+    }
+    setTimeout(() => { button.textContent = "Copy log"; }, 2000);
   };
   settingsForm.querySelector("[data-cancel]").onclick = () => closeSettings(true);
   settings.addEventListener("keydown", event => {
@@ -4673,7 +4909,7 @@ function start() {
     event.preventDefault();
     const data = new FormData(settingsForm);
     const next = {
-      layout: data.get("layout"), exportFormat: data.get("exportFormat"),
+      layout: data.get("layout"), exportFormat: data.get("exportFormat"), performanceTier: data.get("performanceTier"),
       crosshair: data.has("crosshair"), annotations: data.has("annotations"),
     };
     try {
@@ -4684,6 +4920,7 @@ function start() {
       return;
     }
     preferences = next;
+    void refreshCacheBudget();
     annotationToggle.setAttribute("aria-pressed", next.annotations);
     if (crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
     closeSettings(true);
@@ -4884,7 +5121,8 @@ function start() {
       else openGridViewMenu(surface, viewButton);
     };
     pane.append(viewButton);
-    surface.addEventListener("cornerstoneimagerendered", () => {
+    surface.addEventListener("cornerstoneimagerendered", event => {
+      traceScrollPaint(surface, event.detail.image);
       const profile = performanceLogging && comparison?.byPane.has(gridPanes.get(surface.id));
       const started = profile ? performance.now() : 0;
       drawMeasurements(surface);

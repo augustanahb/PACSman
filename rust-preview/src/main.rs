@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod gateway;
+mod performance;
 
 use gateway::{Connection, GatewayState, message};
 use serde::{Deserialize, Serialize};
@@ -105,24 +106,12 @@ fn viewer_label(label: &str) -> bool {
 }
 
 #[tauri::command]
-async fn viewer_memory_budget(window: WebviewWindow, app: AppHandle) -> Result<u64, String> {
+async fn viewer_hardware(window: WebviewWindow, app: AppHandle) -> Result<performance::HardwareSnapshot, String> {
     if !viewer_label(window.label()) {
         return Err("Unknown PACSman viewer.".into());
     }
-    let viewers = app.webview_windows().keys().filter(|label| viewer_label(label)).count().max(1) as u64;
-    tauri::async_runtime::spawn_blocking(move || {
-        const MIB: u64 = 1024 * 1024;
-        let mut system = sysinfo::System::new().map_err(message)?;
-        system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
-        let total = system.total_memory();
-        if total == 0 {
-            return Err("System memory information is unavailable.".into());
-        }
-        let available = system.available_memory();
-        let shared = (total / 8).min(2048 * MIB).min(available / 3);
-        // Round down to avoid resizing the caches for small changes in free RAM.
-        Ok(((shared / viewers / MIB / 64) * 64).max(256))
-    }).await.map_err(message)?
+    let viewers = app.webview_windows().keys().filter(|label| viewer_label(label)).count().max(1);
+    tauri::async_runtime::spawn_blocking(move || performance::snapshot(viewers)).await.map_err(message)?
 }
 
 fn owner_label(window: &WebviewWindow) -> Result<&str, String> {
@@ -338,7 +327,7 @@ fn main() {
         .manage(OpenStudies::default())
         .manage(TransferViewers::default())
         .manage(LastViewerPosition::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, viewer_memory_budget, pacs_transfer_progress])
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, viewer_hardware, pacs_transfer_progress])
         .on_window_event(|window, event| {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::CloseRequested { .. }) {
                 remember_viewer_position(window, event);

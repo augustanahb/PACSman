@@ -5,16 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/png" href="./desktop/icons/pacsman.png">
-<link rel="stylesheet" href="./style.css?v=0.2.20">
+<link rel="stylesheet" href="./style.css?v=0.2.21">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
-<script defer src="./local-import.js?v=0.2.20"></script>
-<script defer src="./mpr.js?v=0.2.14"></script>
+<script defer src="./local-import.js?v=0.2.21"></script>
+<script defer src="./mpr.js?v=full-resolution"></script>
 <script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
 <script defer src="./viewer-preferences.js?v=0.2.14"></script>
-<script defer src="./viewer.js?v=0.2.20-mr-browse"></script>
+<script defer src="./viewer-performance.js"></script>
+<script defer src="./slice-renderer.js"></script>
+<script defer src="./viewer.js?v=full-resolution"></script>
 <script defer src="./reference.js?v=reference-folders"></script>
 </head>
 <body>
@@ -167,6 +169,27 @@
         <label>Startup layout
           <select name="layout"><option value="auto">Automatic (MPR for CT)</option><option value="axial">Axial only</option></select>
         </label>
+        </div>
+      </details>
+      <details>
+        <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0M12 15l4-4"/></svg>Performance</summary>
+        <div class="settings-fields">
+          <label>Performance tier
+            <select name="performanceTier"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+          </label>
+          <output id="performance-tier-status"></output>
+          <div class="settings-performance-actions">
+            <button type="button" id="auto-detect-performance">Auto Detect</button>
+            <button type="button" id="enable-performance-log">Record performance</button>
+          </div>
+          <details id="performance-console">
+            <summary>Live performance log</summary>
+            <pre id="performance-console-lines" aria-label="Recent performance events"></pre>
+            <div class="settings-performance-actions">
+              <button type="button" id="copy-performance-log">Copy log</button>
+              <button type="button" id="export-performance-log">Export log</button>
+            </div>
+          </details>
         </div>
       </details>
       <details>

@@ -1426,9 +1426,9 @@ class Handler(BaseHTTPRequestHandler):
         name = url.path.removeprefix("/") or "index.html"
         if name in {"viewer-preferences.js", "desktop/pacs-settings.js", "desktop/downloads.js", "desktop/search.js", "desktop/study-table.js", "desktop/export-dialog.js"}:
             kind = "text/javascript"
-        elif name in {"viewer.js", "reference.js", "local-import.js", "mpr.js", "volume-renderer.js",
+        elif name in {"viewer.js", "viewer-performance.js", "slice-renderer.js", "reference.js", "local-import.js", "mpr.js", "volume-renderer.js",
                       "registration-worker.js", "zip.js", "core.js", "loader.js", "parser.js",
-                      "index.worker.bundle.min.worker.js"}:
+                      "index.worker.bundle.min.worker.js", "dicom-header-worker.js"}:
             kind = "text/javascript"
         elif name in {"index.html", "desktop/downloads.html", "desktop/search.html"}:
             kind = "text/html; charset=utf-8"

@@ -2,7 +2,7 @@
 
 const viewerPreferences = (() => {
   const key = "pacsman.viewer-preferences";
-  const defaults = { layout: "auto", crosshair: true, annotations: true, exportFormat: "dicom" };
+  const defaults = { layout: "auto", crosshair: true, annotations: true, exportFormat: "dicom", performanceTier: "auto" };
   return {
     read() {
       try {
@@ -12,6 +12,7 @@ const viewerPreferences = (() => {
           crosshair: typeof saved.crosshair === "boolean" ? saved.crosshair : defaults.crosshair,
           annotations: typeof saved.annotations === "boolean" ? saved.annotations : defaults.annotations,
           exportFormat: ["dicom", "jpeg", "mp4"].includes(saved.exportFormat) ? saved.exportFormat : defaults.exportFormat,
+          performanceTier: ["low", "medium", "high"].includes(saved.performanceTier) ? saved.performanceTier : defaults.performanceTier,
         };
       } catch {
         return { ...defaults };

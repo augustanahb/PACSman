@@ -1,0 +1,50 @@
+"use strict";
+
+const viewerPerformance = (() => {
+  const mib = 1024 ** 2;
+  const profiles = {
+    low: { ramMiB: 384, gpuMiB: 64, workers: 2, lookahead: 3, retained: 2, frameMs: 26 },
+    medium: { ramMiB: 1200, gpuMiB: 144, workers: 4, lookahead: 8, retained: 4, frameMs: 16 },
+    high: { ramMiB: 2800, gpuMiB: 320, workers: 6, lookahead: 16, retained: 6, frameMs: 16 },
+  };
+  const levels = Object.keys(profiles);
+
+  function probeGraphics() {
+    const gl = document.createElement("canvas").getContext("webgl2", { failIfMajorPerformanceCaveat: true });
+    if (!gl) return { renderer: "", available: false };
+    const debug = gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = String(gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER));
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return { renderer, available: true };
+  }
+
+  function choose(snapshot, graphics, override, previous) {
+    const { totalBytes, availableBytes, logicalCores, viewers, adapters } = snapshot;
+    const renderer = graphics.renderer.toLowerCase();
+    const adapter = adapters.find(item => renderer.includes(item.name.toLowerCase())) ??
+      (adapters.length === 1 ? adapters[0] : undefined);
+    const vram = adapter?.dedicatedBytes || 0;
+    const desktopVram = vram >= 1024 * mib ? vram : 0;
+    let tier = "low";
+    if (graphics.available && totalBytes >= 12 * 1024 * mib && logicalCores >= 4 &&
+        (!desktopVram || desktopVram > 2 * 1024 * mib)) tier = "medium";
+    if (tier === "medium" && totalBytes >= 24 * 1024 * mib && logicalCores >= 8 &&
+        desktopVram >= 4 * 1024 * mib) tier = "high";
+    const requested = profiles[override] ? override : tier;
+    const ratio = availableBytes / totalBytes;
+    const critical = availableBytes < 768 * mib || ratio < .08;
+    const pressure = critical ? 2 : availableBytes < 1536 * mib || ratio < .15 ? 1 : 0;
+    // Recover only after three consecutive healthy samples, to avoid resizing under fluctuating load.
+    const healthy = pressure ? 0 : (previous?.healthy ?? 0) + 1;
+    const effectivePressure = pressure || (healthy < 3 ? previous?.pressure ?? 0 : 0);
+    tier = levels[Math.max(0, levels.indexOf(requested) - effectivePressure)];
+    const profile = profiles[tier];
+    const availableBudget = Math.floor(availableBytes / Math.max(viewers, 1) / (128 * mib)) * 32;
+    const ram = Math.min(profile.ramMiB, Math.max(64, availableBudget)) * mib;
+    const gpu = graphics.available ? Math.min(profile.gpuMiB * mib,
+      desktopVram ? Math.floor(desktopVram / Math.max(viewers, 1) / 8) : profile.gpuMiB * mib) : 0;
+    return { ...profile, requested, tier, pressure: effectivePressure, healthy, ram, gpu, adapter, logicalCores };
+  }
+
+  return { probeGraphics, choose };
+})();
