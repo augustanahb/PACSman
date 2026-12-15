@@ -1783,8 +1783,32 @@ function start() {
     restoredPlanes = saved?.views;
     const firstImage = show(savedIndex(restoredPlanes?.axial, items, items.length,
       initialStackIndex(items, preferMpr && currentGeometry)), false, restoredPlanes?.axial);
-    if (preferMpr) prepareMpr(keepLoadingPanes);
+    const selection = generation;
+    void firstImage.then(async displayed => {
+      if (selection !== generation) return;
+      if (displayed) {
+        if (preferMpr) prepareMpr(keepLoadingPanes);
+      } else {
+        await recoverOriginalStack();
+      }
+    });
     return firstImage;
+  }
+
+  async function recoverOriginalStack() {
+    const requested = index;
+    for (const position of [requested - 1, requested + 1, requested - 2, requested + 2]) {
+      if (position < 0 || position >= stack.length) continue;
+      const pending = show(position, false);
+      const ticket = generation;
+      const displayed = await pending;
+      if (ticket !== generation) return;
+      if (displayed) {
+        imageStatus.textContent = `Slice ${requested + 1} could not be decoded. Showing original slice ${position + 1}.`;
+        return;
+      }
+    }
+    imageStatus.textContent = "Could not decode the opening slice or its neighbors. Scroll to another slice or select another series.";
   }
 
   function markSeries(group) {
@@ -3445,7 +3469,8 @@ function start() {
       if (!desktopMemory && !volume && !volumeLoading) {
         schedulePrefetch(stack[position + 1] || stack[position - 1], () => ticket === generation);
       } else if (desktopMemory && !ready?.slices[position]) queueAdjacentPrefetch();
-    } catch {
+      return true;
+    } catch (error) {
       if (ticket !== generation) return;
       core.disable(viewport);
       core.enable(viewport);
@@ -3453,6 +3478,8 @@ function start() {
       updateControls(true);
       for (const key of ["level", "zoom", "pan", "measure", "invert", "reset"]) byId(key).disabled = true;
       imageStatus.textContent = "This slice could not be decoded. Try another slice or series.";
+      if (performanceLogging) recordPerformance("slice-error", { stage: "axial", ...imageErrorDetails(error) });
+      return false;
     } finally {
       if (ticket === generation) setLoading("first-image");
     }
@@ -3464,6 +3491,18 @@ function start() {
     const image = await core.loadAndCacheImage(id);
     if (start) recordPerformance("slice-decode", { reason, elapsedMs: ms(performance.now() - start), bytes: image.sizeInBytes });
     return image;
+  }
+
+  function imageErrorDetails(error) {
+    const cause = error?.error ?? error;
+    const status = cause?.request?.status ?? cause?.xhr?.status ?? cause?.status;
+    const message = typeof cause === "string" ? cause : cause?.message ?? "";
+    const kind = /transfer syntax|unsupported|codec/i.test(message) ? "codec"
+      : /worker/i.test(message) ? "worker"
+      : /memory|allocation/i.test(message) ? "memory"
+      : /dimension|pixel/i.test(message) ? "pixel-data"
+      : Number.isInteger(status) ? "image-request" : "unknown";
+    return { kind, ...(Number.isInteger(status) && { status }) };
   }
 
   function schedulePrefetch(imageId, isCurrent) {
@@ -3959,8 +3998,16 @@ function start() {
       if (visible()) {
         resetMpr();
         currentGeometry = geometry;
-        mprMessage = (error.message || "MPR could not be built.") + " Showing the original stack.";
-        reportTools();
+        if (performanceLogging) recordPerformance("slice-error", { stage: "mpr", ...imageErrorDetails(error) });
+        if (core.getImage(viewport) && viewport.classList.contains("has-image")) {
+          core.resize(viewport);
+          mprMessage = imageErrorDetails(error).kind === "memory"
+            ? "MPR reached the full-resolution memory limit. Showing the original stack."
+            : "MPR could not be built. Showing the original stack.";
+          reportTools();
+        } else {
+          void recoverOriginalStack();
+        }
       }
     } finally {
       resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
