@@ -65,7 +65,7 @@ def reconcile(gateway, settings, interrupted, status):
         if stage.is_dir() and stage.resolve() == stage and re.fullmatch("[a-f0-9]{16}", stage.parent.name):
             shutil.rmtree(stage)
     cached = {}
-    for directory in gateway.cache_study_directories():
+    for directory in gateway.cache_study_directories(companion=True):
         if directory.resolve() != directory:
             continue
         study, cache = gateway.stored_study_key(directory)

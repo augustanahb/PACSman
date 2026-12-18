@@ -2,6 +2,12 @@
 
 const byId = id => document.getElementById(id);
 const status = byId("status");
+const companion = document.body.hasAttribute("data-companion");
+if (companion) {
+  byId("delete").hidden = true;
+  byId("delete-all").hidden = true;
+  byId("downloads-study-menu").querySelector('[data-action="delete"]').hidden = true;
+}
 let busy = false;
 let all = [];
 let revision = 0;
@@ -43,13 +49,15 @@ async function request(url, data) {
 async function refresh(message, preserveStatus = false) {
   const ticket = ++revision;
   try {
-    const items = await request("/api/downloads");
+    const items = await request(companion ? "/api/companion/studies" : "/api/downloads");
     if (ticket !== revision) return;
     const changed = JSON.stringify(all) !== JSON.stringify(items);
     all = items;
     if (changed) table.setItems(items, true);
     if (!preserveStatus || (changed && !busy)) {
-      status.textContent = message || (items.length ? items.length + " downloaded studies" : "No downloaded studies.");
+      status.textContent = message || (companion
+        ? (items.length ? items.length + " cached studies" : "No Companion studies are cached yet.")
+        : (items.length ? items.length + " downloaded studies" : "No downloaded studies."));
     }
     return true;
   } catch (error) {
@@ -111,12 +119,12 @@ byId("refresh").onclick = () => refresh();
 byId("delete").onclick = () => deleteStudies(false);
 byId("delete-all").onclick = () => deleteStudies(true);
 window.addEventListener("focus", () => { if (!busy) refresh(); });
-setInterval(() => {
+if (companion) setInterval(() => {
   if (!busy && !document.hidden) refresh(undefined, true);
 }, 15000);
 refresh();
 
-if (window.pacsmanDesktop?.managedDownloads) {
+if (!companion && window.pacsmanDesktop?.managedDownloads) {
   const section = byId("transfers");
   const transferTable = byId("transfer-table");
   const transferBody = transferTable.tBodies[0];

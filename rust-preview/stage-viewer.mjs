@@ -22,6 +22,14 @@ for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html
   const titlebar = page === "index.html"
     ? `\n<meta name="pacsman-version" content="${version}">\n<link rel="stylesheet" href="./windows-titlebar.css">\n<script defer src="./windows-titlebar.js"></script>`
     : "";
-  await writeFile(new URL(page, output),
-    html.replace("</title>", '</title>\n<script defer src="/desktop-bridge.js"></script>' + titlebar));
+  const desktopHtml = html.replace("</title>", '</title>\n<script defer src="/desktop-bridge.js"></script>' + titlebar);
+  await writeFile(new URL(page, output), desktopHtml);
+  if (page === "desktop/downloads.html") {
+    await writeFile(new URL("desktop/companion.html", output), desktopHtml
+      .replace("<body>", '<body data-companion>')
+      .replace("<title>PACSman Downloads</title>", "<title>PACSman Companion Studies</title>")
+      .replace("<h1>Downloads</h1>", "<h1>Companion studies</h1>")
+      .replace('aria-label="Download actions"', 'aria-label="Study actions"')
+      .replace('aria-label="Downloaded studies"', 'aria-label="Companion studies"'));
+  }
 }

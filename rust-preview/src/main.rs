@@ -12,6 +12,7 @@ use std::{collections::HashMap, sync::{Mutex, atomic::{AtomicU32, Ordering}}, ti
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 static NEXT_VIEWER: AtomicU32 = AtomicU32::new(2);
+const PACS_TOOLS: [&str; 3] = ["search", "downloads", "companion"];
 
 #[derive(Default)]
 struct PendingStudies(Mutex<HashMap<String, Value>>);
@@ -167,7 +168,7 @@ async fn viewer_hardware(window: WebviewWindow, app: AppHandle) -> Result<perfor
 
 fn owner_label(window: &WebviewWindow) -> Result<&str, String> {
     let label = window.label();
-    ["search-", "downloads-"].iter().find_map(|prefix| label.strip_prefix(prefix))
+    label.split_once('-').filter(|(tool, _)| PACS_TOOLS.contains(tool)).map(|(_, owner)| owner)
         .filter(|owner| viewer_label(owner)).ok_or_else(|| "Unknown PACSman tool window.".into())
 }
 
@@ -188,6 +189,8 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
     let (page, title) = match tool.as_str() {
         "search" => ("desktop/search.html", "PACSman Search"),
         "downloads" => ("desktop/downloads.html", "PACSman Downloads"),
+        #[cfg(windows)]
+        "companion" => ("desktop/companion.html", "PACSman Companion Studies"),
         _ => return Err("Unknown PACSman tool.".into()),
     };
     let label = format!("{tool}-{}", window.label());
@@ -468,7 +471,7 @@ fn main() {
                 remember_viewer_position(&viewer, matches!(event, WindowEvent::CloseRequested { .. }));
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label().starts_with("search-") || window.label().starts_with("downloads-") {
+                if window.label().split_once('-').is_some_and(|(tool, _)| PACS_TOOLS.contains(&tool)) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -476,7 +479,7 @@ fn main() {
             if matches!(event, WindowEvent::Destroyed) && viewer_label(window.label()) {
                 let app = window.app_handle().clone();
                 let label = window.label().to_owned();
-                for tool in ["search", "downloads"] {
+                for tool in PACS_TOOLS {
                     if let Some(child) = app.get_webview_window(&format!("{tool}-{label}")) {
                         let _ = child.destroy();
                     }

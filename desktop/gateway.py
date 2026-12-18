@@ -1062,8 +1062,10 @@ def viewer_metadata(directory, progress=None):
     return write_viewer_index(directory, items)
 
 
-def cache_study_directories():
+def cache_study_directories(*, companion=False):
     for base in download_roots():
+        if (base == COMPANION_ROOT) != companion:
+            continue
         for root in base.glob("*/"):
             if not re.fullmatch(r"[a-f0-9]{16}", root.name):
                 continue
@@ -1135,10 +1137,10 @@ def cache_download_summary(directory, study, cache):
     return item
 
 
-def downloaded_studies():
+def downloaded_studies(*, companion=False):
     result = []
     seen = set()
-    for directory in cache_study_directories():
+    for directory in cache_study_directories(companion=companion):
         key = stored_study_key(directory) if not re.fullmatch(UID_PATTERN, directory.name, re.ASCII) else (directory.name, directory.parent.name)
         if key in seen:
             continue
@@ -1658,6 +1660,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/api/downloads":
             self.json(200, downloaded_studies())
+            return
+        if url.path == "/api/companion/studies":
+            self.json(200, downloaded_studies(companion=True))
             return
         progress = re.fullmatch(r"/dicomweb/cache/([a-f0-9]{16})/studies/([^/]+)/progress", url.path)
         if progress:

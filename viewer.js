@@ -1167,6 +1167,14 @@ function start() {
   if (window.pacsmanDesktop) {
     searchMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showSearch);
     downloadsMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showDownloads);
+    if (window.pacsmanDesktop.showCompanionStudies) {
+      const companion = byId("choose-companion");
+      companion.hidden = false;
+      companion.onclick = () => {
+        companion.closest("details").open = false;
+        openDesktopPanel(window.pacsmanDesktop.showCompanionStudies);
+      };
+    }
   } else {
     searchMenu.hidden = true;
     downloadsMenu.hidden = true;
