@@ -68,9 +68,9 @@ def recent_studies(gateway, server, count, older_items, cached_ids):
     today = date.today()
     upper = f"{today:%Y%m%d}"
     studies = {}
-    today_ids = set()
+    recent_ids = set()
     backfill_error = None
-    for days in (0, 7, 31, 90, 365, None):
+    for days in (1, 7, 31, 90, 365, None):
         lower = today - timedelta(days=days) if days is not None else None
         period = f"{lower:%Y%m%d}-{upper}" if lower else f"-{upper}"
         try:
@@ -80,13 +80,13 @@ def recent_studies(gateway, server, count, older_items, cached_ids):
                     study = gateway.uid(tag(item, "0020000D"))
                     studies.setdefault(study, item)
         except gateway.Problem as error:
-            if days == 0:
+            if days == 1:
                 raise
             backfill_error = str(error)
             break
-        if days == 0:
-            today_ids = set(studies)
-            if today_ids - cached_ids:
+        if days == 1:
+            recent_ids = set(studies)
+            if recent_ids - cached_ids:
                 break
         if len(studies) >= count or lower is None:
             break
@@ -98,8 +98,8 @@ def recent_studies(gateway, server, count, older_items, cached_ids):
                 break
         upper = f"{lower - timedelta(days=1):%Y%m%d}"
     order = sorted(studies, key=lambda uid: (gateway.study_order(studies[uid]), uid), reverse=True)
-    complete = not (today_ids - cached_ids or backfill_error)
-    return order[:count], studies, complete, today_ids, backfill_error
+    complete = not (recent_ids - cached_ids or backfill_error)
+    return order[:count], studies, complete, recent_ids, backfill_error
 
 
 def tree_bytes(directory):
@@ -176,14 +176,14 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
             and previous.get("capacity") == settings["count"]):
         older_items = list(prior_items.values())
     status("Checking for CT and MR studies")
-    order, items, complete, today_ids, backfill_error = recent_studies(
+    order, items, complete, recent_ids, backfill_error = recent_studies(
         gateway, server, settings["count"], older_items,
         {study for path, (study, cache, _) in cached.items()
          if path not in empty and cache == active_root.name},
     )
     if interrupted():
         return
-    eligible = set(order) if complete else today_ids
+    eligible = set(order) if complete else recent_ids
     if not complete:
         for directory, (study, cache, _) in cached.items():
             if study in items or cache != active_root.name:
