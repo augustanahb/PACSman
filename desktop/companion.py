@@ -1,6 +1,7 @@
 """Windows tray application for a rolling PACS study cache."""
 
 import ctypes
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 import json
 import os
@@ -9,7 +10,7 @@ from queue import Empty, Queue
 import re
 import shutil
 import sys
-from threading import Event, Thread
+from threading import Event, RLock, Thread
 import time
 from uuid import uuid4
 
@@ -54,18 +55,30 @@ def set_start_on_login(enabled):
             pass
 
 
-def recent_studies(gateway, server, count, older_items=()):
+def recent_studies(gateway, server, count, older_items, cached_ids):
     today = date.today()
     upper = ""
     studies = {}
+    today_ids = set()
+    backfill_error = None
     for days in (0, 7, 31, 90, 365, None):
         lower = today - timedelta(days=days) if days is not None else None
         period = f"{lower:%Y%m%d}-{upper}" if lower else f"-{upper}"
-        for modality in ("CT", "MR"):
-            for item in gateway.query({"ModalitiesInStudy": modality, "StudyDate": period},
-                                      count, server, newest=True):
-                study = gateway.uid(tag(item, "0020000D"))
-                studies.setdefault(study, item)
+        try:
+            for modality in ("CT", "MR"):
+                for item in gateway.query({"ModalitiesInStudy": modality, "StudyDate": period},
+                                          count, server, newest=True):
+                    study = gateway.uid(tag(item, "0020000D"))
+                    studies.setdefault(study, item)
+        except gateway.Problem as error:
+            if days == 0:
+                raise
+            backfill_error = str(error)
+            break
+        if days == 0:
+            today_ids = set(studies)
+            if today_ids - cached_ids:
+                break
         if len(studies) >= count or lower is None:
             break
         if days == 7 and older_items:
@@ -76,7 +89,8 @@ def recent_studies(gateway, server, count, older_items=()):
                 break
         upper = f"{lower - timedelta(days=1):%Y%m%d}"
     order = sorted(studies, key=lambda uid: (gateway.study_order(studies[uid]), uid), reverse=True)
-    return order[:count], studies
+    complete = not (today_ids - cached_ids or backfill_error)
+    return order[:count], studies, complete, today_ids, backfill_error
 
 
 def tree_bytes(directory):
@@ -144,15 +158,32 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
     except (OSError, ValueError):
         pass
     full_scan = previous.get("full_scan", 0)
+    prior_entries = previous.get("entries", [])
+    prior_items = {entry["study"]: entry["item"] for entry in prior_entries
+                   if isinstance(entry, dict) and isinstance(entry.get("study"), str)
+                   and isinstance(entry.get("item"), dict)}
     older_items = []
     if (isinstance(full_scan, (int, float)) and 0 <= time.time() - full_scan < 86400
             and previous.get("capacity") == settings["count"]):
-        older_items = [entry["item"] for entry in previous.get("entries", [])
-                       if isinstance(entry, dict) and isinstance(entry.get("item"), dict)]
+        older_items = list(prior_items.values())
     status("Checking for CT and MR studies")
-    order, items = recent_studies(gateway, server, settings["count"], older_items)
+    order, items, complete, today_ids, backfill_error = recent_studies(
+        gateway, server, settings["count"], older_items,
+        {study for path, (study, cache, _) in cached.items()
+         if path not in empty and cache == active_root.name},
+    )
     if interrupted():
         return
+    eligible = set(order) if complete else today_ids
+    if not complete:
+        for directory, (study, cache, _) in cached.items():
+            if study in items or cache != active_root.name:
+                continue
+            summary = gateway.cache_download_summary(directory, study, cache) or {}
+            items[study] = {**summary, "0020000D": {"Value": [study]}}
+        items = {**prior_items, **items}
+        order = sorted(items, key=lambda uid: (gateway.study_order(items[uid]), uid),
+                       reverse=True)[:settings["count"]]
     wanted = {uid: index for index, uid in enumerate(order)}
     existing = set()
     for directory, (study, cache, _) in list(cached.items()):
@@ -172,7 +203,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
         "item": {key: items[study][key] for key in ("0020000D", "00080020", "00080030", "00100020", "00081030")
                  if key in items[study]},
     } for study in order}
-    if not older_items:
+    if complete and not older_items:
         full_scan = time.time()
 
     def save_queue():
@@ -192,86 +223,116 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
     next_receipt = time.monotonic()
     failures = 0
     storage_blocked = 0
-    attempted = False
-    try:
-        if server["retrieve"] == "C-MOVE":
-            gateway.start_listener()
-        for study in order:
-            if interrupted():
-                return
-            if study in existing:
-                continue
-            if attempted and next_check is not None and time.monotonic() >= next_check:
-                return
-            attempted = True
-            expected = 0
-            committed = 0
-            full = False
-            eviction_order = sorted(
+    lock = RLock()
+    reservations = {}
+    downloading = {}
+
+    def download(study):
+        nonlocal total, failures, storage_blocked, next_receipt
+        expected = 0
+        committed = 0
+        full = False
+
+        def reserve(size):
+            nonlocal full
+            used = sum(amount for uid, amount in reservations.items() if uid != study)
+            if size > limit or used + size > limit:
+                full = True
+                return False
+            candidates = sorted(
                 (path for path in cached if wanted[cached[path][0]] > wanted[study]),
                 key=lambda path: wanted[cached[path][0]], reverse=True,
             )
+            for path in candidates:
+                if total + used + size <= limit:
+                    break
+                existing.discard(cached[path][0])
+                delete(path)
+            full = total + used + size > limit
+            if not full:
+                reservations[study] = size
+            return not full
 
-            def make_space(size):
-                nonlocal full
-                if size > limit:
-                    full = True
+        def receive(size):
+            nonlocal expected, next_receipt
+            # Reserve room for a Part 10 header and the viewer indexes.
+            expected += size + 4096
+            with lock:
+                if full or interrupted() or not reserve(expected):
                     return False
-                while total + size > limit and eviction_order:
-                    path = eviction_order.pop(0)
-                    existing.discard(cached[path][0])
-                    delete(path)
-                full = total + size > limit
-                return not full
-
-            def receive(size):
-                nonlocal expected, next_receipt
-                # Reserve room for a Part 10 header and the viewer indexes.
-                expected += size + 4096
-                if full or interrupted() or not make_space(expected):
-                    return False
+                ready = time.monotonic()
                 if rate:
-                    next_receipt = max(next_receipt, time.monotonic()) + size / rate
-                    while time.monotonic() < next_receipt:
-                        if interrupted():
-                            return False
-                        time.sleep(min(.1, max(0, next_receipt - time.monotonic())))
-                return True
+                    next_receipt = max(next_receipt, ready) + size / rate
+                    ready = next_receipt
+            while time.monotonic() < ready:
+                if interrupted():
+                    return False
+                time.sleep(min(.1, max(0, ready - time.monotonic())))
+            return True
 
-            def before_commit(stage):
-                nonlocal committed
-                committed = tree_bytes(stage)
-                if interrupted() or not make_space(committed):
+        def before_commit(stage):
+            nonlocal committed
+            committed = tree_bytes(stage)
+            with lock:
+                if interrupted() or not reserve(committed):
                     raise gateway.Problem(409, "Companion cache is full or the transfer was interrupted.")
 
-            description = " ".join(tag(items[study], "00081030").split()) or "CT/MR study"
-            status(f"Downloading {description} ({wanted[study] + 1}/{len(order)})")
+        def show_downloads():
+            if downloading:
+                newest = min(downloading, key=wanted.__getitem__)
+                prefix = f"{len(downloading)} active · " if len(downloading) > 1 else ""
+                status(f"Downloading {prefix}{downloading[newest]}")
+
+        with lock:
+            if interrupted() or study in existing:
+                return
+            downloading[study] = " ".join(tag(items[study], "00081030").split()) or "CT/MR study"
             queue[study]["state"] = "downloading"
             save_queue()
-            try:
-                gateway.retrieve_study(study, tag(items[study], "00100020"), server, lambda _: None,
-                                       False, None, receive_limit=receive, before_commit=before_commit)
+            show_downloads()
+        try:
+            gateway.retrieve_study(study, tag(items[study], "00100020"), server, lambda _: None,
+                                   False, None, receive_limit=receive, before_commit=before_commit)
+            with lock:
                 if committed:
                     cached[gateway.STUDY_LOCATIONS[study, active_root.name]] = (study, active_root.name, committed)
                     total += committed
+                reservations.pop(study, None)
                 existing.add(study)
-            except (gateway.Problem, OSError) as error:
+        except (gateway.Problem, OSError) as error:
+            with lock:
                 if interrupted():
                     queue[study]["state"] = "missing"
-                    return
-                if full:
+                elif full:
                     queue[study]["state"] = "storage limit"
                     storage_blocked += 1
                 else:
                     queue[study].update(state="retry", error=str(error))
                     failures += 1
-            finally:
+        finally:
+            with lock:
+                reservations.pop(study, None)
+                downloading.pop(study)
                 save_queue()
+                show_downloads()
+
+    try:
+        pending = [study for study in order if study in eligible and study not in existing]
+        if pending and server["retrieve"] == "C-MOVE":
+            gateway.start_listener()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for offset in range(0, len(pending), 4):
+                if interrupted() or (offset and next_check is not None and time.monotonic() >= next_check):
+                    return
+                for _ in pool.map(download, pending[offset:offset + 4]):
+                    pass
     finally:
         gateway.stop_listener()
     detail = f" · {failures} could not be downloaded" if failures else ""
     if storage_blocked:
         detail += f" · {storage_blocked} did not fit storage limit"
+    if backfill_error:
+        detail += f" · Older studies unavailable: {backfill_error}"
     status(f"Idle · {len(cached)} studies ready{detail}")
 
 
