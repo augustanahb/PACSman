@@ -32,13 +32,14 @@
 <label><input type="checkbox" name="modality" value="CR"> CR</label>
 <label><input type="checkbox" name="modality" value="US"> US</label>
 <label><input type="checkbox" name="modality" value="CT" checked> CT</label>
-<label><input type="checkbox" name="modality" value="MR"> MR</label>
+<label><input type="checkbox" name="modality" value="MR" checked> MR</label>
 </fieldset>
 <label>Study date <select id="study-date-mode" aria-label="Study date">
   <option value="today">Today</option><option value="last-two">Last 2 days</option>
+  <option value="last-week" selected>Last week</option>
   <option value="specific">Specific date</option>
   <option value="range">Date range</option>
-  <option value="all" selected>All Time</option>
+  <option value="all">All Time</option>
 </select></label>
 <label id="specific-date-field" hidden>Date <input id="study-date-specific" type="date"></label>
 <div id="date-range-field" hidden>

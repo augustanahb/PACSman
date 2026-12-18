@@ -1664,7 +1664,7 @@ class Handler(BaseHTTPRequestHandler):
                 modalities = args.pop("modality", [])
                 if len(modalities) > 4 or any(m not in ("CR", "US", "CT", "MR") for m in modalities):
                     raise ValueError
-                if not 1 <= limit <= 100 or any(k not in KEYS or len(v) != 1 or len(v[0]) > 64 for k, v in args.items()):
+                if not 1 <= limit <= 200 or any(k not in KEYS or len(v) != 1 or len(v[0]) > 64 for k, v in args.items()):
                     raise ValueError
             except ValueError:
                 raise Problem(400, "Invalid study query.") from None

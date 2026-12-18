@@ -104,6 +104,7 @@ function dateQuery() {
   };
   const mode = dateMode.value;
   if (mode === "all") return "";
+  if (mode === "last-week") return day(-6) + "-" + day(0);
   if (mode === "specific") {
     const date = byId("study-date-specific").value;
     if (!date) throw Error("Choose a study date.");
@@ -121,7 +122,7 @@ function dateQuery() {
 
 byId("search").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const query = new URLSearchParams({ limit: "30", order: "newest" });
+  const query = new URLSearchParams({ limit: "200", order: "newest" });
   for (const [key, input] of new FormData(event.currentTarget)) {
     const text = input.trim();
     if (text) query.append(key, text);
