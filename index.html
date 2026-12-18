@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/png" href="./desktop/icons/pacsman.png">
-<link rel="stylesheet" href="./style.css?v=0.2.31">
+<link rel="stylesheet" href="./style.css?v=0.2.32">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
-<script defer src="./local-import.js?v=0.2.31"></script>
+<script defer src="./local-import.js?v=0.2.32"></script>
 <script defer src="./mpr.js?v=full-resolution"></script>
 <script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
 <script defer src="./viewer-preferences.js?v=0.2.14"></script>
@@ -229,8 +229,18 @@
       </details>
     </div>
     <p class="settings-error" role="status" hidden></p>
-    <div class="settings-actions"><button type="button" data-cancel>Cancel</button><button type="submit">Save</button></div>
+    <div class="settings-actions">
+      <div class="settings-build"><span id="settings-version" hidden></span><button type="button" id="check-for-update" hidden>Check for updates</button></div>
+      <button type="button" data-cancel>Cancel</button><button type="submit">Save</button>
+    </div>
   </form>
+</section>
+<section id="update-notice" aria-label="PACSman update" hidden>
+  <p id="update-notice-status" role="status"></p>
+  <div class="update-notice-actions">
+    <button type="button" id="update-later">Update later</button>
+    <button type="button" id="update-now">Update now</button>
+  </div>
 </section>
 <main>
 <section class="worklist" aria-label="Studies and series">

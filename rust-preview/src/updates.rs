@@ -135,6 +135,22 @@ pub fn installed(exe: &Path) -> bool {
     exe.with_file_name("uninstall.exe").is_file()
 }
 
+pub fn available_version() -> Result<Option<String>, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let client = client()?;
+    let target = if installed(&std::env::current_exe().map_err(to_message)?) {
+        let manifest: InstallerManifest = signed_manifest(&client, "PACSman-Windows-x64-Setup")?;
+        manifest.version
+    } else {
+        let manifest: Manifest = signed_manifest(&client, &format!("PACSman-from-{current}"))?;
+        if manifest.from != current {
+            return Err("The update does not match this portable build.".into());
+        }
+        manifest.to
+    };
+    Ok((version(&target) > version(current)).then_some(target))
+}
+
 fn stage_installer(folder: &Path) -> Result<PathBuf, String> {
     let client = client()?;
     let prefix = "PACSman-Windows-x64-Setup";

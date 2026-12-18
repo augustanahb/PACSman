@@ -36,6 +36,12 @@ fn window_builder<'a>(app: &'a AppHandle, label: &str, page: &str) -> WebviewWin
 struct ViewerPosition {
     x: i32,
     y: i32,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    #[serde(default)]
+    maximized: bool,
 }
 
 #[derive(Default)]
@@ -46,39 +52,59 @@ fn viewer_position_path(app: &AppHandle) -> Option<std::path::PathBuf> {
 }
 
 fn restore_viewer_position(window: &WebviewWindow) {
-    let Some(path) = viewer_position_path(window.app_handle()) else { return };
-    let Ok(bytes) = std::fs::read(path) else { return };
-    let Ok(saved) = serde_json::from_slice::<ViewerPosition>(&bytes) else { return };
-    let Ok(monitors) = window.available_monitors() else { return };
-    for monitor in monitors {
+    let saved = viewer_position_path(window.app_handle())
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<ViewerPosition>(&bytes).ok());
+    let monitor = saved.and_then(|saved| window.monitor_from_point(f64::from(saved.x), f64::from(saved.y)).ok().flatten());
+    let on_saved_monitor = monitor.is_some();
+    let monitor = monitor.or_else(|| {
+        let cursor = window.cursor_position().ok()?;
+        window.monitor_from_point(cursor.x, cursor.y).ok().flatten()
+    }).or_else(|| window.primary_monitor().ok().flatten());
+    if let (Some(monitor), Ok(default)) = (monitor, window.inner_size()) {
         let area = monitor.work_area();
-        let right = area.position.x.saturating_add(area.size.width as i32);
-        let bottom = area.position.y.saturating_add(area.size.height as i32);
-        if (area.position.x..right).contains(&saved.x) && (area.position.y..bottom).contains(&saved.y) {
-            let _ = window.set_position(PhysicalPosition::new(
-                saved.x.min(right.saturating_sub(64).max(area.position.x)),
-                saved.y.min(bottom.saturating_sub(32).max(area.position.y)),
-            ));
-            return;
+        let width = saved.filter(|state| state.width > 0).map_or(default.width, |state| state.width).min(area.size.width);
+        let height = saved.filter(|state| state.height > 0).map_or(default.height, |state| state.height).min(area.size.height);
+        let x_room = (area.size.width - width) as i32;
+        let y_room = (area.size.height - height) as i32;
+        let origin = area.position;
+        let (x, y) = match saved.filter(|_| on_saved_monitor) {
+            Some(state) => (state.x.clamp(origin.x, origin.x + x_room), state.y.clamp(origin.y, origin.y + y_room)),
+            None => (origin.x + x_room / 2, origin.y + y_room / 2),
+        };
+        let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+        if let Ok(mut state) = window.app_handle().state::<LastViewerPosition>().0.lock() {
+            *state = Some(ViewerPosition { x, y, width, height, maximized: false });
         }
+    }
+    if saved.is_some_and(|position| position.maximized) {
+        let _ = window.maximize();
     }
 }
 
-fn remember_viewer_position(window: &tauri::Window, event: &WindowEvent) {
+fn remember_viewer_position(window: &WebviewWindow, persist: bool) {
+    let maximized = window.is_maximized().unwrap_or(false);
+    let minimized = window.is_minimized().unwrap_or(false);
+    let normal = if !maximized && !minimized {
+        window.outer_position().ok().zip(window.inner_size().ok()).map(|(point, size)| ViewerPosition {
+            x: point.x, y: point.y, width: size.width, height: size.height, maximized,
+        })
+    } else {
+        None
+    };
     let state = window.app_handle().state::<LastViewerPosition>();
     let Ok(mut position) = state.0.lock() else { return };
-    match event {
-        WindowEvent::Moved(point) => *position = Some(ViewerPosition { x: point.x, y: point.y }),
-        WindowEvent::CloseRequested { .. } => {
-            if let (Some(saved), Some(path)) = (*position, viewer_position_path(window.app_handle())) {
-                if let (Some(parent), Ok(bytes)) = (path.parent(), serde_json::to_vec(&saved)) {
-                    if std::fs::create_dir_all(parent).is_ok() {
-                        let _ = std::fs::write(path, bytes);
-                    }
-                }
-            }
-        }
-        _ => {}
+    if let Some(normal) = normal {
+        *position = Some(normal);
+    } else if !minimized && let Some(position) = position.as_mut() {
+        position.maximized = maximized;
+    }
+    if persist && let (Some(saved), Some(path)) = (*position, viewer_position_path(window.app_handle()))
+        && let (Some(parent), Ok(bytes)) = (path.parent(), serde_json::to_vec(&saved))
+        && std::fs::create_dir_all(parent).is_ok()
+    {
+        let _ = std::fs::write(path, bytes);
     }
 }
 
@@ -348,6 +374,17 @@ async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>,
 }
 
 #[tauri::command]
+async fn pacs_check_update(window: WebviewWindow) -> Result<Option<String>, String> {
+    if window.label() != "viewer-1" {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    return tauri::async_runtime::spawn_blocking(updates::available_version).await.map_err(message)?;
+    #[cfg(not(windows))]
+    Ok(None)
+}
+
+#[tauri::command]
 async fn pacs_portable_update(window: WebviewWindow, app: AppHandle, full: bool) -> Result<Option<String>, String> {
     if !viewer_label(window.label()) {
         return Err("Unknown PACSman viewer.".into());
@@ -370,6 +407,9 @@ async fn pacs_portable_update(window: WebviewWindow, app: AppHandle, full: bool)
             if let Err(error) = updates::schedule_restart(&folder) {
                 UPDATING.store(false, std::sync::atomic::Ordering::Release);
                 return Err(error);
+            }
+            if let Some(viewer) = app.get_webview_window("viewer-1") {
+                remember_viewer_position(&viewer, true);
             }
             app.exit(0);
             Ok(None)
@@ -399,10 +439,10 @@ fn main() {
         .manage(OpenStudies::default())
         .manage(TransferViewers::default())
         .manage(LastViewerPosition::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, pacs_set_download_location, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, pacs_set_download_location, pacs_check_update, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
         .on_window_event(|window, event| {
-            if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::CloseRequested { .. }) {
-                remember_viewer_position(window, event);
+            if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }) && let Some(viewer) = window.app_handle().get_webview_window("viewer-1") {
+                remember_viewer_position(&viewer, matches!(event, WindowEvent::CloseRequested { .. }));
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label().starts_with("search-") || window.label().starts_with("downloads-") {

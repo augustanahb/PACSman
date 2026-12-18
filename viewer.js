@@ -4970,21 +4970,69 @@ function start() {
   const settingsButton = byId("open-viewer-settings");
   const settingsForm = settings.querySelector("form");
   const settingsError = settings.querySelector(".settings-error");
+  const version = document.querySelector('meta[name="pacsman-version"]')?.content;
+  if (version) {
+    byId("settings-version").textContent = `v${version}`;
+    byId("settings-version").hidden = false;
+  }
   if (window.pacsmanDesktop?.portableUpdate) {
     byId("portable-update-settings").hidden = false;
     const status = byId("portable-update-status");
     const download = byId("download-portable-update");
-    download.onclick = async () => {
-      download.disabled = true;
-      status.textContent = "Checking for a signed update. PACSman will restart when it is ready.";
+    const notice = byId("update-notice");
+    const noticeStatus = byId("update-notice-status");
+    const now = byId("update-now");
+    const later = byId("update-later");
+    const check = byId("check-for-update");
+    let updating = false;
+    async function applyUpdate() {
+      if (updating) return;
+      updating = download.disabled = now.disabled = true;
+      status.textContent = noticeStatus.textContent = "Downloading the signed update. PACSman will restart when it is ready.";
       try {
         await window.pacsmanDesktop.portableUpdate(false);
       } catch (error) {
-        status.textContent = error.message;
+        status.textContent = noticeStatus.textContent = error.message;
       } finally {
-        download.disabled = false;
+        updating = download.disabled = now.disabled = false;
       }
-    };
+    }
+    async function checkForUpdate(manual = false) {
+      if (check.disabled || updating) return;
+      check.disabled = true;
+      if (manual) {
+        noticeStatus.textContent = "Checking for updates…";
+        now.hidden = true;
+        later.textContent = "Dismiss";
+        notice.hidden = false;
+      }
+      try {
+        const available = await window.pacsmanDesktop.checkUpdate();
+        if (updating) return;
+        if (available) {
+          noticeStatus.textContent = status.textContent = `PACSman ${available} is available.`;
+          settingsButton.setAttribute("data-update-available", "");
+          settingsButton.setAttribute("aria-label", "Settings, update available");
+          now.hidden = false;
+          later.textContent = "Update later";
+          notice.hidden = false;
+        } else if (manual) {
+          noticeStatus.textContent = "PACSman is up to date.";
+        }
+      } catch (error) {
+        if (manual) noticeStatus.textContent = error.message;
+      } finally {
+        check.disabled = false;
+      }
+    }
+    download.onclick = applyUpdate;
+    now.onclick = applyUpdate;
+    later.onclick = () => { notice.hidden = true; };
+    if (window.pacsmanDesktop.checkUpdate) {
+      check.hidden = false;
+      check.onclick = () => checkForUpdate(true);
+      void checkForUpdate();
+    }
     byId("download-full-exe").onclick = () => window.pacsmanDesktop.portableUpdate(true)
       .catch(error => { status.textContent = error.message; });
   }
