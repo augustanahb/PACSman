@@ -1692,7 +1692,7 @@ class Handler(BaseHTTPRequestHandler):
                 weekdays = args.pop("weekdays", ["0"])[0] == "1"
                 newest = args.pop("order", [""])[0] == "newest"
                 modalities = args.pop("modality", [])
-                if len(modalities) > 4 or any(m not in ("CR", "US", "CT", "MR") for m in modalities):
+                if len(modalities) > 8 or any(not re.fullmatch(r"[A-Z0-9_]{1,16}", m) for m in modalities):
                     raise ValueError
                 if not 1 <= limit <= 200 or any(k not in KEYS or len(v) != 1 or len(v[0]) > 64 for k, v in args.items()):
                     raise ValueError

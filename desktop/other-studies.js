@@ -6,6 +6,7 @@ function createOtherStudies(desktop, onStatus) {
   const menu = document.getElementById("other-studies-menu");
   let selected;
   let patientId;
+  let modalities = [];
   let opened = new Set();
   let entries = [];
   let revision = 0;
@@ -24,8 +25,9 @@ function createOtherStudies(desktop, onStatus) {
     if (action === "export" && selected) exportDialog([selected]);
     else if (action === "patient") {
       const id = patientId;
+      const currentModalities = modalities;
       patientId = undefined;
-      void show(id, opened);
+      void show(id, opened, currentModalities);
     }
     else void run(action, selected);
   });
@@ -106,18 +108,20 @@ function createOtherStudies(desktop, onStatus) {
     panel.hidden = !visible.length;
   }
 
-  async function show(id, studyIds) {
+  async function show(id, studyIds, studyModalities = []) {
     opened = new Set(studyIds);
-    if (id === patientId) {
+    const requested = [...new Set(studyModalities.filter(modality => /^[A-Z0-9_]{1,16}$/.test(modality)))].sort();
+    if (id === patientId && requested.join(",") === modalities.join(",")) {
       paint();
       return;
     }
     patientId = id;
+    modalities = requested;
     const ticket = ++revision;
     entries = [];
     context.hide();
     paint();
-    if (!id || id.length > 64 || /[*?\\]/.test(id)) return;
+    if (!id || id.length > 64 || /[*?\\]/.test(id) || !requested.length) return;
     try {
       const settings = await jsonRequest("/api/settings");
       let preferred;
@@ -126,13 +130,19 @@ function createOtherStudies(desktop, onStatus) {
         .find(id => id && settings.servers.some(server => server.id === id));
       if (!server || ticket !== revision) return;
       const query = new URLSearchParams({ PatientID: id, server, limit: "200", order: "newest" });
+      requested.slice(0, 8).forEach(modality => query.append("modality", modality));
       const result = await jsonRequest("/dicomweb/studies?" + query);
       if (ticket !== revision) return;
-      entries = result.filter(item => studyField(item, "00100020") === id && studyField(item, "0020000D"))
+      entries = result.filter(item => {
+        const values = item["00080061"]?.Value || [];
+        return studyField(item, "00100020") === id && studyField(item, "0020000D")
+          && (!values.length || values.some(modality => requested.includes(modality)));
+      })
         .map(item => ({ study: studyField(item, "0020000D"), patient: id, server, when: studyDateTime(item),
           date: studyDate(item), modality: (item["00080061"]?.Value || []).join(", "),
           title: studyField(item, "00081030") || "DICOM study",
-          name: studyField(item, "00100010")?.Alphabetic?.replaceAll("^", " ").trim() || "" }));
+          name: studyField(item, "00100010")?.Alphabetic?.replaceAll("^", " ").trim() || "" }))
+        .sort((a, b) => (b.when > a.when) - (b.when < a.when));
       paint();
     } catch {
       if (ticket === revision) patientId = undefined;

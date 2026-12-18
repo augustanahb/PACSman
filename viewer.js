@@ -1805,8 +1805,11 @@ function start() {
 
   function showPatientDetails(item) {
     studyMetadata = item;
+    const study = value(item, "0020000D");
     otherStudies?.show(String(value(item, "00100020") || ""),
-      [value(item, "0020000D"), ...groups.map(items => value(items[0], "0020000D"))]);
+      [study, ...groups.map(items => value(items[0], "0020000D"))],
+      [value(item, "00080060"), ...groups.filter(items => value(items[0], "0020000D") === study)
+        .map(items => value(items[0], "00080060"))]);
     byId("study-empty").hidden = true;
     const summary = byId("patient-summary");
     summary.hidden = seriesList.classList.contains("has-patient-groups");
