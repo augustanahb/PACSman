@@ -68,13 +68,6 @@
 .windows-titlebar #reference-options button:is(:hover, :focus-visible, [aria-pressed="true"]) { border-color: var(--accent); }
 
 .windows-titlebar .window-controls { grid-area: caption; display: flex; align-self: start; }
-.windows-titlebar .window-version {
-  align-self: center;
-  padding-inline: 6px;
-  color: var(--muted);
-  font-size: 10px;
-  white-space: nowrap;
-}
 .windows-titlebar .window-controls button {
   display: grid;
   place-items: center;

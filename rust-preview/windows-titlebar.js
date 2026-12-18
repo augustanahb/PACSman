@@ -35,14 +35,6 @@ if (window.pacsmanWindowsTitlebar) {
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9"/></svg>
     </button>
   `;
-  const version = document.querySelector('meta[name="pacsman-version"]')?.content;
-  if (version) {
-    const label = document.createElement("span");
-    label.className = "window-version";
-    label.textContent = `v${version}`;
-    label.setAttribute("data-tauri-drag-region", "");
-    controls.prepend(label);
-  }
   header.append(controls);
   header.setAttribute("data-tauri-drag-region", "");
   header.querySelector(".toolbar").setAttribute("data-tauri-drag-region", "");

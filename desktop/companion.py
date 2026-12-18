@@ -17,10 +17,12 @@ from uuid import uuid4
 APP = "PACSman Companion"
 APP_DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PACSman" / "Companion"
 SETTINGS = APP_DATA / "settings.json"
+UPDATE_INTERVAL_MS = 3 * 60 * 60 * 1000
 STARTUP_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 COUNTS = (50, 100, 200, 500, 1000)
 MIB = 1024 ** 2
 DEFAULTS = {
+    "automatically_update": False,
     "count": 200, "storage": 50, "interval": 15, "speed": 0, "host": "",
     "port": 104, "ae_title": "", "local_ae": "", "listener_port": 11113,
     "retrieve": "C-GET", "model": "study",
@@ -376,6 +378,7 @@ def run():
     dialog = None
     updates = APP_DATA / "Updates"
     update_running = False
+    update_timer = None
     update_status = ""
     sync_status = "Stopped · PACS server not configured"
     activity = tk.StringVar(value="Stopped · PACS server not configured")
@@ -404,7 +407,7 @@ def run():
         show_update_status(text)
         root.after(15000, lambda: show_update_status("") if not update_running and update_status == text else None)
 
-    def check_updates():
+    def check_updates(automatic=False):
         nonlocal update_running
         if update_running:
             return
@@ -423,6 +426,10 @@ def run():
                     shutil.rmtree(stage, ignore_errors=True)
                     return
                 def restart():
+                    if automatic and not settings["automatically_update"]:
+                        shutil.rmtree(stage, ignore_errors=True)
+                        finish_update("")
+                        return
                     try:
                         companion_update.start_install(stage, target)
                     except OSError as error:
@@ -436,6 +443,37 @@ def run():
                 commands.put(lambda: finish_update(message))
 
         Thread(target=check, daemon=True).start()
+
+    def schedule_updates():
+        nonlocal update_timer
+        if update_timer is not None:
+            root.after_cancel(update_timer)
+        update_timer = root.after(UPDATE_INTERVAL_MS, automatic_check) if (
+            getattr(sys, "frozen", False) and settings["automatically_update"]) else None
+
+    def automatic_check():
+        nonlocal update_timer
+        update_timer = None
+        if settings["automatically_update"]:
+            check_updates(automatic=True)
+            schedule_updates()
+
+    def save_settings(updated):
+        temporary = SETTINGS.with_suffix(".tmp")
+        temporary.write_text(json.dumps(updated, indent=2), encoding="utf-8")
+        temporary.replace(SETTINGS)
+
+    def toggle_automatic_updates():
+        nonlocal settings
+        updated = {**settings, "automatically_update": not settings["automatically_update"]}
+        try:
+            save_settings(updated)
+        except OSError as error:
+            messagebox.showerror(APP, str(error))
+            return
+        settings = updated
+        schedule_updates()
+        tray.update_menu()
 
     def worker():
         while not stopping.is_set():
@@ -503,11 +541,10 @@ def run():
                 if (updated["count"] not in COUNTS or not 1 <= updated["interval"] <= 1440
                         or not .1 <= updated["storage"] <= 100000 or not 0 <= updated["speed"] <= 10000):
                     raise ValueError("Use 1–1440 minutes, 0.1–100000 GiB, and 0–10000 MiB/s.")
-                temporary = SETTINGS.with_suffix(".tmp")
-                temporary.write_text(json.dumps(updated, indent=2), encoding="utf-8")
                 if login is not None and (login.get() or starts_on_login()):
                     set_start_on_login(login.get())
-                temporary.replace(SETTINGS)
+                updated = {**settings, **updated}
+                save_settings(updated)
             except (gateway.Problem, OSError, ValueError) as error:
                 messagebox.showerror(APP, str(error), parent=dialog)
                 return
@@ -541,6 +578,9 @@ def run():
             pystray.MenuItem("Check now", lambda *_: changed.set()),
             pystray.MenuItem("Check for updates", lambda *_: commands.put(check_updates),
                              visible=getattr(sys, "frozen", False)),
+            pystray.MenuItem("Automatically update", lambda *_: commands.put(toggle_automatic_updates),
+                             checked=lambda _: bool(settings["automatically_update"]),
+                             visible=getattr(sys, "frozen", False)),
             pystray.MenuItem("Quit", lambda *_: commands.put(quit_app)),
         ))
     if len(sys.argv) >= 3 and sys.argv[1] == "--cleanup-companion-update":
@@ -549,6 +589,7 @@ def run():
             commands.put(lambda: finish_update(f"Update failed: {sys.argv[4]}"))
     Thread(target=tray.run, daemon=True).start()
     Thread(target=worker, daemon=True).start()
+    schedule_updates()
     root.after(100, process_commands)
     root.mainloop()
 

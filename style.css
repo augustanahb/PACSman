@@ -354,8 +354,6 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #viewer-settings .settings-actions { display: flex; justify-content: flex-end; gap: 4px; margin-top: 6px; }
 #viewer-settings .settings-build { display: flex; align-items: center; gap: 5px; margin-inline-end: auto; }
 #settings-version { color: var(--muted); font-size: 11px; white-space: nowrap; }
-#viewer-settings button#settings-version { background: transparent; border-color: transparent; padding-inline: 0; text-decoration: underline; text-underline-offset: 3px; }
-#viewer-settings button#settings-version:hover { color: var(--text); }
 #update-notice { position: fixed; bottom: 16px; right: 16px; z-index: 100; max-width: min(272px, calc(100vw - 32px)); padding: 8px 10px; font-size: 12px; box-sizing: border-box; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 22px #0006; }
 #update-notice-status { margin: 0 0 6px; line-height: 1.35; overflow-wrap: anywhere; }
 #update-notice { transition: opacity 220ms ease; }
@@ -370,7 +368,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #viewer-settings .settings-performance-actions { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 4px; margin-top: 4px; }
 #viewer-settings .settings-performance-actions button { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #performance-console-lines { max-height: 10rem; overflow: auto; padding: 5px; background: var(--panel); font-size: 10px; }
-#viewer-settings [type="submit"] { background: var(--accent); color: #102622; }
+#viewer-settings :is([type="submit"], button#settings-version) { background: var(--accent); color: #102622; }
 .header-actions .reference-menu { position: static; }
 .reference-menu .menu-panel { right: 0; left: auto; width: max-content; max-width: calc(100vw - 1rem); padding: .3rem; }
 .toolbar #reference-options button { display: block; width: 100%; padding-inline: .5rem; text-align: left; border-color: transparent; }
