@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod gateway;
+#[cfg(windows)]
+mod updates;
 mod performance;
 
 use gateway::{Connection, GatewayState, message};
@@ -345,6 +347,34 @@ async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>,
     }).await.map_err(message)?
 }
 
+#[tauri::command]
+async fn pacs_portable_update(window: WebviewWindow, app: AppHandle, full: bool) -> Result<Option<String>, String> {
+    if !viewer_label(window.label()) {
+        return Err("Unknown PACSman viewer.".into());
+    }
+    #[cfg(windows)]
+    {
+        let folder = app.path().app_local_data_dir().map_err(message)?.parent()
+            .ok_or("Local application data is unavailable.")?.join("PACSman").join("Updates");
+        return tauri::async_runtime::spawn_blocking(move || {
+            if full {
+                std::process::Command::new("explorer.exe")
+                    .arg("https://github.com/augustanahb/PACSman/releases/latest")
+                    .spawn().map_err(message)?;
+                return Ok(None);
+            }
+            let updated = updates::stage(&folder)?;
+            let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(&updated).spawn();
+            Ok(Some(updated.display().to_string()))
+        }).await.map_err(message)?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, full);
+        Err("Portable updates are available on Windows.".into())
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -358,7 +388,7 @@ fn main() {
         .manage(OpenStudies::default())
         .manage(TransferViewers::default())
         .manage(LastViewerPosition::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, pacs_set_download_location, viewer_hardware, pacs_transfer_progress])
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, pacs_set_download_location, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
         .on_window_event(|window, event| {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::CloseRequested { .. }) {
                 remember_viewer_position(window, event);

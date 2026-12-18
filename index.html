@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/png" href="./desktop/icons/pacsman.png">
-<link rel="stylesheet" href="./style.css?v=0.2.27">
+<link rel="stylesheet" href="./style.css?v=0.2.28">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
-<script defer src="./local-import.js?v=0.2.27"></script>
+<script defer src="./local-import.js?v=0.2.28"></script>
 <script defer src="./mpr.js?v=full-resolution"></script>
 <script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
 <script defer src="./viewer-preferences.js?v=0.2.14"></script>
@@ -197,6 +197,16 @@
         <div class="settings-fields">
         <label><input type="checkbox" name="crosshair"> Show crosshair</label>
         <label><input type="checkbox" name="annotations"> Show annotations</label>
+        </div>
+      </details>
+      <details id="portable-update-settings" hidden>
+        <summary>Updates</summary>
+        <div class="settings-fields">
+          <div class="settings-performance-actions">
+            <button type="button" id="download-portable-update">Download incremental update</button>
+            <button type="button" id="download-full-exe">Get full EXE</button>
+          </div>
+          <output id="portable-update-status" aria-live="polite"></output>
         </div>
       </details>
       <details id="download-location-settings" hidden>

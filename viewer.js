@@ -3049,7 +3049,7 @@ function start() {
             for (const [pane, pending] of request.panes) {
               if (pane.revision === pending) setGridLoading(pane, "Preparing reformat…", count, total);
             }
-          }, Math.min(volumeBudget, 768 * mib), mprConcurrency);
+          }, desktopMemory ? comparisonBudget : Math.min(volumeBudget, 768 * mib), mprConcurrency);
         if (current() && data) gridVolume = { group, data };
         return current() ? data : null;
       } finally {
@@ -4952,6 +4952,25 @@ function start() {
   const settingsButton = byId("open-viewer-settings");
   const settingsForm = settings.querySelector("form");
   const settingsError = settings.querySelector(".settings-error");
+  if (window.pacsmanDesktop?.portableUpdate) {
+    byId("portable-update-settings").hidden = false;
+    const status = byId("portable-update-status");
+    const download = byId("download-portable-update");
+    download.onclick = async () => {
+      download.disabled = true;
+      status.textContent = "Checking for a signed update…";
+      try {
+        const path = await window.pacsmanDesktop.portableUpdate(false);
+        status.textContent = `Saved to ${path}. Close PACSman before opening the new EXE.`;
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        download.disabled = false;
+      }
+    };
+    byId("download-full-exe").onclick = () => window.pacsmanDesktop.portableUpdate(true)
+      .catch(error => { status.textContent = error.message; });
+  }
   const downloadLocationSettings = byId("download-location-settings");
   const downloadLocationPath = byId("download-location-path");
   const chooseDownloadLocation = byId("choose-download-location");

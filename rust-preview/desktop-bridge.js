@@ -76,6 +76,7 @@
     showSearch: () => invoke("pacs_show_tool", { tool: "search" }),
     showDownloads: () => invoke("pacs_show_tool", { tool: "downloads" }),
     setDownloadLocation: reset => invoke("pacs_set_download_location", { reset }),
+    portableUpdate: navigator.userAgent.includes("Windows") ? full => invoke("pacs_portable_update", { full }) : undefined,
     progressivePacs: true,
     managedDownloads: true,
     reportTransferProgress: progress => invoke("pacs_transfer_progress", { progress }),

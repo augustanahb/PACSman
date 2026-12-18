@@ -47,7 +47,8 @@ MODELS = {
 KEYS = ("StudyInstanceUID", "PatientID", "PatientName", "StudyDate", "StudyTime",
         "AccessionNumber", "StudyDescription", "ModalitiesInStudy", "StudyID")
 UID_PATTERN = r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+"
-CACHE_BASE = Path(tempfile.gettempdir()).resolve() / "PACSman Desktop" / sha256(str(DATA).encode()).hexdigest()[:16] / "cache"
+LEGACY_CACHE_BASE = Path(tempfile.gettempdir()).resolve() / "PACSman Desktop" / sha256(str(DATA).encode()).hexdigest()[:16] / "cache"
+CACHE_BASE = (Path(os.environ.get("LOCALAPPDATA", DATA.parent)) / "PACSman" / "Studies").resolve() if sys.platform == "win32" else LEGACY_CACHE_BASE
 SESSION_CACHE = Path(os.environ["PACSMAN_SESSION_CACHE"]).resolve() if os.environ.get("PACSMAN_SESSION_CACHE") else None
 SETTINGS_FILE = DATA / "pacs.json"
 DOWNLOAD_LOCATION_FILE = DATA / "download-location.json"
@@ -59,6 +60,7 @@ HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 CONFIG = {}
 # Where each study was last cached, so cached routes find it whichever server it came from.
 STUDY_DIRS = {}
+STUDY_LOCATIONS = {}
 # Active C-MOVE destinations keyed by the incoming study UID.
 ACTIVE = {}
 ACTIVE_LOCK = Lock()
@@ -100,7 +102,7 @@ def load_download_location():
 
 def download_roots():
     current, previous = DOWNLOAD_LOCATION
-    return tuple(dict.fromkeys((current or CACHE_BASE, CACHE_BASE, *previous)))
+    return tuple(dict.fromkeys((current or CACHE_BASE, CACHE_BASE, *previous, LEGACY_CACHE_BASE)))
 
 
 def download_location():
@@ -135,12 +137,13 @@ def set_download_location(folder):
                 with tempfile.NamedTemporaryFile(dir=target) as probe:
                     probe.write(b"pacsman")
                     probe.flush()
-                previous = tuple(path for path in download_roots() if path not in (current, CACHE_BASE))
+                previous = tuple(path for path in download_roots() if path not in (current, CACHE_BASE, LEGACY_CACHE_BASE))
                 temporary = DOWNLOAD_LOCATION_FILE.with_suffix(".tmp")
                 temporary.write_text(json.dumps({"current": str(current) if current else None,
                                                  "previous": [str(path) for path in previous]}), encoding="utf-8")
                 os.replace(temporary, DOWNLOAD_LOCATION_FILE)
                 DOWNLOAD_LOCATION = current, previous
+                STUDY_LOCATIONS.clear()
             except OSError:
                 raise Problem(400, "PACSman could not save the download folder. Choose a folder it can write to.") from None
     finally:
@@ -385,15 +388,19 @@ def status_text(code):
 
 # ---------------------------------------------------------------- listener
 
+def compact_uid(value):
+    return sha256(uid(value).encode("ascii")).hexdigest()[:16]
+
+
 def store_object(ds, file_meta, study, stage):
     """Write one received object into the staging folder; return the C-STORE status."""
     try:
         ds.file_meta = file_meta
         if uid(ds.StudyInstanceUID) != study:
             return 0xA900
-        directory = stage / uid(ds.SeriesInstanceUID)
+        directory = stage / compact_uid(ds.SeriesInstanceUID)
         directory.mkdir(exist_ok=True)
-        path = directory / (uid(ds.SOPInstanceUID) + ".dcm")
+        path = directory / (compact_uid(ds.SOPInstanceUID) + ".dcm")
         temporary = path.with_suffix(".part")
         try:
             dcmwrite(temporary, ds, enforce_file_format=True)
@@ -433,7 +440,7 @@ def record_received(event, study, stage, receipt):
     dataset = event.dataset
     status = store_object(dataset, event.file_meta, study, stage)
     if status == 0 and receipt is not None:
-        receipt.record(event.request.DataSet.getbuffer().nbytes, str(dataset.SOPInstanceUID))
+        receipt.record(event.request.DataSet.getbuffer().nbytes, compact_uid(dataset.SOPInstanceUID))
         receipt.index_image(dataset)
     return status
 
@@ -647,8 +654,7 @@ def identifier(study, patient):
 
 def retrieval_root(study, server, temporary):
     persistent = cache_root(server)
-    existing = persistent_study_directory(study, persistent.name)
-    return existing.parent if existing else cache_root(server, temporary)
+    return persistent if persistent_study_directory(study, persistent.name) else cache_root(server, temporary)
 
 
 @contextmanager
@@ -680,6 +686,11 @@ def retrieve_study(study, patient, server, progress, temporary, job):
     persistent_root = cache_root(server)
     root = retrieval_root(study, server, temporary)
     destination = root / study
+    existing = persistent_study_directory(study, persistent_root.name)
+    if existing:
+        STUDY_DIRS[study] = existing
+        progress({"phase": "cached"})
+        return count_objects(existing), persistent_root.name
     if destination.is_dir():
         STUDY_DIRS[study] = destination
         progress({"phase": "cached"})
@@ -690,7 +701,8 @@ def retrieve_study(study, patient, server, progress, temporary, job):
         with tempfile.TemporaryDirectory(prefix="promote-", dir=root) as temporary_dir:
             staged = Path(temporary_dir) / study
             shutil.copytree(session_study, staged)
-            staged.rename(destination)
+            with TRANSFER_LOCK:
+                destination = commit_download(staged, study, root.name)
         STUDY_DIRS[study] = destination
         progress({"phase": "cached"})
         return count_objects(destination), root.name
@@ -726,7 +738,10 @@ def retrieve_study(study, patient, server, progress, temporary, job):
         with DOWNLOAD_LOCK, TRANSFER_LOCK:
             if job and job["state"] != "running":
                 raise Problem(409, "Download interrupted.")
-            stage.rename(destination)
+            if root == persistent_root:
+                destination = commit_download(stage, study, root.name)
+            else:
+                stage.rename(destination)
             if job:
                 job["state"] = "finished"
                 job["cache"] = root.name
@@ -928,14 +943,27 @@ def study_directory(study):
         for root in sorted(base.glob("*/")):
             if (root / study).is_dir():
                 return root / study
+        for directory in base.glob("*/*/" + DOWNLOAD_SUMMARY_NAME):
+            if stored_study_key(directory.parent)[0] == study:
+                return directory.parent
     return CACHE_BASE / "none" / study
 
 
 def persistent_study_directory(study, cache_key):
+    key = (study, cache_key)
+    known = STUDY_LOCATIONS.get(key)
+    if known and extended_io_path(known).is_dir():
+        return known
     for base in download_roots():
         path = base / cache_key / study
         if extended_io_path(path).is_dir():
+            STUDY_LOCATIONS[key] = path
             return path
+        for marker in base.glob("*/*/" + DOWNLOAD_SUMMARY_NAME):
+            directory = marker.parent
+            if stored_study_key(directory) == (study, cache_key) and directory.resolve() == directory:
+                STUDY_LOCATIONS[key] = directory
+                return directory
     return None
 
 
@@ -947,9 +975,11 @@ def cached(study, series=None, instance=None, cache_key=None):
     study = uid(study)
     directory = cached_directory(study, cache_key) if cache_key else study_directory(study)
     if series:
-        directory /= uid(series)
+        compact = directory / compact_uid(series)
+        directory = compact if extended_io_path(compact).is_dir() else directory / uid(series)
     if instance:
-        path = directory / (uid(instance) + ".dcm")
+        compact = directory / (compact_uid(instance) + ".dcm")
+        path = compact if extended_io_path(compact).is_file() else directory / (uid(instance) + ".dcm")
         paths = [path] if extended_io_path(path).is_file() else []
     else:
         storage = extended_io_path(directory)
@@ -1024,9 +1054,24 @@ def cache_study_directories():
             for directory in root.glob("*/"):
                 if len(directory.name) <= 64 and re.fullmatch(UID_PATTERN, directory.name, re.ASCII):
                     yield directory
+        for marker in base.glob("*/*/" + DOWNLOAD_SUMMARY_NAME):
+            directory = marker.parent
+            if directory.resolve() == directory and stored_study_key(directory)[0] and not re.fullmatch(UID_PATTERN, directory.name, re.ASCII):
+                yield directory
 
 
 DOWNLOAD_SUMMARY_NAME = "download-summary-v1.json"
+
+
+def stored_study_key(directory):
+    try:
+        summary = json.loads(extended_io_path(directory / DOWNLOAD_SUMMARY_NAME).read_bytes())
+        study, cache = summary["study"], summary["cache"]
+        if re.fullmatch(r"[a-f0-9]{16}", cache):
+            return uid(study), cache
+    except (OSError, ValueError, TypeError, KeyError, Problem):
+        pass
+    return None, None
 
 
 def cache_download_summary(directory, study, cache):
@@ -1078,7 +1123,7 @@ def downloaded_studies():
     result = []
     seen = set()
     for directory in cache_study_directories():
-        key = (directory.name, directory.parent.name)
+        key = stored_study_key(directory) if not re.fullmatch(UID_PATTERN, directory.name, re.ASCII) else (directory.name, directory.parent.name)
         if key in seen:
             continue
         item = cache_download_summary(directory, *key)
@@ -1088,15 +1133,15 @@ def downloaded_studies():
     return sorted(result, key=study_order, reverse=True)
 
 
-def export_study_labels(path):
+def export_study_labels(path, compact=False):
     dataset = dcmread(path, stop_before_pixels=True, specific_tags=[
         "PatientName", "PatientID", "IssuerOfPatientID", "PatientBirthDate", "StudyInstanceUID", "StudyDate", "StudyTime",
     ])
     def component(value, limit):
         return re.sub(r"[^\w-]+", "_", str(value)).strip("_-")[:limit]
 
-    name = component(str(dataset.get("PatientName", "")).split("=")[0], 96) or "Unknown_Patient"
-    patient_id = component(dataset.get("PatientID", ""), 48) or "Unknown_ID"
+    name = component(str(dataset.get("PatientName", "")).split("=")[0], 40 if compact else 96) or "Unknown_Patient"
+    patient_id = component(dataset.get("PatientID", ""), 20 if compact else 48) or "Unknown_ID"
     date = str(dataset.get("StudyDate", ""))
     date = f"{date[:4]}-{date[4:6]}-{date[6:8]}" if re.fullmatch(r"[0-9]{8}", date) else "Unknown_date"
     clock = str(dataset.get("StudyTime", "")).split(".")[0]
@@ -1109,7 +1154,37 @@ def export_study_labels(path):
         ("name", raw_name.casefold(), birth_date) if raw_name and birth_date else
         ("study", str(dataset.get("StudyInstanceUID", path.parent.parent.name)))
     )
-    return identity, f"{name} {patient_id}", f"{date} {clock}"
+    separator = "_" if compact else " "
+    return identity, f"{name}{separator}{patient_id}", f"{date} {clock}"
+
+
+def commit_download(stage, study, cache):
+    first_file = next(extended_io_path(stage).glob("*/*.dcm"), None)
+    if first_file is None or not cache_download_summary(stage, study, cache):
+        raise Problem(502, "The received study contains no readable DICOM files.")
+    identity, label, timestamp = export_study_labels(first_file, compact=True)
+    base = download_roots()[0]
+    patient = base / label
+    identity_hash = sha256(json.dumps(identity).encode()).hexdigest()
+    marker_name = ".pacsman-patient"
+    suffix = 1
+    while patient.exists():
+        marker = extended_io_path(patient / marker_name)
+        if patient.resolve() == patient and marker.is_file() and marker.read_text(encoding="ascii") == identity_hash:
+            break
+        suffix += 1
+        patient = base / f"{label} ({suffix})"
+    else:
+        extended_io_path(patient).mkdir(parents=True)
+        extended_io_path(patient / marker_name).write_text(identity_hash, encoding="ascii")
+    destination = patient / timestamp
+    suffix = 1
+    while extended_io_path(destination).exists():
+        suffix += 1
+        destination = patient / f"{timestamp} ({suffix})"
+    extended_io_path(stage).rename(extended_io_path(destination))
+    STUDY_LOCATIONS[study, cache] = destination
+    return destination
 
 
 def extended_io_path(path):
@@ -1254,7 +1329,7 @@ def delete_downloads(body):
         targets = [directory] if directory else []
     deleted, failed = [], 0
     for directory in targets:
-        study, key = directory.name, directory.parent.name
+        study, key = stored_study_key(directory) if not re.fullmatch(UID_PATTERN, directory.name, re.ASCII) else (directory.name, directory.parent.name)
         try:
             if directory.resolve() != directory or directory.is_symlink() or directory.parent.is_symlink():
                 raise OSError("Cache directory redirects outside its expected location.")
@@ -1266,6 +1341,7 @@ def delete_downloads(body):
             continue
         if STUDY_DIRS.get(study) == directory:
             STUDY_DIRS.pop(study)
+        STUDY_LOCATIONS.pop((study, key), None)
         with DOWNLOAD_LOCK:
             for job in DOWNLOAD_JOBS.values():
                 if job["study"] == study and job.get("cache") == key:
@@ -1620,7 +1696,9 @@ class Handler(BaseHTTPRequestHandler):
                     transfer = TRANSFERS.get((uid(study), cache_key))
                     stage = transfer["stage"] if transfer and not transfer["finished"] else None
                     if stage and series:
-                        preview = stage / uid(series) / (uid(instance) + ".dcm")
+                        preview = stage / compact_uid(series) / (compact_uid(instance) + ".dcm")
+                        if not extended_io_path(preview).is_file():
+                            preview = stage / uid(series) / (uid(instance) + ".dcm")
                         if not preview.is_file():
                             raise Problem(404, "That image has not arrived yet.")
                         data = extended_io_path(preview).read_bytes()
