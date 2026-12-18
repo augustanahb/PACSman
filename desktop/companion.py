@@ -31,6 +31,15 @@ def tag(item, identifier):
     return str(next(iter(item.get(identifier, {}).get("Value", [])), ""))
 
 
+def download_label(item):
+    patient = next(iter(item.get("00100010", {}).get("Value", [])), "")
+    if isinstance(patient, dict):
+        patient = patient.get("Alphabetic") or patient.get("Ideographic") or patient.get("Phonetic") or ""
+    patient = " ".join(str(patient).replace("^", " ").split())
+    title = " ".join(tag(item, "00081030").split()) or "CT/MR study"
+    return f"{patient} · {title}" if patient else title
+
+
 def starts_on_login():
     import winreg
 
@@ -200,7 +209,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
     active_root.mkdir(parents=True, exist_ok=True)
     queue = {study: {
         "study": study, "state": "missing",
-        "item": {key: items[study][key] for key in ("0020000D", "00080020", "00080030", "00100020", "00081030")
+        "item": {key: items[study][key] for key in ("0020000D", "00080020", "00080030", "00100010", "00100020", "00081030")
                  if key in items[study]},
     } for study in order}
     if complete and not older_items:
@@ -286,7 +295,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
         with lock:
             if interrupted() or study in existing:
                 return
-            downloading[study] = " ".join(tag(items[study], "00081030").split()) or "CT/MR study"
+            downloading[study] = download_label(items[study])
             queue[study]["state"] = "downloading"
             save_queue()
             show_downloads()
@@ -342,6 +351,7 @@ def run():
 
     from PIL import Image
     import pystray
+    import companion_update
 
     kernel = ctypes.windll.kernel32
     kernel.CreateMutexW.restype = ctypes.c_void_p
@@ -364,13 +374,68 @@ def run():
     root = tk.Tk()
     root.withdraw()
     dialog = None
+    updates = APP_DATA / "Updates"
+    update_running = False
+    update_status = ""
+    sync_status = "Stopped · PACS server not configured"
     activity = tk.StringVar(value="Stopped · PACS server not configured")
+
+    def refresh_status():
+        text = update_status or sync_status
+        activity.set(text)
+        tooltip = f"{APP}\n{text}".encode("utf-16-le")[:254].decode("utf-16-le", errors="ignore")
+        tray.title = tooltip
 
     def status(text):
         def apply_status():
-            activity.set(text)
-            tray.title = f"{APP}\n{text}"[:127]
+            nonlocal sync_status
+            sync_status = text
+            refresh_status()
         commands.put(apply_status)
+
+    def show_update_status(text):
+        nonlocal update_status
+        update_status = text
+        refresh_status()
+
+    def finish_update(text):
+        nonlocal update_running
+        update_running = False
+        show_update_status(text)
+        root.after(15000, lambda: show_update_status("") if not update_running and update_status == text else None)
+
+    def check_updates():
+        nonlocal update_running
+        if update_running:
+            return
+        update_running = True
+        show_update_status("Checking for updates")
+        target = Path(sys.executable).resolve()
+
+        def check():
+            try:
+                stage = companion_update.prepare_update(updates, target,
+                    lambda text: commands.put(lambda: show_update_status(text)))
+                if stage is None:
+                    commands.put(lambda: finish_update(f"Companion {companion_update.VERSION} is up to date"))
+                    return
+                if stopping.is_set():
+                    shutil.rmtree(stage, ignore_errors=True)
+                    return
+                def restart():
+                    try:
+                        companion_update.start_install(stage, target)
+                    except OSError as error:
+                        shutil.rmtree(stage, ignore_errors=True)
+                        finish_update(f"Could not start the update: {error}")
+                    else:
+                        quit_app()
+                commands.put(restart)
+            except (OSError, ValueError) as error:
+                message = f"Update failed: {error}"
+                commands.put(lambda: finish_update(message))
+
+        Thread(target=check, daemon=True).start()
 
     def worker():
         while not stopping.is_set():
@@ -474,8 +539,14 @@ def run():
                             f"{APP}\n{activity.get()}", menu=pystray.Menu(
             pystray.MenuItem("Settings", lambda *_: commands.put(open_settings)),
             pystray.MenuItem("Check now", lambda *_: changed.set()),
+            pystray.MenuItem("Check for updates", lambda *_: commands.put(check_updates),
+                             visible=getattr(sys, "frozen", False)),
             pystray.MenuItem("Quit", lambda *_: commands.put(quit_app)),
         ))
+    if len(sys.argv) >= 3 and sys.argv[1] == "--cleanup-companion-update":
+        Thread(target=companion_update.clean_stage, args=(updates, sys.argv[2]), daemon=True).start()
+        if len(sys.argv) == 5 and sys.argv[3] == "--companion-update-error":
+            commands.put(lambda: finish_update(f"Update failed: {sys.argv[4]}"))
     Thread(target=tray.run, daemon=True).start()
     Thread(target=worker, daemon=True).start()
     root.after(100, process_commands)
@@ -483,4 +554,8 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    if getattr(sys, "frozen", False) and len(sys.argv) == 4 and sys.argv[1] == "--apply-companion-update":
+        from companion_update import apply_update
+        apply_update(Path(sys.argv[2]), int(sys.argv[3]))
+    else:
+        run()

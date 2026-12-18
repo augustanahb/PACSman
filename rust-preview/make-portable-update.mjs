@@ -6,8 +6,10 @@ import { gzipSync } from "node:zlib";
 const [from, to, baseFile, targetFile, outputDirectory] = process.argv.slice(2);
 const validVersion = value => /^\d+\.\d+\.\d+$/.test(value ?? "");
 const installer = from === "--installer";
-if ((!installer && !validVersion(from)) || !validVersion(to) || !targetFile || !outputDirectory ||
-    (!installer && !baseFile)) {
+const companion = from === "--companion";
+const fullPackage = installer || companion;
+if ((!fullPackage && !validVersion(from)) || !validVersion(to) || !targetFile || !outputDirectory ||
+    (!fullPackage && !baseFile)) {
   throw Error("Expected source version, target version, source EXE, target EXE, and output directory.");
 }
 const privateKey = createPrivateKey({
@@ -15,9 +17,11 @@ const privateKey = createPrivateKey({
 });
 const target = readFileSync(targetFile);
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
-if (installer) {
-  const prefix = join(outputDirectory, "PACSman-Windows-x64-Setup");
-  const manifest = Buffer.from(JSON.stringify({ version: to, sha256: sha256(target), size: target.length }));
+if (fullPackage) {
+  const prefix = join(outputDirectory, companion ? "PACSman-Companion" : "PACSman-Windows-x64-Setup");
+  const metadata = { version: to, sha256: sha256(target), size: target.length };
+  if (companion) metadata.product = "PACSman-Companion";
+  const manifest = Buffer.from(JSON.stringify(metadata));
   mkdirSync(outputDirectory, { recursive: true });
   writeFileSync(prefix + ".json", manifest);
   writeFileSync(prefix + ".sig", sign(null, manifest, privateKey));
