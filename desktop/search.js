@@ -187,13 +187,13 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
   const progressive = window.pacsmanDesktop?.progressivePacs && ["open", "add", "new"].includes(action);
   const target = action === "open" ? "parent" : action;
   let previewOpened = false;
+  let contactedPacs = false;
   const pending = new Set(selected);
   const results = new Map();
   let lastError;
   const countsByStudy = new Map();
   setBusy(true);
-  status.textContent = "Retrieving selected studies…";
-  pacsTransfer("Starting PACS transfer…", "");
+  status.textContent = "Checking for cached studies…";
   try {
     const response = await (window.pacsmanDesktop?.request || fetch)("/api/retrieve", {
       method: "POST",
@@ -230,6 +230,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
           if (!entry) continue;
           const label = `Study ${event.index + 1} / ${selected.length}`;
           if (event.started) {
+            contactedPacs = true;
             pacsTransfer(label + " · Contacting PACS…", "");
           }
           if (Number.isInteger(event.completed)) {
@@ -263,7 +264,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
       status.textContent = exported
         ? exportStatus(exported, exportOptions.format) + (lastError ? " " + lastError : "")
         : "Export canceled.";
-      pacsTransfer("PACS transfer complete", status.textContent, true);
+      if (contactedPacs) pacsTransfer("PACS transfer complete", status.textContent, true);
       return;
     }
     if (completed && action !== "download" && !previewOpened) {
@@ -273,10 +274,10 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     const summary = completed + " of " + selected.length + " studies " + result + "." +
       (lastError ? " " + lastError : "");
     status.textContent = summary;
-    pacsTransfer("PACS transfer complete", summary, true);
+    if (contactedPacs) pacsTransfer("PACS transfer complete", summary, true);
   } catch (error) {
     status.textContent = error.message;
-    pacsTransfer("PACS transfer interrupted", error.message, true);
+    if (contactedPacs) pacsTransfer("PACS transfer interrupted", error.message, true);
   } finally {
     retrievalRunning = false;
     setBusy(false);

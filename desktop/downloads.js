@@ -19,6 +19,7 @@ const studyMenu = connectStudyMenu(byId("downloads-study-menu"), action => {
 });
 const table = createStudyTable(byId("downloads"), studyColumns(true), {
   reorder: true,
+  filters: companion,
   dragSelection: true,
   openSelection: true,
   onSelection: updateActions,

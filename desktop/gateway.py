@@ -670,6 +670,29 @@ def retrieval_root(study, server, temporary):
     return persistent if persistent_study_directory(study, persistent.name) else cache_root(server, temporary)
 
 
+def cached_search_results(studies, server):
+    missing = set(studies)
+    matches = {}
+    preferred = cache_root(server).name
+    for study in studies:
+        directory = persistent_study_directory(study, preferred)
+        if directory and (count := count_objects(directory)):
+            matches[study] = (count, preferred)
+            missing.discard(study)
+    for companion in (False, True):
+        if not missing:
+            break
+        for directory in cache_study_directories(companion=companion):
+            study, cache = (directory.name, directory.parent.name) if re.fullmatch(
+                UID_PATTERN, directory.name, re.ASCII) else stored_study_key(directory)
+            if study in missing and (count := count_objects(directory)):
+                matches[study] = (count, cache)
+                missing.remove(study)
+                if not missing:
+                    break
+    return matches
+
+
 @contextmanager
 def study_access(study):
     with TRANSFER_LOCK:
@@ -1578,28 +1601,35 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(400, "Invalid study in the download list.")
             targets.append((uid(entry["study"]), entry.get("patient", "")))
         server = pick_server(server_id)
+        cached_results = cached_search_results([study for study, _ in targets], server) if temporary else {}
+        progressive = progressive and any(study not in cached_results for study, _ in targets)
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         emit = self.transfer_emitter()
         if progressive:
-            manifest = [{"study": study, "cache": retrieval_root(study, server, temporary).name}
+            manifest = [{"study": study, "cache": cached_results[study][1] if study in cached_results
+                         else retrieval_root(study, server, temporary).name}
                         for study, _ in targets]
             with TRANSFER_LOCK:
                 for entry in manifest:
                     TRANSFERS[entry["study"], entry["cache"]] = {
-                        "stage": None, "files": [], "finished": False, "error": None,
+                        "stage": None, "files": [], "finished": entry["study"] in cached_results, "error": None,
                     }
             emit({"preview": manifest})
         def retrieve_target(target):
             index, (study, patient) = target
             def report(event):
                 emit({**event, "index": index})
-            report({"started": True})
             failure = None
             try:
-                instances, cache = retrieve(study, patient, server, report, temporary)
+                if study in cached_results:
+                    instances, cache = cached_results[study]
+                    report({"phase": "cached"})
+                else:
+                    report({"started": True})
+                    instances, cache = retrieve(study, patient, server, report, temporary)
                 report({"instances": instances, "cache": cache})
             except Problem as error:
                 failure = str(error)

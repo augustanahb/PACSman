@@ -23,7 +23,7 @@ function studyColumns(includeDownloadDetails = false) {
   return columns;
 }
 
-function createStudyTable(table, columns, { reorder = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false } = {}) {
+function createStudyTable(table, columns, { reorder = false, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false } = {}) {
   const header = table.tHead.rows[0];
   const body = table.tBodies[0];
   const selected = new Set();
@@ -35,9 +35,38 @@ function createStudyTable(table, columns, { reorder = false, dragSelection = fal
   let selectionDrag;
   let suppressDragClick = false;
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  const filterRow = filters ? table.tHead.insertRow() : null;
+  const filterCells = new Map();
+  if (filterRow) {
+    filterRow.className = "study-filters";
+    for (const [id, label] of columns) {
+      const cell = filterRow.insertCell();
+      const input = document.createElement("input");
+      input.type = "search";
+      input.placeholder = "Filter";
+      input.setAttribute("aria-label", "Filter " + label);
+      input.oninput = () => {
+        anchor = undefined;
+        renderRows();
+      };
+      cell.append(input);
+      filterCells.set(id, cell);
+    }
+  }
+
+  function visibleItems() {
+    const active = columns.flatMap(([id, , read, format]) => {
+      const query = filterCells.get(id)?.firstElementChild.value.trim().toLocaleLowerCase();
+      return query ? [{ query, read, format }] : [];
+    });
+    return active.length ? items.filter(item => active.every(({ query, read, format }) => {
+      const value = read(item);
+      return String(format ? format(value) : value ?? "").toLocaleLowerCase().includes(query);
+    })) : items;
+  }
 
   function selection() {
-    return items.filter(item => selected.has(key(item)));
+    return visibleItems().filter(item => selected.has(key(item)));
   }
 
   function paintSelection() {
@@ -46,6 +75,7 @@ function createStudyTable(table, columns, { reorder = false, dragSelection = fal
   }
 
   function select(index, event) {
+    const items = visibleItems();
     const id = key(items[index]);
     if (event.shiftKey && items.some(item => key(item) === anchor)) {
       const start = items.findIndex(item => key(item) === anchor);
@@ -109,8 +139,18 @@ function createStudyTable(table, columns, { reorder = false, dragSelection = fal
       cell.append(button);
       header.append(cell);
     });
+    if (filterRow) {
+      columns.forEach(([id], index) => {
+        const cell = filterCells.get(id);
+        if (filterRow.cells[index] !== cell) filterRow.insertBefore(cell, filterRow.cells[index]);
+      });
+    }
+    renderRows();
+  }
+
+  function renderRows() {
     body.replaceChildren();
-    items.forEach((item, index) => {
+    visibleItems().forEach((item, index) => {
       const row = body.insertRow();
       const id = row.dataset.key = key(item);
       row.tabIndex = 0;
@@ -174,7 +214,7 @@ function createStudyTable(table, columns, { reorder = false, dragSelection = fal
       row.ondrop = event => {
         if (!canDrop("row", id)) return;
         event.preventDefault();
-        move(items, items.findIndex(entry => key(entry) === dragged.id), index);
+        move(items, items.findIndex(entry => key(entry) === dragged.id), items.indexOf(item));
         sort = undefined;
         render();
       };
@@ -199,6 +239,7 @@ function createStudyTable(table, columns, { reorder = false, dragSelection = fal
       if (selectionDrag?.pointer !== event.pointerId || !(event.buttons & 1)) return;
       const row = document.elementFromPoint(event.clientX, event.clientY)?.closest("tr");
       if (!row || row.parentElement !== body || row.dataset.key === selectionDrag.current) return;
+      const items = visibleItems();
       const start = items.findIndex(item => key(item) === selectionDrag.start);
       const end = items.findIndex(item => key(item) === row.dataset.key);
       if (start < 0 || end < 0) return;

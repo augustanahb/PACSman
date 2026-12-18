@@ -164,7 +164,8 @@ def reconcile(gateway, settings, interrupted, status):
                 if interrupted() or not make_space(committed):
                     raise gateway.Problem(409, "Companion cache is full or the transfer was interrupted.")
 
-            status(f"Downloading CT and MR studies ({wanted[study] + 1}/{len(order)})")
+            description = " ".join(tag(items[study], "00081030").split()) or "CT/MR study"
+            status(f"Downloading {description} ({wanted[study] + 1}/{len(order)})")
             try:
                 gateway.retrieve_study(study, tag(items[study], "00100020"), server, lambda _: None,
                                        False, None, receive_limit=receive, before_commit=before_commit)
@@ -175,13 +176,13 @@ def reconcile(gateway, settings, interrupted, status):
                 if interrupted():
                     return
                 if full:
-                    status(f"Cache storage limit reached · {len(cached)} studies")
+                    status(f"Idle · cache storage limit reached · {len(cached)} studies")
                     return
                 failures += 1
     finally:
         gateway.stop_listener()
     detail = f" · {failures} could not be downloaded" if failures else ""
-    status(f"{len(cached)} studies ready{detail}")
+    status(f"Idle · {len(cached)} studies ready{detail}")
 
 
 def run():
@@ -212,10 +213,13 @@ def run():
     root = tk.Tk()
     root.withdraw()
     dialog = None
-    activity = tk.StringVar(value="Waiting for PACS settings")
+    activity = tk.StringVar(value="Stopped · PACS server not configured")
 
     def status(text):
-        commands.put(lambda: activity.set(text))
+        def apply_status():
+            activity.set(text)
+            tray.title = f"{APP}\n{text}"[:127]
+        commands.put(apply_status)
 
     def worker():
         while not stopping.is_set():
@@ -225,7 +229,7 @@ def run():
                 try:
                     reconcile(gateway, current, lambda: stopping.is_set() or changed.is_set(), status)
                 except (gateway.Problem, OSError, ValueError) as error:
-                    status(f"PACS sync failed · {error}")
+                    status(f"Stopped · PACS sync failed · {error}")
             changed.wait(current["interval"] * 60)
 
     def open_settings():
@@ -301,7 +305,8 @@ def run():
 
     assets = Path(__file__).resolve().parent
     with Image.open(assets / "icons" / "pacsman.ico") as image:
-        tray = pystray.Icon("PACSmanCompanion", image.convert("RGBA"), APP, menu=pystray.Menu(
+        tray = pystray.Icon("PACSmanCompanion", image.convert("RGBA"),
+                            f"{APP}\n{activity.get()}", menu=pystray.Menu(
             pystray.MenuItem("Settings", lambda *_: commands.put(open_settings)),
             pystray.MenuItem("Check now", lambda *_: changed.set()),
             pystray.MenuItem("Quit", lambda *_: commands.put(quit_app)),
