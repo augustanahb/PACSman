@@ -5286,6 +5286,7 @@ function start() {
     const first = gridPanes.get(source.dataset.plane);
     const second = gridPanes.get(target.dataset.plane);
     const column = comparison?.byPane.get(first);
+    const otherColumn = comparison?.byPane.get(second);
     if (column?.states.length > 1 && column === comparison.byPane.get(second) &&
         comparisonViewSlot(source) >= 0 && comparisonViewSlot(target) >= 0) {
       swapComparisonViews(source, target);
@@ -5299,10 +5300,17 @@ function start() {
       return area !== "auto" ? area : (Math.floor(i / width) + 1) + " / " + (i % width + 1);
     });
     visible.forEach((pane, i) => { pane.style.gridArea = areas[i]; });
-    const area = source.style.gridArea;
-    source.style.gridArea = target.style.gridArea;
-    target.style.gridArea = area;
-    requestAnimationFrame(() => [first, second].forEach(({ surface }) => core.resize(surface, true)));
+    const pairs = column && otherColumn && column !== otherColumn &&
+      column.states.length === otherColumn.states.length
+      ? column.states.map((state, index) => [state.surface.closest(".pane"), otherColumn.states[index].surface.closest(".pane")])
+      : [[source, target]];
+    for (const [a, b] of pairs) {
+      if (a.hidden || b.hidden) continue;
+      [a.style.gridArea, b.style.gridArea] = [b.style.gridArea, a.style.gridArea];
+    }
+    requestAnimationFrame(() => pairs.flat().forEach(pane => {
+      if (!pane.hidden) core.resize(gridPanes.get(pane.dataset.plane).surface, true);
+    }));
   }
 
   function swapComparisonViews(source, target) {

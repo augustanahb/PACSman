@@ -9,6 +9,13 @@
 .search-window #status { margin: .55rem 0 0; }
 .search-window #status:empty { display: none; }
 .search-results { height: 100%; overflow: auto; }
+.search-window #studies { width: 100%; table-layout: fixed; }
+.search-window #studies :is(th, td) { overflow: hidden; text-overflow: ellipsis; }
+.search-window #studies th:nth-child(1) { width: 21%; }
+.search-window #studies th:nth-child(2) { width: 20%; }
+.search-window #studies th:nth-child(3) { width: 13%; }
+.search-window #studies th:nth-child(5) { width: 10%; }
+.search-window #studies th:nth-child(6) { width: 8%; }
 .search-window #studies th { position: sticky; top: 0; background: var(--control); }
 .search-window #studies th button { width: 100%; text-align: left; border: 0; background: transparent; }
 .search-window #studies th[aria-sort="ascending"] button::after { content: " ▲"; }

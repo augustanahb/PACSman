@@ -57,6 +57,13 @@ const chooseExport = createExportDialog((selected, options) => retrieveSelected(
 const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), action => {
   if (action === "export") {
     chooseExport(searchResults.selection());
+  } else if (action === "patient") {
+    const [study] = searchResults.selection();
+    if (!study?.patient) return;
+    byId("worklist-patient").value = "id:" + study.patient;
+    dateMode.value = "all";
+    dateMode.onchange();
+    refreshSearch();
   } else retrieveSelected(action);
 });
 const searchResults = createStudyTable(studies, studyColumns(), {
@@ -65,6 +72,9 @@ const searchResults = createStudyTable(studies, studyColumns(), {
   openSelection: true,
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {
+    const selected = searchResults.selection();
+    byId("search-study-menu").querySelector('[data-action="patient"]').disabled =
+      selected.length !== 1 || !selected[0].patient;
     searchStudyMenu.show(event, row);
   },
 });

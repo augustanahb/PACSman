@@ -202,9 +202,15 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
             tool_window
         },
         None => {
+            let width = if tool == "search" {
+                window.current_monitor().map_err(message)?.map_or(1280.0, |monitor| {
+                    (f64::from(monitor.work_area().size.width) / monitor.scale_factor() - 24.0)
+                        .clamp(650.0, 1280.0)
+                })
+            } else { 1020.0 };
             let builder = window_builder(&app, &label, page)
                 .title(title)
-                .inner_size(1020.0, 615.0)
+                .inner_size(width, 615.0)
                 .min_inner_size(650.0, 400.0)
                 .visible(false);
             // Win32 owned windows are grouped under their owner in Alt+Tab.
