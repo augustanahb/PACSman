@@ -43,3 +43,11 @@ Open **Search**, then use the settings cog to enter the PACS host, port, remote 
 Use **Open** or drop a folder or ZIP onto the viewer. The Electron version streams ZIP entries to temporary Chromium storage and keeps their file contents on disk. Available storage, Chromium's quota and ZIP format support, and the viewer's 10,000-file import limit still apply. ZIP working files are cleared the next time the app starts. The PACS cache is separate.
 
 The Python gateway listens on loopback and accepts HTTP requests carrying the current desktop session credential. The Electron window uses a sandboxed renderer and is restricted to its own gateway. The existing DIMSE connection supports C-FIND, C-GET and C-MOVE.
+## Windows portable update packages
+
+Keep the full portable EXE on every GitHub release. To add a delta from a supported
+previous release, run `rust-preview/sign-portable-update.ps1` with both published
+EXEs and their versions, then attach all three generated files to the target
+release. Repeat for each previous version you want to support. The script uses the
+DPAPI-protected release signing key in `%LOCALAPPDATA%\PACSman`. The first release
+with the update controls must be installed by opening its full portable EXE.

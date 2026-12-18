@@ -8,7 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $keyFile = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PACSman/release-signing-key.dpapi'
-$key = Get-Content -LiteralPath $keyFile -Raw | ConvertTo-SecureString
+$key = (Get-Content -LiteralPath $keyFile -Raw).Trim() | ConvertTo-SecureString
 $handle = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($key)
 try {
     [Runtime.InteropServices.Marshal]::PtrToStringBSTR($handle) |
