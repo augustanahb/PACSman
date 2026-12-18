@@ -245,6 +245,14 @@ header { position: relative; z-index: 5; }
 .study-details summary { color: var(--muted); font-size: 10px; cursor: pointer; }
 .study-details dl { margin-top: .35rem; font-size: 11px; }
 .series-sidebar-content { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
+#other-studies { margin-bottom: 6px; }
+#other-studies h2 { margin: 4px 0; font-size: 11px; }
+#other-studies ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; max-height: 140px; overflow: auto; }
+#other-studies button { display: grid; width: 100%; padding: 3px 5px; text-align: left; font-size: 10px; }
+#other-studies button[aria-pressed="true"] { border-color: var(--accent); }
+#other-studies :is(strong, small) { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.other-studies-menu { position: fixed; z-index: 150; display: grid; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; }
+.other-studies-menu button { text-align: left; padding: 4px 7px; font-size: 11px; }
 .series-import-duplicate { display: none; }
 .series-import-row > button[aria-pressed="true"] { background: var(--control); border-color: var(--accent); }
 .series-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .25rem; margin-bottom: .35rem; }

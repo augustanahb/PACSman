@@ -731,6 +731,8 @@ function start() {
   const downloadsMenu = byId("downloads-menu");
 
   const seriesList = byId("series-list");
+  const otherStudies = window.pacsmanDesktop?.managedDownloads && typeof createOtherStudies === "function"
+    ? createOtherStudies(window.pacsmanDesktop, text => { imageStatus.textContent = text; }) : null;
   const seriesSidebar = seriesList.parentElement;
   const compareSeries = byId("compare-series");
   const comparisonSelection = new Set();
@@ -1486,6 +1488,7 @@ function start() {
     selectedMeasurement = undefined;
     thumbnailGeneration++;
     studyMetadata = null;
+    otherStudies?.show("", []);
     byId("study-empty").hidden = false;
     byId("patient-summary").hidden = true;
     byId("patient-name").textContent = "";
@@ -1802,6 +1805,8 @@ function start() {
 
   function showPatientDetails(item) {
     studyMetadata = item;
+    otherStudies?.show(String(value(item, "00100020") || ""),
+      [value(item, "0020000D"), ...groups.map(items => value(items[0], "0020000D"))]);
     byId("study-empty").hidden = true;
     const summary = byId("patient-summary");
     summary.hidden = seriesList.classList.contains("has-patient-groups");

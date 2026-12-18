@@ -267,6 +267,10 @@
   </button>
 </div>
 <div class="series-sidebar-content">
+<section id="other-studies" aria-label="Other Studies" hidden>
+  <h2>Other Studies</h2>
+  <ul></ul>
+</section>
 <ul id="series-list" aria-label="DICOM series"></ul>
 <select id="series" hidden></select>
 </div>
@@ -297,6 +301,14 @@
   </button>
 </div>
 </section>
+<div id="other-studies-menu" class="other-studies-menu" aria-label="Study actions" hidden>
+  <button type="button" data-action="parent">Open</button>
+  <button type="button" data-action="new">Open in a new window</button>
+  <button type="button" data-action="add">Add to the active window</button>
+  <button type="button" data-action="download">Download</button>
+  <button type="button" data-action="patient">Show all studies of the patient</button>
+  <button type="button" data-action="export">Export…</button>
+</div>
 <section class="viewer" aria-label="Image viewer">
 <div class="image-stage" id="drop-zone">
   <section id="volume-rendering" aria-label="3D CT rendering" hidden>

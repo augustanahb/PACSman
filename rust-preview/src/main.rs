@@ -292,7 +292,8 @@ fn pacs_transfer_progress(window: WebviewWindow, app: AppHandle, progress: Trans
 
 #[tauri::command]
 async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, target: String, progressive: Option<bool>) -> Result<(), String> {
-    let owner = owner_label(&window)?;
+    let from_viewer = viewer_label(window.label());
+    let owner = if from_viewer { window.label() } else { owner_label(&window)? };
     validate_entries(&entries)?;
     let progressive = progressive.unwrap_or(false);
     let destination = match target.as_str() {
@@ -330,7 +331,9 @@ async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<S
         app.state::<TransferViewers>().0.lock().map_err(message)?
             .insert(window.label().into(), destination.label().into());
     }
-    window.hide().map_err(message)?;
+    if !from_viewer {
+        window.hide().map_err(message)?;
+    }
     destination.show().map_err(message)?;
     destination.set_focus().map_err(message)
 }
@@ -387,7 +390,9 @@ async fn pacs_set_download_location(window: WebviewWindow, app: AppHandle, reset
 
 #[tauri::command]
 async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool, format: String) -> Result<Option<Value>, String> {
-    owner_label(&window)?;
+    if !viewer_label(window.label()) {
+        owner_label(&window)?;
+    }
     validate_entries(&entries)?;
     let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window).set_title("Choose an export folder").pick_folder().await else {
         return Ok(None);

@@ -9,6 +9,7 @@ const files = [
   "index.worker.bundle.min.worker.js", "dicom-header-worker.js", "style.css", "desktop/icons/pacsman.png",
   "desktop/downloads.css", "desktop/downloads.js", "desktop/search.css",
   "desktop/export-dialog.js", "desktop/export-dialog.css", "desktop/search.js", "desktop/study-table.js", "desktop/pacs-settings.js",
+  "desktop/other-studies.js",
   "BRONCHOPULMONARY-ATTRIBUTION.md", "LIVER-SEGMENTS-ATTRIBUTION.md",
   "cornerstone-core.txt", "cornerstone-wado-image-loader.txt", "dicom-parser.txt", "fflate.txt",
 ];
@@ -20,7 +21,7 @@ await cp(new URL("./References/", root), new URL("./References/", output), { rec
 for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html"]) {
   const html = await readFile(new URL(page, root), "utf8");
   const titlebar = page === "index.html"
-    ? `\n<meta name="pacsman-version" content="${version}">\n<link rel="stylesheet" href="./windows-titlebar.css">\n<script defer src="./windows-titlebar.js"></script>`
+    ? `\n<meta name="pacsman-version" content="${version}">\n<link rel="stylesheet" href="./windows-titlebar.css">\n<link rel="stylesheet" href="./desktop/export-dialog.css">\n<script defer src="./desktop/study-table.js"></script>\n<script defer src="./desktop/export-dialog.js"></script>\n<script defer src="./desktop/other-studies.js"></script>\n<script defer src="./windows-titlebar.js"></script>`
     : "";
   const desktopHtml = html.replace("</title>", '</title>\n<script defer src="/desktop-bridge.js"></script>' + titlebar);
   await writeFile(new URL(page, output), desktopHtml);
