@@ -27,9 +27,9 @@ for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html
   if (page === "desktop/downloads.html") {
     await writeFile(new URL("desktop/companion.html", output), desktopHtml
       .replace("<body>", '<body data-companion>')
-      .replace("<title>PACSman Downloads</title>", "<title>PACSman Companion Studies</title>")
-      .replace("<h1>Downloads</h1>", "<h1>Companion studies</h1>")
+      .replace("<title>PACSman Downloads</title>", "<title>PACSman Worklist</title>")
+      .replace("<h1>Downloads</h1>", "<h1>Worklist</h1>")
       .replace('aria-label="Download actions"', 'aria-label="Study actions"')
-      .replace('aria-label="Downloaded studies"', 'aria-label="Companion studies"'));
+      .replace('aria-label="Downloaded studies"', 'aria-label="Worklist studies"'));
   }
 }

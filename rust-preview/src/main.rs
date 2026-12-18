@@ -190,7 +190,7 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
         "search" => ("desktop/search.html", "PACSman Search"),
         "downloads" => ("desktop/downloads.html", "PACSman Downloads"),
         #[cfg(windows)]
-        "companion" => ("desktop/companion.html", "PACSman Companion Studies"),
+        "companion" => ("desktop/companion.html", "PACSman Worklist"),
         _ => return Err("Unknown PACSman tool.".into()),
     };
     let label = format!("{tool}-{}", window.label());

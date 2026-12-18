@@ -1168,12 +1168,24 @@ function start() {
     searchMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showSearch);
     downloadsMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showDownloads);
     if (window.pacsmanDesktop.showCompanionStudies) {
-      const companion = byId("choose-companion");
-      companion.hidden = false;
-      companion.onclick = () => {
-        companion.closest("details").open = false;
+      const localMenu = byId("choose-folder").closest("details");
+      const worklist = document.createElement("div");
+      worklist.className = "worklist-entry";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "open-trigger";
+      button.textContent = "Worklist";
+      button.title = "Open Worklist";
+      button.onclick = () => {
+        localMenu.open = false;
         openDesktopPanel(window.pacsmanDesktop.showCompanionStudies);
       };
+      const localTrigger = localMenu.querySelector("summary");
+      localTrigger.textContent = "▾";
+      localTrigger.title = "Open local DICOM";
+      localTrigger.setAttribute("aria-label", localTrigger.title);
+      localMenu.before(worklist);
+      worklist.append(button, localMenu);
     }
   } else {
     searchMenu.hidden = true;
