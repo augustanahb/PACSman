@@ -4995,6 +4995,11 @@ function start() {
     const later = byId("update-later");
     const check = document.createElement("button");
     let updating = false;
+    let dismissTimer;
+    function stopDismiss() {
+      clearTimeout(dismissTimer);
+      notice.classList.remove("is-fading");
+    }
     async function applyUpdate() {
       if (updating) return;
       updating = now.disabled = later.disabled = true;
@@ -5009,6 +5014,7 @@ function start() {
     }
     async function checkForUpdate(manual = false) {
       if (check.disabled || updating) return;
+      stopDismiss();
       check.disabled = true;
       if (manual) {
         noticeStatus.textContent = "Checking for updates…";
@@ -5028,6 +5034,13 @@ function start() {
           notice.hidden = false;
         } else if (manual) {
           noticeStatus.textContent = "PACSman is up to date.";
+          dismissTimer = setTimeout(() => {
+            notice.classList.add("is-fading");
+            dismissTimer = setTimeout(() => {
+              notice.hidden = true;
+              stopDismiss();
+            }, 220);
+          }, 2200);
         }
       } catch (error) {
         if (manual) noticeStatus.textContent = error.message;
@@ -5036,7 +5049,10 @@ function start() {
       }
     }
     now.onclick = applyUpdate;
-    later.onclick = () => { notice.hidden = true; };
+    later.onclick = () => {
+      stopDismiss();
+      notice.hidden = true;
+    };
     if (version && window.pacsmanDesktop.checkUpdate) {
       check.id = "settings-version";
       check.type = "button";

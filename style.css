@@ -358,6 +358,9 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #viewer-settings button#settings-version:hover { color: var(--text); }
 #update-notice { position: fixed; bottom: 16px; right: 16px; z-index: 100; max-width: min(320px, calc(100vw - 32px)); padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 22px #0006; }
 #update-notice-status { margin: 0 0 10px; }
+#update-notice { transition: opacity 220ms ease; }
+#update-notice.is-fading { opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { #update-notice { transition: none; } }
 .update-notice-actions { display: flex; justify-content: flex-end; gap: 6px; }
 #open-viewer-settings[data-update-available] { position: relative; }
 #open-viewer-settings[data-update-available]::after { content: ""; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
