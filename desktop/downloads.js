@@ -54,7 +54,7 @@ async function refresh(message, preserveStatus = false) {
     if (ticket !== revision) return;
     const changed = JSON.stringify(all) !== JSON.stringify(items);
     all = items;
-    if (changed) table.setItems(items, true);
+    if (changed) table.setItems(items, true, !companion);
     if (!preserveStatus || (changed && !busy)) {
       status.textContent = message || (companion
         ? (items.length ? items.length + " cached studies" : "No Companion studies are cached yet.")

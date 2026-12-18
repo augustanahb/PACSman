@@ -10,6 +10,9 @@
 .search-window #status:empty { display: none; }
 .search-results { height: 100%; overflow: auto; }
 .search-window #studies th { position: sticky; top: 0; background: var(--control); }
+.search-window #studies th button { width: 100%; text-align: left; border: 0; background: transparent; }
+.search-window #studies th[aria-sort="ascending"] button::after { content: " ▲"; }
+.search-window #studies th[aria-sort="descending"] button::after { content: " ▼"; }
 .search-window #pacs-transfer { position: static; width: auto; margin-top: .65rem; box-shadow: none; }
 
 .search-window .modality-options { gap: .45rem; }

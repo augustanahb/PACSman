@@ -60,6 +60,7 @@ const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), action => {
   } else retrieveSelected(action);
 });
 const searchResults = createStudyTable(studies, studyColumns(), {
+  sortable: true,
   openSelection: true,
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {
@@ -156,7 +157,6 @@ byId("search").addEventListener("submit", async (event) => {
 async function queueManagedDownload(selected) {
   if (!selected.length) return;
   const columns = studyColumns();
-  const studyDate = columns.find(([key]) => key === "date")[2];
   function patientName(entry) {
     const name = studyField(entry, "00100010");
     const [family, ...given] = String(name.Alphabetic ?? name).split("^").map(part => part.trim());

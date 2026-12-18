@@ -4,9 +4,20 @@ function studyField(study, tag) {
   return study[tag]?.Value?.[0] ?? "";
 }
 
+function studyDate(study) {
+  return String(studyField(study, "00080020")).replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3");
+}
+
+function studyDateTime(study) {
+  const date = studyDate(study);
+  const time = String(studyField(study, "00080030"));
+  const match = /^(\d{2})(?:(\d{2})(?:(\d{2})(\.\d+)?)?)?$/.exec(time);
+  return date && match ? date + " " + match.slice(1, 4).filter(Boolean).join(":") + (match[4] || "") : date;
+}
+
 function studyColumns(includeDownloadDetails = false) {
   const columns = [
-    ["date", "Study date", study => String(studyField(study, "00080020")).replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3")],
+    ["date", "Study date", studyDateTime],
     ["patient", "Patient name", study => {
       const name = studyField(study, "00100010");
       return String(name.Alphabetic ?? name).replaceAll("^", " ").trim();
@@ -23,7 +34,7 @@ function studyColumns(includeDownloadDetails = false) {
   return columns;
 }
 
-function createStudyTable(table, columns, { reorder = false, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false } = {}) {
+function createStudyTable(table, columns, { reorder = false, sortable = reorder, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false } = {}) {
   const header = table.tHead.rows[0];
   const body = table.tBodies[0];
   const selected = new Set();
@@ -35,6 +46,13 @@ function createStudyTable(table, columns, { reorder = false, filters = false, dr
   let selectionDrag;
   let suppressDragClick = false;
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  function sortItems() {
+    const read = columns.find(([id]) => id === sort.id)[2];
+    const compare = sort.id === "date"
+      ? (a, b) => (a > b) - (a < b)
+      : (a, b) => collator.compare(a, b);
+    items.sort((a, b) => sort.direction * compare(read(a), read(b)));
+  }
   const filterRow = filters ? table.tHead.insertRow() : null;
   const filterCells = new Map();
   if (filterRow) {
@@ -113,18 +131,18 @@ function createStudyTable(table, columns, { reorder = false, filters = false, dr
 
   function render() {
     header.replaceChildren();
-    columns.forEach(([id, label, read], index) => {
+    columns.forEach(([id, label], index) => {
       const cell = document.createElement("th");
       cell.scope = "col";
-      if (!reorder) { cell.textContent = label; header.append(cell); return; }
-      cell.draggable = true;
+      if (!sortable) { cell.textContent = label; header.append(cell); return; }
+      cell.draggable = reorder;
       if (sort?.id === id) cell.setAttribute("aria-sort", sort.direction > 0 ? "ascending" : "descending");
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = label;
       button.onclick = () => {
         sort = { id, direction: sort?.id === id ? -sort.direction : 1 };
-        items.sort((a, b) => sort.direction * collator.compare(read(a), read(b)));
+        sortItems();
         render();
         header.cells[index].querySelector("button").focus();
       };
@@ -263,7 +281,7 @@ function createStudyTable(table, columns, { reorder = false, filters = false, dr
   }
   return {
     selection,
-    setItems(next, preserve = false) {
+    setItems(next, preserve = false, keepOrder = preserve) {
       if (preserve) {
         const remaining = new Map(next.map(item => [key(item), item]));
         items = items.flatMap(item => {
@@ -272,11 +290,13 @@ function createStudyTable(table, columns, { reorder = false, filters = false, dr
           if (!newest) selected.delete(id);
           return newest ? [newest] : [];
         }).concat([...remaining.values()]);
+        if (!keepOrder) items = [...next];
       } else {
         items = [...next];
         selected.clear();
         anchor = undefined;
       }
+      if (sort) sortItems();
       render();
     },
     deselect(item) {
