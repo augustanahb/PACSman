@@ -1343,29 +1343,47 @@ function start() {
     }
   }
 
-  const sidebarTransfer = byId("sidebar-transfer");
-  sidebarTransfer.onclick = () => openDesktopPanel(window.pacsmanDesktop.showDownloads);
-  const sidebarTransferBar = sidebarTransfer.querySelector("progress");
+  const sidebarTransfers = byId("sidebar-transfers");
+  const sidebarTransferRows = [byId("sidebar-transfer")];
+  sidebarTransfers.onclick = event => {
+    if (event.target.closest(".sidebar-transfer")) openDesktopPanel(window.pacsmanDesktop.showDownloads);
+  };
   let sidebarTransferTimer;
-  function showSidebarTransfer({ message, detail, completed, total, finished, patient = "", state = "" }) {
+  function showSidebarTransfers(transfers) {
     clearTimeout(sidebarTransferTimer);
-    byId("sidebar-transfer-message").textContent = message;
-    byId("sidebar-transfer-message").title = message;
-    byId("sidebar-transfer-patient").textContent = patient;
-    byId("sidebar-transfer-patient").title = patient;
-    byId("sidebar-transfer-state").textContent = state;
-    const knownTotal = total > 0 && total >= (completed ?? 0);
-    byId("sidebar-transfer-count").textContent = completed == null || finished
-      ? "" : knownTotal ? `${completed}/${total}` : `${completed} received`;
-    byId("sidebar-transfer-detail").textContent = detail;
-    byId("sidebar-transfer-detail").title = detail;
-    sidebarTransfer.hidden = false;
-    sidebarTransferBar.hidden = Boolean(finished);
-    if (knownTotal && completed != null) {
-      sidebarTransferBar.max = total;
-      sidebarTransferBar.value = completed;
-    } else sidebarTransferBar.removeAttribute("value");
-    if (finished) sidebarTransferTimer = setTimeout(() => { sidebarTransfer.hidden = true; }, 3500);
+    while (sidebarTransferRows.length < transfers.length) {
+      const row = sidebarTransferRows[0].cloneNode(true);
+      row.removeAttribute("id");
+      for (const field of row.querySelectorAll("[id]")) field.removeAttribute("id");
+      sidebarTransferRows.push(row);
+      sidebarTransfers.append(row);
+    }
+    sidebarTransferRows.forEach((row, index) => {
+      const transfer = transfers[index];
+      row.hidden = !transfer;
+      if (!transfer) return;
+      const { message, detail, completed, total, finished, patient = "", state = "" } = transfer;
+      const knownTotal = total > 0 && total >= (completed ?? 0);
+      const count = completed == null || finished ? "" : knownTotal ? `${completed}/${total}` : `${completed} received`;
+      for (const [field, value] of Object.entries({ message, detail, patient, state, count })) {
+        const element = row.querySelector(`.sidebar-transfer-${field}`);
+        if (element.textContent !== (value ?? "")) element.textContent = value ?? "";
+        if (field === "message" || field === "detail" || field === "patient") element.title = value ?? "";
+      }
+      const bar = row.querySelector("progress");
+      bar.hidden = Boolean(finished);
+      if (knownTotal && completed != null) {
+        bar.max = total;
+        bar.value = completed;
+      } else bar.removeAttribute("value");
+    });
+    sidebarTransfers.hidden = false;
+    if (transfers.every(transfer => transfer.finished)) {
+      sidebarTransferTimer = setTimeout(() => { sidebarTransfers.hidden = true; }, 3500);
+    }
+  }
+  function showSidebarTransfer(transfer) {
+    showSidebarTransfers([transfer]);
   }
   let monitoringDownloads = false;
   async function monitorDownloads() {
@@ -1385,13 +1403,13 @@ function start() {
           });
           break;
         }
-        showSidebarTransfer({
-          message: current.name,
-          patient: [current.patient_name, current.patient_id].filter(Boolean).join(" "),
-          state: current.state === "running" ? "Downloading" : current.state,
-          detail: [current.date, running.length > 1 && `${running.length} active downloads`].filter(Boolean).join(" · "),
-          completed: current.completed, total: current.total, finished: false,
-        });
+        showSidebarTransfers((running.length ? running.slice(0, 4) : [current]).map(job => ({
+          message: job.name,
+          patient: [job.patient_name, job.patient_id].filter(Boolean).join(" "),
+          state: job.state === "running" ? "Downloading" : job.state,
+          detail: job.date,
+          completed: job.completed, total: job.total, finished: false,
+        })));
         await new Promise(resolve => setTimeout(resolve, 750));
       }
     } catch (error) {

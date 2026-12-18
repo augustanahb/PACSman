@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/png" href="./desktop/icons/pacsman.png">
-<link rel="stylesheet" href="./style.css?v=0.2.28">
+<link rel="stylesheet" href="./style.css?v=0.2.29">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
 <script defer src="./zip.js"></script>
-<script defer src="./local-import.js?v=0.2.28"></script>
+<script defer src="./local-import.js?v=0.2.29"></script>
 <script defer src="./mpr.js?v=full-resolution"></script>
 <script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
 <script defer src="./viewer-preferences.js?v=0.2.14"></script>
@@ -200,7 +200,7 @@
         </div>
       </details>
       <details id="portable-update-settings" hidden>
-        <summary>Updates</summary>
+        <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M5.8 8a7 7 0 0 1 11.6-2.3L20 8m-16 8 2.6 2.3A7 7 0 0 0 18.2 16"/></svg>Updates</summary>
         <div class="settings-fields">
           <div class="settings-performance-actions">
             <button type="button" id="download-portable-update">Download incremental update</button>
@@ -261,16 +261,18 @@
 <ul id="series-list" aria-label="DICOM series"></ul>
 <select id="series" hidden></select>
 </div>
-<button type="button" id="sidebar-transfer" aria-label="Open Downloads" title="Open Downloads" hidden>
-  <strong id="sidebar-transfer-patient"></strong>
-  <span id="sidebar-transfer-message" role="status"></span>
-  <span id="sidebar-transfer-detail"></span>
+<div id="sidebar-transfers" hidden>
+<button type="button" id="sidebar-transfer" class="sidebar-transfer" aria-label="Open Downloads" title="Open Downloads">
+  <strong id="sidebar-transfer-patient" class="sidebar-transfer-patient"></strong>
+  <span id="sidebar-transfer-message" class="sidebar-transfer-message" role="status"></span>
+  <span id="sidebar-transfer-detail" class="sidebar-transfer-detail"></span>
   <progress aria-label="PACS download progress"></progress>
   <span class="sidebar-transfer-row">
-    <span id="sidebar-transfer-state"></span>
-    <span id="sidebar-transfer-count"></span>
+    <span id="sidebar-transfer-state" class="sidebar-transfer-state"></span>
+    <span id="sidebar-transfer-count" class="sidebar-transfer-count"></span>
   </span>
 </button>
+</div>
 <p id="import-status" role="status"></p>
 <p id="alignment-status" role="status"></p>
 <button id="download-3d-log" type="button" hidden>Download 3D log</button>
