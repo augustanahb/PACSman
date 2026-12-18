@@ -66,42 +66,17 @@ def set_start_on_login(enabled):
             pass
 
 
-def recent_studies(gateway, server, count, older_items, cached_ids):
+def recent_studies(gateway, server, count):
     today = date.today()
-    upper = f"{today:%Y%m%d}"
+    yesterday = today - timedelta(days=1)
+    period = f"{yesterday:%Y%m%d}-{today:%Y%m%d}"
     studies = {}
-    recent_ids = set()
-    backfill_error = None
-    for days in (1, 7, 31, 90, 365, None):
-        lower = today - timedelta(days=days) if days is not None else None
-        period = f"{lower:%Y%m%d}-{upper}" if lower else f"-{upper}"
-        try:
-            for modality in ("CT", "MR"):
-                for item in gateway.query({"ModalitiesInStudy": modality, "StudyDate": period},
-                                          count, server, newest=True):
-                    study = gateway.uid(tag(item, "0020000D"))
-                    studies.setdefault(study, item)
-        except gateway.Problem as error:
-            if days == 1:
-                raise
-            backfill_error = str(error)
-            break
-        if days == 1:
-            recent_ids = set(studies)
-            if recent_ids - cached_ids:
-                break
-        if len(studies) >= count or lower is None:
-            break
-        if days == 7 and older_items:
-            older = {tag(item, "0020000D"): item for item in older_items
-                     if tag(item, "00080020") < f"{lower:%Y%m%d}"}
-            if len(studies) + len(older) >= count:
-                studies = {**older, **studies}
-                break
-        upper = f"{lower - timedelta(days=1):%Y%m%d}"
-    order = sorted(studies, key=lambda uid: (gateway.study_order(studies[uid]), uid), reverse=True)
-    complete = not (recent_ids - cached_ids or backfill_error)
-    return order[:count], studies, complete, recent_ids, backfill_error
+    for modality in ("CT", "MR"):
+        for item in gateway.query({"ModalitiesInStudy": modality, "StudyDate": period},
+                                  count, server, newest=True):
+            if f"{yesterday:%Y%m%d}" <= tag(item, "00080020") <= f"{today:%Y%m%d}":
+                studies[gateway.uid(tag(item, "0020000D"))] = item
+    return studies
 
 
 def tree_bytes(directory):
@@ -161,40 +136,19 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
             patient.rmdir()
 
     queue_file = active_root / "queue.json"
-    previous = {}
-    try:
-        previous = json.loads(queue_file.read_text(encoding="utf-8"))
-        if not isinstance(previous, dict):
-            previous = {}
-    except (OSError, ValueError):
-        pass
-    full_scan = previous.get("full_scan", 0)
-    prior_entries = previous.get("entries", [])
-    prior_items = {entry["study"]: entry["item"] for entry in prior_entries
-                   if isinstance(entry, dict) and isinstance(entry.get("study"), str)
-                   and isinstance(entry.get("item"), dict)}
-    older_items = []
-    if (isinstance(full_scan, (int, float)) and 0 <= time.time() - full_scan < 86400
-            and previous.get("capacity") == settings["count"]):
-        older_items = list(prior_items.values())
-    status("Checking for CT and MR studies")
-    order, items, complete, recent_ids, backfill_error = recent_studies(
-        gateway, server, settings["count"], older_items,
-        {study for path, (study, cache, _) in cached.items()
-         if path not in empty and cache == active_root.name},
-    )
+    status("Checking CT and MR studies from the last two days")
+    items = recent_studies(gateway, server, settings["count"])
     if interrupted():
         return
-    eligible = set(order) if complete else recent_ids
-    if not complete:
-        for directory, (study, cache, _) in cached.items():
-            if study in items or cache != active_root.name:
-                continue
-            summary = gateway.cache_download_summary(directory, study, cache) or {}
-            items[study] = {**summary, "0020000D": {"Value": [study]}}
-        items = {**prior_items, **items}
-        order = sorted(items, key=lambda uid: (gateway.study_order(items[uid]), uid),
-                       reverse=True)[:settings["count"]]
+    eligible = set(items)
+    # Keep older completed studies in the rolling cache, without requesting them again.
+    for directory, (study, cache, _) in cached.items():
+        if directory in empty or study in items or cache != active_root.name:
+            continue
+        summary = gateway.cache_download_summary(directory, study, cache) or {}
+        items[study] = {**summary, "0020000D": {"Value": [study]}}
+    order = sorted(items, key=lambda uid: (gateway.study_order(items[uid]), uid),
+                   reverse=True)[:settings["count"]]
     wanted = {uid: index for index, uid in enumerate(order)}
     existing = set()
     for directory, (study, cache, _) in list(cached.items()):
@@ -214,8 +168,6 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
         "item": {key: items[study][key] for key in ("0020000D", "00080020", "00080030", "00100010", "00100020", "00081030")
                  if key in items[study]},
     } for study in order}
-    if complete and not older_items:
-        full_scan = time.time()
 
     def save_queue():
         for study, entry in queue.items():
@@ -225,7 +177,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
             elif entry["state"] == "cached":
                 entry["state"] = "missing"
         temporary = queue_file.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"full_scan": full_scan, "capacity": settings["count"],
+        temporary.write_text(json.dumps({"capacity": settings["count"],
                                          "entries": list(queue.values())}), encoding="utf-8")
         temporary.replace(queue_file)
 
@@ -342,8 +294,6 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
     detail = f" · {failures} could not be downloaded" if failures else ""
     if storage_blocked:
         detail += f" · {storage_blocked} did not fit storage limit"
-    if backfill_error:
-        detail += f" · Older studies unavailable: {backfill_error}"
     status(f"Idle · {len(cached)} studies ready{detail}")
 
 
