@@ -61,6 +61,7 @@ const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), action => {
 });
 const searchResults = createStudyTable(studies, studyColumns(), {
   sortable: true,
+  defaultSort: { id: "date", direction: -1 },
   openSelection: true,
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {

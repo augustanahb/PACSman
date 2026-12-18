@@ -34,14 +34,14 @@ function studyColumns(includeDownloadDetails = false) {
   return columns;
 }
 
-function createStudyTable(table, columns, { reorder = false, sortable = reorder, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false } = {}) {
+function createStudyTable(table, columns, { reorder = false, sortable = reorder, defaultSort, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false } = {}) {
   const header = table.tHead.rows[0];
   const body = table.tBodies[0];
   const selected = new Set();
   const key = item => item.study + "|" + (item.cache ?? item.server ?? "");
   let items = [];
   let anchor;
-  let sort;
+  let sort = defaultSort;
   let dragged;
   let selectionDrag;
   let suppressDragClick = false;
@@ -295,6 +295,7 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
         items = [...next];
         selected.clear();
         anchor = undefined;
+        sort = defaultSort;
       }
       if (sort) sortItems();
       render();
