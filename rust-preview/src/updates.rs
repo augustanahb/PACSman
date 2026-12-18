@@ -232,7 +232,7 @@ pub fn run_helper() -> bool {
     let Some(update) = arguments.next().map(PathBuf::from) else { return true };
     let result = wait_for_exit(pid).and_then(|()| {
         let result = if installed(&original) {
-            Command::new(update).args(["/P", "/UPDATE", "/R"]).status().and_then(|status| {
+            Command::new(update).args(["/S", "/UPDATE", "/R"]).status().and_then(|status| {
                 if status.success() { Ok(()) } else { Err(io::Error::other(format!("Installer exited with {status}."))) }
             })
         } else {

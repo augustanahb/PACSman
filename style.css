@@ -354,7 +354,8 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #viewer-settings .settings-actions { display: flex; justify-content: flex-end; gap: 4px; margin-top: 6px; }
 #viewer-settings .settings-build { display: flex; align-items: center; gap: 5px; margin-inline-end: auto; }
 #settings-version { color: var(--muted); font-size: 11px; white-space: nowrap; }
-#viewer-settings #check-for-update { font-size: 10px; }
+#viewer-settings button#settings-version { background: transparent; border-color: transparent; padding-inline: 0; text-decoration: underline; text-underline-offset: 3px; }
+#viewer-settings button#settings-version:hover { color: var(--text); }
 #update-notice { position: fixed; bottom: 16px; right: 16px; z-index: 100; max-width: min(320px, calc(100vw - 32px)); padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 22px #0006; }
 #update-notice-status { margin: 0 0 10px; }
 .update-notice-actions { display: flex; justify-content: flex-end; gap: 6px; }

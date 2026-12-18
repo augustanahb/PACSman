@@ -4978,23 +4978,22 @@ function start() {
   if (window.pacsmanDesktop?.portableUpdate) {
     byId("portable-update-settings").hidden = false;
     const status = byId("portable-update-status");
-    const download = byId("download-portable-update");
     const notice = byId("update-notice");
     const noticeStatus = byId("update-notice-status");
     const now = byId("update-now");
     const later = byId("update-later");
-    const check = byId("check-for-update");
+    const check = document.createElement("button");
     let updating = false;
     async function applyUpdate() {
       if (updating) return;
-      updating = download.disabled = now.disabled = true;
+      updating = now.disabled = later.disabled = true;
       status.textContent = noticeStatus.textContent = "Downloading the signed update. PACSman will restart when it is ready.";
       try {
         await window.pacsmanDesktop.portableUpdate(false);
       } catch (error) {
         status.textContent = noticeStatus.textContent = error.message;
       } finally {
-        updating = download.disabled = now.disabled = false;
+        updating = now.disabled = later.disabled = false;
       }
     }
     async function checkForUpdate(manual = false) {
@@ -5025,12 +5024,16 @@ function start() {
         check.disabled = false;
       }
     }
-    download.onclick = applyUpdate;
     now.onclick = applyUpdate;
     later.onclick = () => { notice.hidden = true; };
-    if (window.pacsmanDesktop.checkUpdate) {
-      check.hidden = false;
+    if (version && window.pacsmanDesktop.checkUpdate) {
+      check.id = "settings-version";
+      check.type = "button";
+      check.textContent = `v${version}`;
+      check.title = "Check for updates";
+      check.setAttribute("aria-label", `Version ${version}. Check for updates`);
       check.onclick = () => checkForUpdate(true);
+      byId("settings-version").replaceWith(check);
       void checkForUpdate();
     }
     byId("download-full-exe").onclick = () => window.pacsmanDesktop.portableUpdate(true)
