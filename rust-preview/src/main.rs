@@ -84,13 +84,35 @@ fn restore_viewer_position(window: &WebviewWindow) -> bool {
 fn remember_viewer_position(window: &WebviewWindow, persist: bool) {
     let maximized = window.is_maximized().unwrap_or(false);
     let minimized = window.is_minimized().unwrap_or(false);
-    let normal = if !maximized && !minimized {
+    let mut normal = if !maximized && !minimized {
         window.outer_position().ok().zip(window.inner_size().ok()).map(|(point, size)| ViewerPosition {
             x: point.x, y: point.y, width: size.width, height: size.height, maximized,
         })
     } else {
         None
     };
+    #[cfg(windows)]
+    if maximized {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
+        if let (Ok(handle), Ok(Some(monitor))) = (window.hwnd(), window.current_monitor()) {
+            let mut placement = WINDOWPLACEMENT::default();
+            placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            if unsafe { GetWindowPlacement(HWND(handle.0), &mut placement) }.is_ok() {
+                // Windows reports the restored bounds in workspace coordinates.
+                let rectangle = placement.rcNormalPosition;
+                let work = monitor.work_area().position;
+                let screen = monitor.position();
+                normal = Some(ViewerPosition {
+                    x: rectangle.left + (work.x - screen.x),
+                    y: rectangle.top + (work.y - screen.y),
+                    width: (rectangle.right - rectangle.left).max(1) as u32,
+                    height: (rectangle.bottom - rectangle.top).max(1) as u32,
+                    maximized,
+                });
+            }
+        }
+    }
     let state = window.app_handle().state::<LastViewerPosition>();
     let Ok(mut position) = state.0.lock() else { return };
     if let Some(normal) = normal {
