@@ -38,6 +38,6 @@ footer { border-top: 1px solid #393939; padding: .55rem 1rem; min-height: 2.3rem
 .downloads-context-menu button { padding: .28rem .45rem; min-height: 22px; text-align: left; border-color: transparent; background: transparent; }
 .downloads-context-menu button:hover, .downloads-context-menu button:focus-visible { background: #282828; }
 
-[role="toolbar"] button { display: inline-flex; align-items: center; gap: .3rem; }
+[role="toolbar"] button:not([hidden]) { display: inline-flex; align-items: center; gap: .3rem; }
 [role="toolbar"] svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 .downloads-context-menu hr { border: 0; border-top: 1px solid #383838; width: 100%; margin: .2rem 0; }
