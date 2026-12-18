@@ -1,6 +1,6 @@
 "use strict";
 
-function createOtherStudies(desktop, onStatus) {
+function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
   const panel = document.getElementById("other-studies");
   const list = panel.querySelector("ul");
   const menu = document.getElementById("other-studies-menu");
@@ -36,22 +36,49 @@ function createOtherStudies(desktop, onStatus) {
     if (!entry || busy) return;
     busy = true;
     const { study, patient, server } = entry;
+    const progress = { message: entry.title, patient: entry.name, detail: entry.date, state: "Opening" };
     try {
       if (action === "download") {
         await jsonRequest("/api/download-jobs", post({ server, studies: [{
           study, patient, name: entry.title, patient_name: entry.name, date: entry.date,
         }] }));
+        void monitorDownloads();
         onStatus("Study queued for download.");
         return;
       }
       onStatus("Opening study…");
+      showTransfer(progress);
       const response = await desktop.request("/api/retrieve", post({ server, temporary: true, studies: [{ study, patient }] }));
       if (!response.ok) throw Error((await response.json()).error || "Could not retrieve the study.");
-      const events = (await response.text()).trim().split("\n").map(line => JSON.parse(line));
-      const result = events.find(event => Number.isInteger(event.instances) && event.cache);
-      if (!result || !events.some(event => event.finished)) {
-        throw Error(events.find(event => event.error)?.error || "The study transfer did not finish.");
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffered = "", result, finished = false, failure;
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const lines = (buffered + value).split("\n");
+          buffered = lines.pop();
+          for (const line of lines) {
+            if (!line) continue;
+            const event = JSON.parse(line);
+            if (event.started) progress.state = "Downloading";
+            if (event.phase === "cached") progress.state = "Opening cached study";
+            if (Number.isInteger(event.completed)) progress.completed = event.completed;
+            if (Number.isInteger(event.received_instances)) progress.completed = event.received_instances;
+            if (event.total > 0) progress.total = event.total;
+            if (Number.isInteger(event.instances) && event.cache) result = event;
+            if (event.error) failure = event.error;
+            if (event.finished) finished = true;
+            showTransfer(progress);
+          }
+        }
+      } finally {
+        reader.releaseLock();
       }
+      if (!result || !finished) {
+        throw Error(failure || "The study transfer did not finish.");
+      }
+      showTransfer({ ...progress, state: "Ready", finished: true });
       const ready = [{ study, cache: result.cache }];
       if (action === "export") {
         onStatus(exportStatus(await desktop.exportStudies(ready, options.zip, options.format), options.format));
@@ -60,6 +87,7 @@ function createOtherStudies(desktop, onStatus) {
         onStatus("");
       }
     } catch (error) {
+      if (action !== "download") showTransfer({ ...progress, state: "Failed", finished: true });
       onStatus(error.message);
     } finally {
       busy = false;

@@ -732,7 +732,8 @@ function start() {
 
   const seriesList = byId("series-list");
   const otherStudies = window.pacsmanDesktop?.managedDownloads && typeof createOtherStudies === "function"
-    ? createOtherStudies(window.pacsmanDesktop, text => { imageStatus.textContent = text; }) : null;
+    ? createOtherStudies(window.pacsmanDesktop, text => { imageStatus.textContent = text; },
+      showSidebarTransfer, monitorDownloads) : null;
   const seriesSidebar = seriesList.parentElement;
   const compareSeries = byId("compare-series");
   const comparisonSelection = new Set();
