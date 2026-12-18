@@ -356,13 +356,13 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #settings-version { color: var(--muted); font-size: 11px; white-space: nowrap; }
 #viewer-settings button#settings-version { background: transparent; border-color: transparent; padding-inline: 0; text-decoration: underline; text-underline-offset: 3px; }
 #viewer-settings button#settings-version:hover { color: var(--text); }
-#update-notice { position: fixed; bottom: 16px; right: 16px; z-index: 100; max-width: min(272px, calc(100vw - 32px)); padding: 8px 10px; font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 22px #0006; }
-#update-notice-status { margin: 0 0 6px; line-height: 1.35; }
+#update-notice { position: fixed; bottom: 16px; right: 16px; z-index: 100; max-width: min(272px, calc(100vw - 32px)); padding: 8px 10px; font-size: 12px; box-sizing: border-box; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 22px #0006; }
+#update-notice-status { margin: 0 0 6px; line-height: 1.35; overflow-wrap: anywhere; }
 #update-notice { transition: opacity 220ms ease; }
 #update-notice.is-fading { opacity: 0; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { #update-notice { transition: none; } }
-.update-notice-actions { display: flex; justify-content: flex-end; gap: 4px; }
-.update-notice-actions button { min-height: 24px; padding: 2px 7px; font-size: inherit; }
+.update-notice-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.update-notice-actions button { min-height: 24px; padding: 2px 7px; font-size: inherit; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 #open-viewer-settings[data-update-available] { position: relative; }
 #open-viewer-settings[data-update-available]::after { content: ""; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 #viewer-settings .settings-actions [data-cancel] { color: var(--text); background: transparent; border-color: transparent; }
