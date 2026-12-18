@@ -279,6 +279,12 @@ function makeObliqueMpr(volume, point) {
   };
 }
 
+function interpolateObliqueSlice(p, offset, nx, ny, fx, fy) {
+  const a = p[offset] + fx * (p[offset + nx] - p[offset]);
+  const b = p[offset + ny] + fx * (p[offset + ny + nx] - p[offset + ny]);
+  return a + fy * (b - a);
+}
+
 function obliqueMprImage(volume, frame, plane, revision, preview = false) {
   const { slices, min, max, reference, geometry, depth } = volume;
   const { rows, cols, spacing, dz } = geometry;
@@ -309,14 +315,14 @@ function obliqueMprImage(volume, frame, plane, revision, preview = false) {
       const offset = iy * cols + ix;
       const nx = ix < cols - 1 ? 1 : 0;
       const ny = iy < rows - 1 ? cols : 0;
-      const sample = slice => {
-        const p = slice.pixels;
-        const a = p[offset] + fx * (p[offset + nx] - p[offset]);
-        const b = p[offset + ny] + fx * (p[offset + ny + nx] - p[offset + ny]);
-        return (a + fy * (b - a)) * slice.slope + slice.intercept;
-      };
-      const a = sample(slices[iz]);
-      const value = fz ? a + fz * (sample(slices[iz + 1]) - a) : a;
+      const first = slices[iz];
+      const a = interpolateObliqueSlice(first.pixels, offset, nx, ny, fx, fy) * first.slope + first.intercept;
+      let value = a;
+      if (fz) {
+        const second = slices[iz + 1];
+        const b = interpolateObliqueSlice(second.pixels, offset, nx, ny, fx, fy) * second.slope + second.intercept;
+        value = a + fz * (b - a);
+      }
       data[row * width + col] = Math.max(0, Math.min(65535, Math.round((value - min) / slope)));
     }
   }

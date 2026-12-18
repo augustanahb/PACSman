@@ -2564,7 +2564,7 @@ function start() {
       synced: syncScroll.getAttribute("aria-pressed") === "true" });
     if (column.oblique) {
       const spacing = Math.abs(planeCoordinate(state)[1]);
-      moveComparisonOblique(column, column.oblique.views[state.view].n.map(value => value * spacing * delta));
+      moveComparisonOblique(column, column.oblique.views[state.view].n.map(value => value * spacing * delta), false, true);
       return;
     }
     const previous = state.index;
@@ -2635,10 +2635,18 @@ function start() {
       y: view.y + mprDot(axis, view.v) / view.sy }];
   }
 
-  function renderComparisonOblique(column, preview = false) {
+  function renderComparisonOblique(column, preview = false, changedPlanes) {
+    if (column.obliqueScroll) {
+      cancelAnimationFrame(column.obliqueScroll.id);
+      column.obliqueScroll = undefined;
+    }
     const revision = ++obliqueRevision;
     for (const state of column.states) {
       if (state.surface.closest(".pane").hidden) continue;
+      if (changedPlanes && !changedPlanes.has(state.view) && !core.getImage(state.surface)?.previewGeometry) {
+        drawMeasurements(state.surface);
+        continue;
+      }
       const image = obliqueMprImage(column.volume, column.oblique, state.view, revision, preview);
       const settings = comparisonSliceViewport(state.surface, image);
       if (settings) {
@@ -2662,18 +2670,35 @@ function start() {
     scheduleComparisonCuts(column, 0);
   }
 
-  function moveComparisonOblique(column, delta, preview = false) {
+  function moveComparisonOblique(column, delta, preview = false, scrolling = false) {
     const frame = column.oblique;
     const { cols, rows, spacing, dz } = column.volume.geometry;
     const limits = [(cols - 1) * spacing[1], (rows - 1) * spacing[0], (column.volume.depth - 1) * dz];
     const next = frame.pivot.map((value, i) => Math.max(0, Math.min(limits[i], value + delta[i])));
     const shift = next.map((value, i) => value - frame.pivot[i]);
+    if (scrolling && Math.hypot(...shift) < .001) return;
     frame.pivot = next;
     for (const view of Object.values(frame.views)) {
       view.x += mprDot(shift, view.h) / view.sx;
       view.y += mprDot(shift, view.v) / view.sy;
     }
-    renderComparisonOblique(column, preview);
+    if (!scrolling) {
+      renderComparisonOblique(column, preview);
+      return;
+    }
+    if (!column.obliqueScroll) {
+      const planes = new Set();
+      const id = requestAnimationFrame(() => {
+        column.obliqueScroll = undefined;
+        if (column.oblique === frame && comparison?.columns.includes(column)) {
+          renderComparisonOblique(column, false, planes);
+        }
+      });
+      column.obliqueScroll = { id, planes };
+    }
+    for (const [plane, view] of Object.entries(frame.views)) {
+      if (Math.abs(mprDot(shift, view.n)) > 1e-6) column.obliqueScroll.planes.add(plane);
+    }
   }
 
   function hitComparisonGuide(event, surface) {
@@ -4377,7 +4402,6 @@ function start() {
     for (const [surface, job] of obliqueScrollJobs) {
       if (surface.closest(".pane").dataset.plane === except) continue;
       cancelAnimationFrame(job.frame);
-      clearTimeout(job.refine);
       obliqueScrollJobs.delete(surface);
     }
     obliqueRevision++;
@@ -4408,26 +4432,20 @@ function start() {
 
   function scheduleObliqueScroll(surface) {
     const old = obliqueScrollJobs.get(surface);
-    cancelAnimationFrame(old?.frame);
-    clearTimeout(old?.refine);
+    if (old) return;
     const frame = oblique;
     const plane = surface.closest(".pane").dataset.plane;
     const revision = ++obliqueRevision;
     const job = {};
     obliqueScrollJobs.set(surface, job);
     // Moving along this plane's normal only changes its cut. The other planes keep their pixels.
-    const draw = (preview, redrawReferences) => {
-      if (oblique !== frame || !volume || obliqueScrollJobs.get(surface) !== job) return;
-      const id = revision + (preview ? "-preview" : "-full");
-      displayOblique(surface, frame, plane, id, preview);
-      if (redrawReferences) mprSurfaces.forEach(drawMeasurements);
-      else drawMeasurements(surface);
-    };
-    job.frame = requestAnimationFrame(() => draw(true, true));
-    job.refine = setTimeout(() => {
-      draw(false, false);
-      if (obliqueScrollJobs.get(surface) === job) obliqueScrollJobs.delete(surface);
-    }, 100);
+    job.frame = requestAnimationFrame(() => {
+      if (obliqueScrollJobs.get(surface) !== job) return;
+      obliqueScrollJobs.delete(surface);
+      if (oblique !== frame || !volume) return;
+      displayOblique(surface, frame, plane, revision, false);
+      mprSurfaces.forEach(drawMeasurements);
+    });
   }
 
   function rotationAngle(event, surface, view) {
