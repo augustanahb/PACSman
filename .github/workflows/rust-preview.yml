@@ -53,8 +53,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           New-Item -ItemType Directory rust-dist | Out-Null
-          $version = (Get-Content rust-preview/tauri.conf.json -Raw | ConvertFrom-Json).version
-          Copy-Item rust-preview/target/x86_64-pc-windows-msvc/release/pacsman-rust-preview.exe "rust-dist/PACSman-$version-Windows-x64-Portable.exe"
+          Copy-Item rust-preview/target/x86_64-pc-windows-msvc/release/pacsman-rust-preview.exe "rust-dist/PACSman-Windows-x64-Portable.exe"
       - name: Build the Mac disk image
         if: runner.os == 'macOS'
         working-directory: rust-preview
@@ -63,6 +62,32 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: rust-preview
         run: npx --yes --package @tauri-apps/cli@2.13.0 tauri bundle --bundles nsis --target x86_64-pc-windows-msvc
+      - name: Verify Windows setup upgrade from 0.2.30
+        if: runner.os == 'Windows'
+        run: |
+          $version = (Get-Content rust-preview/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($version -ne '0.2.31') { exit 0 }
+          $seed = Join-Path $env:RUNNER_TEMP 'previous-pacsman-setup.exe'
+          $location = Join-Path $env:RUNNER_TEMP 'PACSmanInstallProbe'
+          $setup = Get-ChildItem rust-preview/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Invoke-WebRequest 'https://github.com/augustanahb/PACSman/releases/download/v0.2.30/PACSman-Windows-x64-Setup.exe' -OutFile $seed
+          function Invoke-ProbeSetup([string]$Path, [string[]]$Flags) {
+            $start = [Diagnostics.ProcessStartInfo]::new($Path)
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            foreach ($flag in $Flags) { $start.ArgumentList.Add($flag) }
+            $process = [Diagnostics.Process]::Start($start)
+            if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) { throw "Setup failed: $Path" }
+          }
+          Invoke-ProbeSetup $seed @('/S', "/D=$location")
+          $original = Join-Path $location 'pacsman-rust-preview.exe'
+          if ((Get-Item -LiteralPath $original).VersionInfo.ProductVersion -ne '0.2.30') { throw 'Initial install did not finish' }
+          Invoke-ProbeSetup $setup.FullName @('/S', '/UPDATE', '/R', "/D=$location")
+          if ((Get-Item -LiteralPath $original).VersionInfo.ProductVersion -ne $version) { throw 'Installed EXE was not upgraded' }
+          $reopened = Get-Process -Name 'pacsman-rust-preview' -ErrorAction SilentlyContinue | Where-Object Path -eq $original
+          if (!$reopened) { throw 'The updated viewer did not reopen' }
+          $reopened | Stop-Process
+          Write-Output "Windows Setup installed 0.2.30, upgraded it to $version, and reopened the viewer."
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows'
         with:
