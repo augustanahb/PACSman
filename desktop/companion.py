@@ -54,26 +54,36 @@ def set_start_on_login(enabled):
             pass
 
 
-def recent_studies(gateway, server, count):
+def recent_studies(gateway, server, count, older_items=()):
     today = date.today()
-    for days in (7, 31, 90, 365, None):
-        period = f"{today - timedelta(days=days):%Y%m%d}-" if days else ""
-        studies = {}
+    upper = ""
+    studies = {}
+    for days in (0, 7, 31, 90, 365, None):
+        lower = today - timedelta(days=days) if days is not None else None
+        period = f"{lower:%Y%m%d}-{upper}" if lower else f"-{upper}"
         for modality in ("CT", "MR"):
             for item in gateway.query({"ModalitiesInStudy": modality, "StudyDate": period},
                                       count, server, newest=True):
                 study = gateway.uid(tag(item, "0020000D"))
-                studies[study] = item
-        if len(studies) >= count or days is None:
-            return sorted(studies, key=lambda uid: (gateway.study_order(studies[uid]), uid),
-                          reverse=True)[:count], studies
+                studies.setdefault(study, item)
+        if len(studies) >= count or lower is None:
+            break
+        if days == 7 and older_items:
+            older = {tag(item, "0020000D"): item for item in older_items
+                     if tag(item, "00080020") < f"{lower:%Y%m%d}"}
+            if len(studies) + len(older) >= count:
+                studies = {**older, **studies}
+                break
+        upper = f"{lower - timedelta(days=1):%Y%m%d}"
+    order = sorted(studies, key=lambda uid: (gateway.study_order(studies[uid]), uid), reverse=True)
+    return order[:count], studies
 
 
 def tree_bytes(directory):
     return sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
 
 
-def reconcile(gateway, settings, interrupted, status):
+def reconcile(gateway, settings, interrupted, status, *, next_check=None):
     server = gateway.clean_server(settings)
     gateway.CONFIG = {
         "local": {"ae_title": gateway.ae_title(settings["local_ae"], "Local AE"),
@@ -91,6 +101,7 @@ def reconcile(gateway, settings, interrupted, status):
         if stage.is_dir() and stage.resolve() == stage and re.fullmatch("[a-f0-9]{16}", stage.parent.name):
             shutil.rmtree(stage)
     cached = {}
+    empty = set()
     for directory in gateway.cache_study_directories(companion=True):
         if directory.resolve() != directory:
             continue
@@ -98,6 +109,8 @@ def reconcile(gateway, settings, interrupted, status):
         if study:
             try:
                 cached[directory] = (study, cache, tree_bytes(directory))
+                if not gateway.count_objects(directory):
+                    empty.add(directory)
             except FileNotFoundError:
                 continue
     limit = int(settings["storage"] * 1024 * MIB)
@@ -122,14 +135,28 @@ def reconcile(gateway, settings, interrupted, status):
             marker.unlink()
             patient.rmdir()
 
+    queue_file = active_root / "queue.json"
+    previous = {}
+    try:
+        previous = json.loads(queue_file.read_text(encoding="utf-8"))
+        if not isinstance(previous, dict):
+            previous = {}
+    except (OSError, ValueError):
+        pass
+    full_scan = previous.get("full_scan", 0)
+    older_items = []
+    if (isinstance(full_scan, (int, float)) and 0 <= time.time() - full_scan < 86400
+            and previous.get("capacity") == settings["count"]):
+        older_items = [entry["item"] for entry in previous.get("entries", [])
+                       if isinstance(entry, dict) and isinstance(entry.get("item"), dict)]
     status("Checking for CT and MR studies")
-    order, items = recent_studies(gateway, server, settings["count"])
+    order, items = recent_studies(gateway, server, settings["count"], older_items)
     if interrupted():
         return
     wanted = {uid: index for index, uid in enumerate(order)}
     existing = set()
     for directory, (study, cache, _) in list(cached.items()):
-        if study not in wanted or cache != active_root.name or study in existing:
+        if directory in empty or study not in wanted or cache != active_root.name or study in existing:
             delete(directory)
         else:
             existing.add(study)
@@ -139,9 +166,33 @@ def reconcile(gateway, settings, interrupted, status):
         existing.discard(cached[directory][0])
         delete(directory)
 
+    active_root.mkdir(parents=True, exist_ok=True)
+    queue = {study: {
+        "study": study, "state": "missing",
+        "item": {key: items[study][key] for key in ("0020000D", "00080020", "00080030", "00100020", "00081030")
+                 if key in items[study]},
+    } for study in order}
+    if not older_items:
+        full_scan = time.time()
+
+    def save_queue():
+        for study, entry in queue.items():
+            if study in existing:
+                entry.update(state="cached")
+                entry.pop("error", None)
+            elif entry["state"] == "cached":
+                entry["state"] = "missing"
+        temporary = queue_file.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"full_scan": full_scan, "capacity": settings["count"],
+                                         "entries": list(queue.values())}), encoding="utf-8")
+        temporary.replace(queue_file)
+
+    save_queue()
     rate = settings["speed"] * MIB
     next_receipt = time.monotonic()
     failures = 0
+    storage_blocked = 0
+    attempted = False
     try:
         if server["retrieve"] == "C-MOVE":
             gateway.start_listener()
@@ -150,6 +201,9 @@ def reconcile(gateway, settings, interrupted, status):
                 return
             if study in existing:
                 continue
+            if attempted and next_check is not None and time.monotonic() >= next_check:
+                return
+            attempted = True
             expected = 0
             committed = 0
             full = False
@@ -192,22 +246,32 @@ def reconcile(gateway, settings, interrupted, status):
 
             description = " ".join(tag(items[study], "00081030").split()) or "CT/MR study"
             status(f"Downloading {description} ({wanted[study] + 1}/{len(order)})")
+            queue[study]["state"] = "downloading"
+            save_queue()
             try:
                 gateway.retrieve_study(study, tag(items[study], "00100020"), server, lambda _: None,
                                        False, None, receive_limit=receive, before_commit=before_commit)
                 if committed:
                     cached[gateway.STUDY_LOCATIONS[study, active_root.name]] = (study, active_root.name, committed)
                     total += committed
-            except gateway.Problem:
+                existing.add(study)
+            except (gateway.Problem, OSError) as error:
                 if interrupted():
+                    queue[study]["state"] = "missing"
                     return
                 if full:
-                    status(f"Idle · cache storage limit reached · {len(cached)} studies")
-                    return
-                failures += 1
+                    queue[study]["state"] = "storage limit"
+                    storage_blocked += 1
+                else:
+                    queue[study].update(state="retry", error=str(error))
+                    failures += 1
+            finally:
+                save_queue()
     finally:
         gateway.stop_listener()
     detail = f" · {failures} could not be downloaded" if failures else ""
+    if storage_blocked:
+        detail += f" · {storage_blocked} did not fit storage limit"
     status(f"Idle · {len(cached)} studies ready{detail}")
 
 
@@ -251,12 +315,14 @@ def run():
         while not stopping.is_set():
             changed.clear()
             current = settings
+            next_check = time.monotonic() + current["interval"] * 60
             if current["host"]:
                 try:
-                    reconcile(gateway, current, lambda: stopping.is_set() or changed.is_set(), status)
+                    reconcile(gateway, current, lambda: stopping.is_set() or changed.is_set(), status,
+                              next_check=next_check)
                 except (gateway.Problem, OSError, ValueError) as error:
                     status(f"Stopped · PACS sync failed · {error}")
-            changed.wait(current["interval"] * 60)
+            changed.wait(max(0, next_check - time.monotonic()))
 
     def open_settings():
         nonlocal dialog
