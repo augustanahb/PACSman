@@ -8,6 +8,7 @@ from pathlib import Path
 from queue import Empty, Queue
 import re
 import shutil
+import sys
 from threading import Event, Thread
 import time
 from uuid import uuid4
@@ -15,6 +16,7 @@ from uuid import uuid4
 APP = "PACSman Companion"
 APP_DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PACSman" / "Companion"
 SETTINGS = APP_DATA / "settings.json"
+STARTUP_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 COUNTS = (50, 100, 200, 500, 1000)
 MIB = 1024 ** 2
 DEFAULTS = {
@@ -26,6 +28,30 @@ DEFAULTS = {
 
 def tag(item, identifier):
     return str(next(iter(item.get(identifier, {}).get("Value", [])), ""))
+
+
+def starts_on_login():
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_KEY) as key:
+            return bool(winreg.QueryValueEx(key, APP)[0])
+    except FileNotFoundError:
+        return False
+
+
+def set_start_on_login(enabled):
+    import winreg
+
+    if enabled:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, STARTUP_KEY) as key:
+            winreg.SetValueEx(key, APP, 0, winreg.REG_SZ, f'"{sys.executable}"')
+    else:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, APP)
+        except FileNotFoundError:
+            pass
 
 
 def recent_studies(gateway, server, count):
@@ -258,7 +284,17 @@ def run():
             widget = (ttk.Combobox(form, values=choices, textvariable=value, state="readonly", width=21)
                       if choices else ttk.Entry(form, textvariable=value, width=24))
             widget.grid(row=row, column=1, sticky="ew")
-        ttk.Label(form, textvariable=activity, wraplength=390).grid(row=len(rows), columnspan=2, sticky="w", pady=10)
+        login = None
+        if getattr(sys, "frozen", False):
+            try:
+                login = tk.BooleanVar(value=starts_on_login())
+                ttk.Checkbutton(form, text="Start on Windows sign-in", variable=login).grid(
+                    row=len(rows), columnspan=2, sticky="w", pady=(8, 0))
+            except OSError as error:
+                ttk.Label(form, text=f"Windows sign-in setting unavailable: {error}",
+                          wraplength=390).grid(row=len(rows), columnspan=2, sticky="w")
+        ttk.Label(form, textvariable=activity, wraplength=390).grid(row=len(rows) + 1, columnspan=2,
+                                                                  sticky="w", pady=10)
 
         def save():
             nonlocal settings
@@ -277,6 +313,8 @@ def run():
                     raise ValueError("Use 1–1440 minutes, 0.1–100000 GiB, and 0–10000 MiB/s.")
                 temporary = SETTINGS.with_suffix(".tmp")
                 temporary.write_text(json.dumps(updated, indent=2), encoding="utf-8")
+                if login is not None and (login.get() or starts_on_login()):
+                    set_start_on_login(login.get())
                 temporary.replace(SETTINGS)
             except (gateway.Problem, OSError, ValueError) as error:
                 messagebox.showerror(APP, str(error), parent=dialog)
@@ -285,7 +323,7 @@ def run():
             changed.set()
             dialog.destroy()
 
-        ttk.Button(form, text="Save", command=save).grid(row=len(rows) + 1, column=1, sticky="e")
+        ttk.Button(form, text="Save", command=save).grid(row=len(rows) + 2, column=1, sticky="e")
         dialog.focus_force()
 
     def quit_app():
