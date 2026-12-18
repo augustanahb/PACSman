@@ -45,9 +45,10 @@ async function refresh(message, preserveStatus = false) {
   try {
     const items = await request("/api/downloads");
     if (ticket !== revision) return;
+    const changed = JSON.stringify(all) !== JSON.stringify(items);
     all = items;
-    table.setItems(items, true);
-    if (!preserveStatus || !busy) {
+    if (changed) table.setItems(items, true);
+    if (!preserveStatus || (changed && !busy)) {
       status.textContent = message || (items.length ? items.length + " downloaded studies" : "No downloaded studies.");
     }
     return true;
@@ -110,6 +111,9 @@ byId("refresh").onclick = () => refresh();
 byId("delete").onclick = () => deleteStudies(false);
 byId("delete-all").onclick = () => deleteStudies(true);
 window.addEventListener("focus", () => { if (!busy) refresh(); });
+setInterval(() => {
+  if (!busy && !document.hidden) refresh(undefined, true);
+}, 15000);
 refresh();
 
 if (window.pacsmanDesktop?.managedDownloads) {

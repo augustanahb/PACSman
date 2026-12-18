@@ -49,6 +49,8 @@ KEYS = ("StudyInstanceUID", "PatientID", "PatientName", "StudyDate", "StudyTime"
 UID_PATTERN = r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+"
 LEGACY_CACHE_BASE = Path(tempfile.gettempdir()).resolve() / "PACSman Desktop" / sha256(str(DATA).encode()).hexdigest()[:16] / "cache"
 CACHE_BASE = (Path(os.environ.get("LOCALAPPDATA", DATA.parent)) / "PACSman" / "Studies").resolve() if sys.platform == "win32" else LEGACY_CACHE_BASE
+COMPANION_ROOT = CACHE_BASE.parent / "Companion" / "Studies" if sys.platform == "win32" else None
+COMPANION_MODE = os.environ.get("PACSMAN_COMPANION") == "1"
 SESSION_CACHE = Path(os.environ["PACSMAN_SESSION_CACHE"]).resolve() if os.environ.get("PACSMAN_SESSION_CACHE") else None
 SETTINGS_FILE = DATA / "pacs.json"
 DOWNLOAD_LOCATION_FILE = DATA / "download-location.json"
@@ -101,8 +103,11 @@ def load_download_location():
 
 
 def download_roots():
+    if COMPANION_MODE:
+        return (COMPANION_ROOT,)
     current, previous = DOWNLOAD_LOCATION
-    return tuple(dict.fromkeys((current or CACHE_BASE, CACHE_BASE, *previous, LEGACY_CACHE_BASE)))
+    companion = (COMPANION_ROOT,) if COMPANION_ROOT is not None else ()
+    return tuple(dict.fromkeys((current or CACHE_BASE, CACHE_BASE, *previous, LEGACY_CACHE_BASE, *companion)))
 
 
 def download_location():
@@ -129,7 +134,7 @@ def set_download_location(folder):
                     current = (selection / "PACSman Studies").resolve()
                     if current.parent != selection:
                         raise Problem(400, "The PACSman Studies folder redirects to another location.")
-                    if any(current != root and (current.is_relative_to(root) or root.is_relative_to(current))
+                    if current == COMPANION_ROOT or any(current != root and (current.is_relative_to(root) or root.is_relative_to(current))
                            for root in download_roots()):
                         raise Problem(400, "Choose a folder outside the existing PACSman study directories.")
                 target = extended_io_path(current or CACHE_BASE)
@@ -137,7 +142,8 @@ def set_download_location(folder):
                 with tempfile.NamedTemporaryFile(dir=target) as probe:
                     probe.write(b"pacsman")
                     probe.flush()
-                previous = tuple(path for path in download_roots() if path not in (current, CACHE_BASE, LEGACY_CACHE_BASE))
+                previous = tuple(path for path in download_roots()
+                                 if path not in (current, CACHE_BASE, LEGACY_CACHE_BASE, COMPANION_ROOT))
                 temporary = DOWNLOAD_LOCATION_FILE.with_suffix(".tmp")
                 temporary.write_text(json.dumps({"current": str(current) if current else None,
                                                  "previous": [str(path) for path in previous]}), encoding="utf-8")
@@ -438,6 +444,10 @@ def store_received(event, study, stage, receipt):
 
 def record_received(event, study, stage, receipt):
     dataset = event.dataset
+    if receipt is not None and receipt.receive_limit is not None:
+        size = event.request.DataSet.getbuffer().nbytes
+        if not receipt.receive_limit(size):
+            return 0xA700
     status = store_object(dataset, event.file_meta, study, stage)
     if status == 0 and receipt is not None:
         receipt.record(event.request.DataSet.getbuffer().nbytes, compact_uid(dataset.SOPInstanceUID))
@@ -446,7 +456,7 @@ def record_received(event, study, stage, receipt):
 
 
 class TransferStats:
-    def __init__(self, progress, index_images=False, received_instances=None):
+    def __init__(self, progress, index_images=False, received_instances=None, receive_limit=None):
         self.progress = progress
         self.lock = Lock()
         self.samples = deque([(time.monotonic(), 0)])
@@ -456,6 +466,7 @@ class TransferStats:
         self.store_lock = Lock()
         self.image_index = {} if index_images else None
         self.received_instances = received_instances
+        self.receive_limit = receive_limit
 
     def index_image(self, dataset):
         with self.lock:
@@ -547,6 +558,8 @@ def start_listener():
 def cache_root(server, temporary=False):
     # Same inputs as before multi-server support, so existing caches stay valid.
     endpoint = [server["host"], server["port"], server["ae_title"], CONFIG["local"]["ae_title"], CONFIG["model"]]
+    if COMPANION_MODE:
+        endpoint.append("companion")
     base = SESSION_CACHE if temporary and SESSION_CACHE is not None else download_roots()[0]
     key = sha256(json.dumps(endpoint + (["session"] if base == SESSION_CACHE else [])).encode()).hexdigest()[:16]
     return base / key
@@ -682,7 +695,7 @@ def retrieve(study, patient, server, progress=lambda _: None, temporary=False, j
         return retrieve_study(study, patient, server, progress, temporary, job)
 
 
-def retrieve_study(study, patient, server, progress, temporary, job):
+def retrieve_study(study, patient, server, progress, temporary, job, *, receive_limit=None, before_commit=None):
     persistent_root = cache_root(server)
     root = retrieval_root(study, server, temporary)
     destination = root / study
@@ -722,7 +735,8 @@ def retrieve_study(study, patient, server, progress, temporary, job):
     try:
         run = retrieve_move if server["retrieve"] == "C-MOVE" else retrieve_get
         received = {path.stem for path in stage.glob("*/*.dcm")} if job is not None else None
-        receipt = TransferStats(progress, index_images=root == persistent_root, received_instances=received)
+        receipt = TransferStats(progress, index_images=root == persistent_root, received_instances=received,
+                                receive_limit=receive_limit)
         if job is not None:
             with DOWNLOAD_LOCK:
                 if job["state"] != "running":
@@ -735,6 +749,8 @@ def retrieve_study(study, patient, server, progress, temporary, job):
         receipt.save_index(stage, count)
         if root == persistent_root:
             cache_download_summary(stage, study, root.name)
+        if before_commit is not None:
+            before_commit(stage)
         with DOWNLOAD_LOCK, TRANSFER_LOCK:
             if job and job["state"] != "running":
                 raise Problem(409, "Download interrupted.")
