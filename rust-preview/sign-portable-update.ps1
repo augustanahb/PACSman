@@ -1,9 +1,10 @@
 param(
-    [Parameter(Mandatory)][string]$From,
+    [string]$From,
     [Parameter(Mandatory)][string]$To,
-    [Parameter(Mandatory)][string]$BaseExe,
+    [string]$BaseExe,
     [Parameter(Mandatory)][string]$TargetExe,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$Installer
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,8 +12,10 @@ $keyFile = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PAC
 $key = (Get-Content -LiteralPath $keyFile -Raw).Trim() | ConvertTo-SecureString
 $handle = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($key)
 try {
-    [Runtime.InteropServices.Marshal]::PtrToStringBSTR($handle) |
-        node (Join-Path $PSScriptRoot 'make-portable-update.mjs') $From $To $BaseExe $TargetExe $OutputDirectory
+    $generator = Join-Path $PSScriptRoot 'make-portable-update.mjs'
+    $mode = if ($Installer) { '--installer' } else { $From }
+    $base = if ($Installer) { '-' } else { $BaseExe }
+    [Runtime.InteropServices.Marshal]::PtrToStringBSTR($handle) | node $generator $mode $To $base $TargetExe $OutputDirectory
     if ($LASTEXITCODE) { throw 'Could not generate the portable update.' }
 } finally {
     [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($handle)

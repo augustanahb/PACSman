@@ -59,6 +59,17 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: rust-preview
         run: npx --yes --package @tauri-apps/cli@2.13.0 tauri build --bundles dmg --target ${{ matrix.target }}
+      - name: Build the per-user Windows installer
+        if: runner.os == 'Windows'
+        working-directory: rust-preview
+        run: npx --yes --package @tauri-apps/cli@2.13.0 tauri bundle --bundles nsis --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: PACSman-Rust-Windows-Installer
+          path: rust-preview/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          compression-level: 0
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}

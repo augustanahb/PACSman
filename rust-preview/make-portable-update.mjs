@@ -5,15 +5,25 @@ import { gzipSync } from "node:zlib";
 
 const [from, to, baseFile, targetFile, outputDirectory] = process.argv.slice(2);
 const validVersion = value => /^\d+\.\d+\.\d+$/.test(value ?? "");
-if (!validVersion(from) || !validVersion(to) || !baseFile || !targetFile || !outputDirectory) {
+const installer = from === "--installer";
+if ((!installer && !validVersion(from)) || !validVersion(to) || !targetFile || !outputDirectory ||
+    (!installer && !baseFile)) {
   throw Error("Expected source version, target version, source EXE, target EXE, and output directory.");
 }
 const privateKey = createPrivateKey({
   key: Buffer.from(readFileSync(0, "utf8").trim(), "base64"), format: "der", type: "pkcs8",
 });
-const base = readFileSync(baseFile);
 const target = readFileSync(targetFile);
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+if (installer) {
+  const prefix = join(outputDirectory, "PACSman-Windows-x64-Setup");
+  const manifest = Buffer.from(JSON.stringify({ version: to, sha256: sha256(target), size: target.length }));
+  mkdirSync(outputDirectory, { recursive: true });
+  writeFileSync(prefix + ".json", manifest);
+  writeFileSync(prefix + ".sig", sign(null, manifest, privateKey));
+  process.exit(0);
+}
+const base = readFileSync(baseFile);
 const gear = Uint32Array.from({ length: 256 }, (_, byte) => {
   const hash = createHash("sha256").update(Uint8Array.of(byte)).digest();
   return hash.readUInt32LE();

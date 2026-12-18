@@ -363,9 +363,16 @@ async fn pacs_portable_update(window: WebviewWindow, app: AppHandle, full: bool)
                     .spawn().map_err(message)?;
                 return Ok(None);
             }
-            let updated = updates::stage(&folder)?;
-            let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(&updated).spawn();
-            Ok(Some(updated.display().to_string()))
+            static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if UPDATING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                return Err("A PACSman update is already in progress.".into());
+            }
+            if let Err(error) = updates::schedule_restart(&folder) {
+                UPDATING.store(false, std::sync::atomic::Ordering::Release);
+                return Err(error);
+            }
+            app.exit(0);
+            Ok(None)
         }).await.map_err(message)?;
     }
     #[cfg(not(windows))]
@@ -376,6 +383,10 @@ async fn pacs_portable_update(window: WebviewWindow, app: AppHandle, full: bool)
 }
 
 fn main() {
+    #[cfg(windows)]
+    if updates::run_helper() {
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("viewer-1") {

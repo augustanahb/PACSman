@@ -1,6 +1,6 @@
 {
   "productName": "PACSman",
-  "version": "0.2.29",
+  "version": "0.2.30",
   "identifier": "io.github.augustanahb.pacsman.rust-preview",
   "build": {
     "frontendDist": "./viewer-assets"
@@ -15,6 +15,9 @@
   },
   "bundle": {
     "active": true,
+    "windows": {
+      "nsis": { "installMode": "currentUser" }
+    },
     "icon": ["../desktop/icons/pacsman.ico", "../desktop/icons/pacsman.icns", "../desktop/icons/pacsman.png"],
     "macOS": {
       "minimumSystemVersion": "13.3",

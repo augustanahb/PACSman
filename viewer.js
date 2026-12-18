@@ -4976,10 +4976,9 @@ function start() {
     const download = byId("download-portable-update");
     download.onclick = async () => {
       download.disabled = true;
-      status.textContent = "Checking for a signed update…";
+      status.textContent = "Checking for a signed update. PACSman will restart when it is ready.";
       try {
-        const path = await window.pacsmanDesktop.portableUpdate(false);
-        status.textContent = `Saved to ${path}. Close PACSman before opening the new EXE.`;
+        await window.pacsmanDesktop.portableUpdate(false);
       } catch (error) {
         status.textContent = error.message;
       } finally {
