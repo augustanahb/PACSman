@@ -60,6 +60,7 @@
       search.dataset.noServers = "1";
       byId("status").textContent = "No PACS server is configured. Click the gear to add one.";
     }
+    window.dispatchEvent(new Event("pacs-search-refresh"));
   }
 
   select.addEventListener("change", () => {

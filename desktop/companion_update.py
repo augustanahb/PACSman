@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-VERSION = "0.2.38"
+VERSION = "0.2.39"
 REPOSITORY = "augustanahb/PACSman"
 PRODUCT = "PACSman-Companion"
 PUBLIC_KEY = bytes.fromhex("85803375868f247c7af4ad94e1a9bf9973f8a22e48fdda58a259f4a0d1642446")

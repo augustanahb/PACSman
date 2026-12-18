@@ -1169,23 +1169,14 @@ function start() {
     downloadsMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showDownloads);
     if (window.pacsmanDesktop.showCompanionStudies) {
       const localMenu = byId("choose-folder").closest("details");
-      const worklist = document.createElement("div");
-      worklist.className = "worklist-entry";
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "open-trigger";
-      button.textContent = "Worklist";
-      button.title = "Open Worklist";
+      button.textContent = "Companion studies";
       button.onclick = () => {
         localMenu.open = false;
         openDesktopPanel(window.pacsmanDesktop.showCompanionStudies);
       };
-      const localTrigger = localMenu.querySelector("summary");
-      localTrigger.textContent = "▾";
-      localTrigger.title = "Open local DICOM";
-      localTrigger.setAttribute("aria-label", localTrigger.title);
-      localMenu.before(worklist);
-      worklist.append(button, localMenu);
+      localMenu.querySelector(".file-menu").append(button);
     }
   } else {
     searchMenu.hidden = true;

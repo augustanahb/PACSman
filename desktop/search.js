@@ -4,6 +4,13 @@ const byId = id => document.getElementById(id);
 const studies = byId("studies");
 const status = byId("status");
 const searchButton = byId("search").querySelector("button[type=submit]");
+let refreshPending = false;
+function refreshSearch() {
+  if (searchButton.dataset.noServers) return;
+  if (searchButton.disabled) refreshPending = true;
+  else byId("search").requestSubmit();
+}
+window.addEventListener("pacs-search-refresh", refreshSearch);
 
 async function json(url, options) {
   const response = await (window.pacsmanDesktop?.request || fetch)(url, options);
@@ -65,6 +72,10 @@ function setBusy(busy) {
   searchButton.disabled = busy || Boolean(searchButton.dataset.noServers);
   studies.setAttribute("aria-busy", String(busy));
   if (busy) searchStudyMenu.hide();
+  else if (refreshPending) {
+    refreshPending = false;
+    queueMicrotask(refreshSearch);
+  }
 }
 
 const dateMode = byId("study-date-mode");

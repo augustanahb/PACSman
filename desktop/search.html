@@ -28,17 +28,17 @@
 <label>Patient <input id="worklist-patient" type="search" maxlength="64" placeholder="Name or patient ID" autocomplete="off"></label>
 <fieldset class="search-filter modality-options">
 <legend>Modality</legend>
-<label><input type="checkbox" id="modality-all" checked> All</label>
+<label><input type="checkbox" id="modality-all"> All</label>
 <label><input type="checkbox" name="modality" value="CR"> CR</label>
 <label><input type="checkbox" name="modality" value="US"> US</label>
-<label><input type="checkbox" name="modality" value="CT"> CT</label>
+<label><input type="checkbox" name="modality" value="CT" checked> CT</label>
 <label><input type="checkbox" name="modality" value="MR"> MR</label>
 </fieldset>
 <label>Study date <select id="study-date-mode" aria-label="Study date">
   <option value="today">Today</option><option value="last-two">Last 2 days</option>
   <option value="specific">Specific date</option>
   <option value="range">Date range</option>
-  <option value="all" selected>All</option>
+  <option value="all" selected>All Time</option>
 </select></label>
 <label id="specific-date-field" hidden>Date <input id="study-date-specific" type="date"></label>
 <div id="date-range-field" hidden>

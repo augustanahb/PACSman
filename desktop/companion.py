@@ -66,7 +66,7 @@ def set_start_on_login(enabled):
 
 def recent_studies(gateway, server, count, older_items, cached_ids):
     today = date.today()
-    upper = ""
+    upper = f"{today:%Y%m%d}"
     studies = {}
     today_ids = set()
     backfill_error = None

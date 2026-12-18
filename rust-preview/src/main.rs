@@ -195,7 +195,12 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
     };
     let label = format!("{tool}-{}", window.label());
     let tool_window = match app.get_webview_window(&label) {
-        Some(tool_window) => tool_window,
+        Some(tool_window) => {
+            if tool == "search" {
+                tool_window.eval("window.dispatchEvent(new Event('pacs-search-refresh'))").map_err(message)?;
+            }
+            tool_window
+        },
         None => {
             let builder = window_builder(&app, &label, page)
                 .title(title)
