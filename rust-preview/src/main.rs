@@ -51,7 +51,7 @@ fn viewer_position_path(app: &AppHandle) -> Option<std::path::PathBuf> {
     Some(app.path().app_local_data_dir().ok()?.join("viewer-position.json"))
 }
 
-fn restore_viewer_position(window: &WebviewWindow) {
+fn restore_viewer_position(window: &WebviewWindow) -> bool {
     let saved = viewer_position_path(window.app_handle())
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<ViewerPosition>(&bytes).ok());
@@ -78,9 +78,7 @@ fn restore_viewer_position(window: &WebviewWindow) {
             *state = Some(ViewerPosition { x, y, width, height, maximized: false });
         }
     }
-    if saved.is_some_and(|position| position.maximized) {
-        let _ = window.maximize();
-    }
+    saved.is_some_and(|position| position.maximized)
 }
 
 fn remember_viewer_position(window: &WebviewWindow, persist: bool) {
@@ -121,9 +119,12 @@ fn viewer(app: &AppHandle, label: &str, visible: bool) -> tauri::Result<WebviewW
         .visible(visible && label != "viewer-1")
         .build()?;
     if label == "viewer-1" {
-        restore_viewer_position(&window);
+        let maximized = restore_viewer_position(&window);
         if visible {
             window.show()?;
+        }
+        if maximized {
+            let _ = window.maximize();
         }
     }
     Ok(window)
