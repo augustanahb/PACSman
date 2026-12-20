@@ -76,6 +76,7 @@ DOWNLOAD_LOCK = RLock()
 DOWNLOAD_JOBS = {}
 DOWNLOAD_LIMIT = 4
 DOWNLOAD_SLOTS = BoundedSemaphore(DOWNLOAD_LIMIT)
+DOWNLOAD_RETRY_LOCK = Lock()
 LISTENER = {"server": None, "state": "off", "message": "Not started."}
 
 
@@ -83,6 +84,10 @@ class Problem(Exception):
     def __init__(self, status, message):
         super().__init__(message)
         self.status = status
+
+
+class TransferUnavailable(Problem):
+    """The PACS refused the connection or stopped responding."""
 
 
 def uid(value):
@@ -318,7 +323,7 @@ def association(context, server, storage_handler=None):
     assoc = ae.associate(server["host"], server["port"], ae_title=server["ae_title"],
                          ext_neg=roles, evt_handlers=handlers)
     if not assoc.is_established:
-        raise Problem(502, f"Could not connect to {server['description'] or server['ae_title']} "
+        raise TransferUnavailable(502, f"Could not connect to {server['description'] or server['ae_title']} "
                            f"({server['host']}:{server['port']}). Check the address, port, AE Titles "
                            "and that the PACS accepts this workstation.")
     return assoc
@@ -613,7 +618,8 @@ def retrieve_get(study, patient, server, stage, progress, receipt, job=None):
         raise Problem(409, "Download interrupted.")
     count = count_objects(stage)
     if code != 0 or not count:
-        raise Problem(502, f"C-GET did not complete with images (status {status_text(code)}, "
+        error = TransferUnavailable if code is None else Problem
+        raise error(502, f"C-GET did not complete with images (status {status_text(code)}, "
                            f"{count} unique objects received). Check PACS storage classes and transfer syntaxes.")
     return count
 
@@ -652,7 +658,8 @@ def retrieve_move(study, patient, server, stage, progress, receipt, job=None):
         raise Problem(502, f"The PACS does not know the move destination \"{local['ae_title']}\". Register it "
                            f"in the PACS with this computer's IP address and listener port {local['listener_port']}.")
     if code != 0 or not count:
-        raise Problem(502, f"C-MOVE did not deliver images (status {status_text(code)}, {count} unique objects "
+        error = TransferUnavailable if code is None else Problem
+        raise error(502, f"C-MOVE did not deliver images (status {status_text(code)}, {count} unique objects "
                            f"received). The PACS must be able to reach this computer on port "
                            f"{local['listener_port']} as \"{local['ae_title']}\"; check the firewall.")
     return count
@@ -885,7 +892,7 @@ def download_snapshot():
         for job in DOWNLOAD_JOBS.values():
             row = {k: job.get(k) for k in (
                 "id", "name", "patient_name", "date", "state", "completed", "total", "received_bytes",
-                "bytes_per_second", "error", "study", "cache",
+                "bytes_per_second", "error", "study", "cache", "retrying",
             )}
             row["patient_id"] = job["patient"]
             row["seconds"] = round(job.get("seconds", 0) +
@@ -937,12 +944,38 @@ def run_download_job(job):
                 if job["state"] == "running":
                     if event.get("total"):
                         job["total"] = event["total"]
+                    if event.get("phase") == "downloading":
+                        job["retrying"] = False
+                    completed = event.get("completed")
+                    if completed is not None:
+                        job["completed"] = max(job["completed"], completed)
                     if "received_instances" in event:
-                        job.update(completed=event["received_instances"], received_bytes=event["received_bytes"],
+                        job.update(completed=max(job["completed"], event["received_instances"]), received_bytes=event["received_bytes"],
                                    bytes_per_second=event["bytes_per_second"])
 
         try:
-            count, cache = retrieve(job["study"], job["patient"], job["server"], progress, job=job)
+            def attempt():
+                return retrieve(job["study"], job["patient"], job["server"], progress, job=job)
+
+            try:
+                count, cache = attempt()
+            except TransferUnavailable:
+                with DOWNLOAD_LOCK:
+                    if job["state"] != "running":
+                        return
+                    job.update(retrying=True, completed=0, received_bytes=0, bytes_per_second=0)
+                with DOWNLOAD_RETRY_LOCK:
+                    for delay in (1, 3):
+                        time.sleep(delay)
+                        with DOWNLOAD_LOCK:
+                            if job["state"] != "running":
+                                return
+                        try:
+                            count, cache = attempt()
+                            break
+                        except TransferUnavailable:
+                            if delay == 3:
+                                raise
             with DOWNLOAD_LOCK:
                 if job["state"] in ("running", "finished"):
                     job.update(state="finished", cache=cache, completed=count, total=count)
@@ -958,6 +991,7 @@ def run_download_job(job):
                 job["bytes_per_second"] = 0
                 job.pop("association", None)
                 job.pop("receipt", None)
+                job.pop("retrying", None)
 
 
 def control_download(body):
