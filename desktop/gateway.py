@@ -52,7 +52,6 @@ CACHE_BASE = (Path(os.environ.get("LOCALAPPDATA", DATA.parent)) / "PACSman" / "S
 COMPANION_ROOT = CACHE_BASE.parent / "Companion" / "Studies" if sys.platform == "win32" else None
 COMPANION_MODE = os.environ.get("PACSMAN_COMPANION") == "1"
 SESSION_CACHE = Path(os.environ["PACSMAN_SESSION_CACHE"]).resolve() if os.environ.get("PACSMAN_SESSION_CACHE") else None
-SESSION_DOWNLOADS = SESSION_CACHE / "downloads" if SESSION_CACHE else None
 SETTINGS_FILE = DATA / "pacs.json"
 DOWNLOAD_LOCATION_FILE = DATA / "download-location.json"
 DOWNLOAD_LOCATION = (None, ())
@@ -113,8 +112,7 @@ def download_roots():
         return (COMPANION_ROOT,)
     current, previous = DOWNLOAD_LOCATION
     companion = (COMPANION_ROOT,) if COMPANION_ROOT is not None else ()
-    session = (SESSION_DOWNLOADS,) if SESSION_DOWNLOADS is not None else ()
-    return tuple(dict.fromkeys((current or CACHE_BASE, CACHE_BASE, *previous, LEGACY_CACHE_BASE, *session, *companion)))
+    return tuple(dict.fromkeys((current or CACHE_BASE, CACHE_BASE, *previous, LEGACY_CACHE_BASE, *companion)))
 
 
 def download_location():
@@ -150,7 +148,7 @@ def set_download_location(folder):
                     probe.write(b"pacsman")
                     probe.flush()
                 previous = tuple(path for path in download_roots()
-                                 if path not in (current, CACHE_BASE, LEGACY_CACHE_BASE, COMPANION_ROOT, SESSION_DOWNLOADS))
+                                 if path not in (current, CACHE_BASE, LEGACY_CACHE_BASE, COMPANION_ROOT))
                 temporary = DOWNLOAD_LOCATION_FILE.with_suffix(".tmp")
                 temporary.write_text(json.dumps({"current": str(current) if current else None,
                                                  "previous": [str(path) for path in previous]}), encoding="utf-8")
@@ -730,13 +728,9 @@ def retrieve(study, patient, server, progress=lambda _: None, temporary=False, j
 def retrieve_study(study, patient, server, progress, temporary, job, *, receive_limit=None, before_commit=None):
     persistent_root = cache_root(server)
     root = retrieval_root(study, server, temporary)
-    managed = job is not None and SESSION_DOWNLOADS is not None
-    if managed:
-        key = sha256(("download:" + persistent_root.name).encode()).hexdigest()[:16]
-        root = SESSION_DOWNLOADS / key
     destination = root / study
     existing = persistent_study_directory(study, persistent_root.name)
-    if existing and not managed:
+    if existing:
         STUDY_DIRS[study] = existing
         progress({"phase": "cached"})
         return count_objects(existing), persistent_root.name
@@ -745,7 +739,7 @@ def retrieve_study(study, patient, server, progress, temporary, job, *, receive_
         progress({"phase": "cached"})
         return count_objects(destination), root.name
     session_study = cache_root(server, True) / study
-    if managed and not job.get("stage"):
+    if job is not None and not temporary and not job.get("stage"):
         match = cached_search_results([study], server, prefer_companion=True).get(study)
         source = persistent_study_directory(study, match[1]) if match else session_study
         if source and source.is_dir() and source != destination:
@@ -760,11 +754,10 @@ def retrieve_study(study, patient, server, progress, temporary, job, *, receive_
                 except (OSError, shutil.Error):
                     pass
                 else:
-                    with DOWNLOAD_LOCK:
+                    with DOWNLOAD_LOCK, TRANSFER_LOCK:
                         if job["state"] != "running":
                             raise Problem(409, "Download interrupted.")
-                        cache_download_summary(staged, study, root.name)
-                        staged.rename(destination)
+                        destination = commit_download(staged, study, root.name)
                         job.update(state="finished", cache=root.name)
                     STUDY_DIRS[study] = destination
                     progress({"phase": "cached"})
@@ -795,7 +788,7 @@ def retrieve_study(study, patient, server, progress, temporary, job, *, receive_
     try:
         run = retrieve_move if server["retrieve"] == "C-MOVE" else retrieve_get
         received = {path.stem for path in stage.glob("*/*.dcm")} if job is not None else None
-        receipt = TransferStats(progress, index_images=root == persistent_root or managed, received_instances=received,
+        receipt = TransferStats(progress, index_images=root == persistent_root, received_instances=received,
                                 receive_limit=receive_limit)
         if job is not None:
             with DOWNLOAD_LOCK:
@@ -807,7 +800,7 @@ def retrieve_study(study, patient, server, progress, temporary, job, *, receive_
             raise Problem(409, "Download interrupted.")
         receipt.finish()
         receipt.save_index(stage, count)
-        if root == persistent_root or managed:
+        if root == persistent_root:
             cache_download_summary(stage, study, root.name)
         if before_commit is not None:
             before_commit(stage)
