@@ -389,6 +389,24 @@ async fn pacs_set_download_location(window: WebviewWindow, app: AppHandle, reset
 }
 
 #[tauri::command]
+async fn save_snapshot(window: WebviewWindow, png: Vec<u8>) -> Result<Option<String>, String> {
+    if !viewer_label(window.label()) || png.len() > 64 * 1024 * 1024 || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("Invalid snapshot.".into());
+    }
+    let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
+        .set_title("Choose a snapshot folder").pick_folder().await else { return Ok(None) };
+    let folder = folder.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Write;
+        let mut file = tempfile::Builder::new().prefix("PACSman-snapshot-").suffix(".png")
+            .tempfile_in(folder).map_err(message)?;
+        file.write_all(&png).map_err(message)?;
+        let (_, path) = file.keep().map_err(message)?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    }).await.map_err(message)?
+}
+
+#[tauri::command]
 async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool, format: String) -> Result<Option<Value>, String> {
     if !viewer_label(window.label()) {
         owner_label(&window)?;
@@ -481,7 +499,7 @@ fn main() {
         .manage(OpenStudies::default())
         .manage(TransferViewers::default())
         .manage(LastViewerPosition::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, pacs_set_download_location, pacs_check_update, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_check_update, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
         .on_window_event(|window, event| {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }) && let Some(viewer) = window.app_handle().get_webview_window("viewer-1") {
                 remember_viewer_position(&viewer, matches!(event, WindowEvent::CloseRequested { .. }));

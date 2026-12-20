@@ -10,7 +10,7 @@
   grid-area: study;
   width: auto;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(72px, 1fr) repeat(3, 34px);
   border-right: 1px solid var(--line);
   padding: 4px 7px;
 }
@@ -22,16 +22,6 @@
   font-size: 10px;
 }
 .windows-titlebar .study-menus :is(#pacs-menu, #downloads-menu) { width: 100%; }
-.windows-titlebar .worklist-entry {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 17px;
-}
-.windows-titlebar .worklist-entry > button { border-radius: 5px 0 0 5px; }
-.windows-titlebar .worklist-entry summary.open-trigger {
-  border-left: 0;
-  border-radius: 0 5px 5px 0;
-}
-.windows-titlebar .worklist-entry .file-menu { left: 0; }
 .windows-titlebar .study-menus .open-trigger svg { flex: 0 0 12px; width: 12px; height: 12px; }
 .windows-titlebar #open-viewer-settings {
   width: 32px;

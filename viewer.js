@@ -510,9 +510,13 @@ function start() {
       projection.add(new Option(text, value));
     }
     projection.addEventListener("change", () => {
-      if (!volume || oblique) return;
+      if (!volume) return;
       projectionMode = projection.value;
       selectSurface(surface);
+      if (oblique) {
+        renderOblique();
+        return;
+      }
       show(index);
       showReformat("coronal");
       showReformat("sagittal");
@@ -1171,15 +1175,9 @@ function start() {
     searchMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showSearch);
     downloadsMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showDownloads);
     if (window.pacsmanDesktop.showCompanionStudies) {
-      const localMenu = byId("choose-folder").closest("details");
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = "Companion studies";
-      button.onclick = () => {
-        localMenu.open = false;
-        openDesktopPanel(window.pacsmanDesktop.showCompanionStudies);
-      };
-      localMenu.querySelector(".file-menu").append(button);
+      const button = byId("worklist-menu");
+      button.hidden = false;
+      button.onclick = () => openDesktopPanel(window.pacsmanDesktop.showCompanionStudies);
     }
   } else {
     searchMenu.hidden = true;
@@ -3520,11 +3518,14 @@ function start() {
     const grid = gridPanes.get(surface.id);
     const sourcePlane = grid?.view ?? plane;
     const item = grid?.items[grid.displayedAxial ?? grid.index] ?? stackItems[index];
-    const geometry = grid?.geometry ?? (!grid && !oblique ? currentGeometry : null);
-    const spacing = geometry ? normalSpacing(geometry, sourcePlane) : null;
+    const geometry = grid?.geometry ?? currentGeometry;
+    const spacing = !geometry ? null : !grid && oblique
+      ? 1 / Math.hypot(...oblique.views[plane].n.map((axis, i) =>
+        axis / [geometry.spacing[1], geometry.spacing[0], geometry.dz][i]))
+      : normalSpacing(geometry, sourcePlane);
     const nominal = sourcePlane === "axial" && (grid || !oblique) ? Number(value(item ?? {}, "00180050")) : 0;
     const native = nominal > 0 ? nominal : spacing;
-    if (!volume || oblique || grid || !spacing) return { value: native, editable: false };
+    if (!volume || grid || !spacing || (oblique && projectionMode === "slice")) return { value: native, editable: false };
     const maximum = spacing * Math.min(31, plane === "axial" ? volume.depth : planeLength(plane));
     const override = thicknessOverrides.get(plane);
     const slab = override ?? (projectionMode === "slice" ? null : Math.min(maximum, spacing * 5));
@@ -3540,7 +3541,8 @@ function start() {
     else thicknessOverrides.set(plane, next);
     thickness.value = Number(thicknessFor(surface).value.toFixed(2)).toString();
     selectSurface(surface);
-    if (plane === "axial") show(index);
+    if (oblique) renderOblique();
+    else if (plane === "axial") show(index);
     else showReformat(plane);
   }
 
@@ -3561,7 +3563,7 @@ function start() {
       const next = Number.isFinite(value) ? String(Math.round(value * 10) / 10) : "";
       if (fields[i].value !== next && document.activeElement !== fields[i]) fields[i].value = next;
     }
-    projection.disabled = !volume || !!oblique || !mprSurfaces.includes(surface);
+    projection.disabled = !volume || !mprSurfaces.includes(surface);
     projection.value = projection.disabled ? "slice" : projectionMode;
   }
 
@@ -4398,7 +4400,7 @@ function start() {
   function displayOblique(surface, frame, plane, revision, preview) {
     const view = core.getViewport(surface);
     const oldFactor = core.getImage(surface)?.previewGeometry?.factor ?? 1;
-    const image = obliqueMprImage(volume, frame, plane, revision, preview);
+    const image = obliqueMprImage(volume, frame, plane, revision, preview, projectionMode, thicknessFor(surface).slab);
     const ratio = (image.previewGeometry?.factor ?? 1) / oldFactor;
     view.scale *= ratio;
     view.translation.x /= ratio;
@@ -4985,6 +4987,51 @@ function start() {
     }
   };
   const annotationToggle = byId("toggle-annotations");
+  async function snapshot(copy = false) {
+    const pane = dropZone.querySelector(".pane-main:not([hidden])");
+    const surface = pane?.contains(viewport) ? viewport
+      : mprSurfaces.find(surface => pane?.contains(surface)) ?? activeSurface;
+    if (!core.getImage(surface)) return;
+    const canvas = core.getEnabledElement(surface).canvas;
+    if (!canvas?.width || !canvas.height) return;
+    const png = new Promise((resolve, reject) => canvas.toBlob(blob => {
+      if (blob) resolve(blob);
+      else reject(Error("Could not capture the main pane."));
+    }, "image/png"));
+    try {
+      if (copy) {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+        imageStatus.textContent = "Snapshot copied.";
+      } else if (window.pacsmanDesktop?.saveSnapshot) {
+        const path = await window.pacsmanDesktop.saveSnapshot([...new Uint8Array(await (await png).arrayBuffer())]);
+        if (path) imageStatus.textContent = "Snapshot saved.";
+      } else if (window.showDirectoryPicker) {
+        const directory = await window.showDirectoryPicker({ mode: "readwrite" });
+        const file = await directory.getFileHandle("PACSman-snapshot-" + Date.now() + ".png", { create: true });
+        const output = await file.createWritable();
+        await output.write(await png);
+        await output.close();
+      } else {
+        const url = URL.createObjectURL(await png);
+        const link = Object.assign(document.createElement("a"), { href: url, download: "PACSman-snapshot.png" });
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (error) {
+      if (error.name !== "AbortError") imageStatus.textContent = error.message;
+    }
+  }
+  byId("snapshot").onclick = () => void snapshot();
+  document.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.repeat || !(event.ctrlKey || event.metaKey)
+        || event.altKey || event.shiftKey || document.querySelector("dialog[open]")
+        || event.target.closest?.("input, textarea, select, [contenteditable], #viewer-settings")) return;
+    const key = event.key.toLowerCase();
+    if (key !== "s" && (key !== "c" || window.getSelection()?.toString())) return;
+    if (!core.getImage(activeSurface)) return;
+    event.preventDefault();
+    void snapshot(key === "c");
+  });
   const crosshairToggle = byId("crosshair");
   annotationToggle.setAttribute("aria-pressed", preferences.annotations);
   crosshairToggle.setAttribute("aria-pressed", crosshairEnabled);

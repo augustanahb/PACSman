@@ -964,14 +964,18 @@ def control_download(body):
     id, action = body.get("id"), body.get("action")
     if action == "clear-queue":
         with DOWNLOAD_LOCK:
-            queued = [job for job in DOWNLOAD_JOBS.values() if job["state"] == "queued"]
-            stages = [job.pop("stage", None) for job in queued]
-            for job in queued:
+            removable = [key for key, job in DOWNLOAD_JOBS.items()
+                         if job["state"] in ("queued", "paused", "finished", "failed", "canceled")
+                         and "started" not in job]
+            stages = []
+            for key in removable:
+                job = DOWNLOAD_JOBS.pop(key)
                 job["state"] = "canceled"
+                stages.append(job.get("stage"))
         for stage in stages:
             if stage:
                 discard_download_stage(stage)
-        return {"cleared": len(queued)}
+        return {"cleared": len(removable)}
     if not isinstance(id, str) or action not in ("pause", "resume", "cancel"):
         raise Problem(400, "Unknown download action.")
     association_to_abort = None

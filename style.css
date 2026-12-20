@@ -246,7 +246,8 @@ header { position: relative; z-index: 5; }
 .study-details dl { margin-top: .35rem; font-size: 11px; }
 .series-sidebar-content { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
 #other-studies { margin-bottom: 6px; }
-#other-studies h2 { margin: 4px 0; font-size: 11px; }
+#other-studies summary { margin: 4px 0; font-size: 11px; font-weight: 600; cursor: pointer; }
+#worklist-menu { background: #202c29; border-color: #415a53; }
 #other-studies ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; max-height: 112px; overflow-y: auto; scrollbar-width: thin; }
 #other-studies button { display: grid; align-content: center; width: 100%; height: 36px; box-sizing: border-box; padding: 3px 5px; text-align: left; font-size: 10px; }
 #other-studies button[aria-pressed="true"] { background: #262b29; color: var(--text); border-color: #57726a; }

@@ -265,17 +265,18 @@ if (!companion && window.pacsmanDesktop?.managedDownloads) {
     polling = true;
     try {
       const jobs = await request("/api/download-jobs");
-      const ids = new Set(jobs.map(job => job.id));
+      const visible = jobs.filter(job => job.state !== "finished");
+      const ids = new Set(visible.map(job => job.id));
       for (const [id, row] of rows) {
         if (ids.has(id)) continue;
         if (menuJob === id) transferMenu.hide();
         row.element.remove();
         rows.delete(id);
       }
-      jobs.forEach(renderJob);
-      clearQueue.disabled = clearing || !jobs.some(job => job.state === "queued");
-      transferTable.hidden = !jobs.length;
-      byId("transfers-empty").hidden = !!jobs.length;
+      visible.forEach(renderJob);
+      clearQueue.disabled = clearing || !visible.some(job => ["queued", "paused", "failed", "canceled"].includes(job.state));
+      transferTable.hidden = !visible.length;
+      byId("transfers-empty").hidden = !!visible.length;
       const completed = new Set(jobs.filter(job => job.state === "finished" && job.cache).map(job => job.id));
       if (![...completed].some(id => !finished.has(id)) || await refresh(undefined, true)) finished = completed;
     } catch (error) {

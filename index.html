@@ -27,10 +27,10 @@
   <img src="./desktop/icons/pacsman.png" width="18" height="18" alt="">
   <span>PACSman</span>
 </div>
+<button id="worklist-menu" type="button" class="open-trigger" hidden>Worklist</button>
 <details class="menu">
-<summary class="open-trigger" title="Open local DICOM">
+<summary class="open-trigger" title="Open local DICOM" aria-label="Open">
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v2M3 19h15l3-8H6z"/></svg>
-  Open
 </summary>
 <div class="menu-panel file-menu">
   <button id="choose-folder" type="button">Choose folder</button>
@@ -133,6 +133,9 @@
   </button>
   <button id="toggle-annotations" type="button" aria-label="Toggle Annotations" title="Toggle Annotations" aria-pressed="true">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 7-14 7 14M8 14h8"/><g class="annotation-slash"><path d="m4 4 16 16"/><path d="m4 4 16 16"/></g></svg>
+  </button>
+  <button id="snapshot" type="button" aria-label="Save snapshot" title="Save snapshot (Ctrl+S)" aria-keyshortcuts="Control+S">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg>
   </button>
 </div>
 <div class="tool-group toolbar-end" role="group" aria-label="Annotations">
@@ -267,10 +270,10 @@
   </button>
 </div>
 <div class="series-sidebar-content">
-<section id="other-studies" aria-label="Other Studies" hidden>
-  <h2>Other Studies</h2>
+<details id="other-studies" aria-label="Other Studies" hidden open>
+  <summary>Other Studies</summary>
   <ul></ul>
-</section>
+</details>
 <ul id="series-list" aria-label="DICOM series"></ul>
 <select id="series" hidden></select>
 </div>

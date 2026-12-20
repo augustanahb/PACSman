@@ -285,7 +285,7 @@ function interpolateObliqueSlice(p, offset, nx, ny, fx, fy) {
   return a + fy * (b - a);
 }
 
-function obliqueMprImage(volume, frame, plane, revision, preview = false) {
+function obliqueMprImage(volume, frame, plane, revision, preview = false, mode = "slice", thickness = 0) {
   const { slices, min, max, reference, geometry, depth } = volume;
   const { rows, cols, spacing, dz } = geometry;
   const { h, v, x, y, sx, sy, width: nativeWidth, height: nativeHeight } = frame.views[plane];
@@ -304,26 +304,38 @@ function obliqueMprImage(volume, frame, plane, revision, preview = false) {
   const slope = Math.max(.001, (max - min) / 65535);
   const upper = Math.min(65535, Math.round((max - min) / slope));
   if (reference.invert) data.fill(upper);
-  for (let row = 0; row < height; row++) {
-    let u = origin[0] + dy[0] * row;
-    let v = origin[1] + dy[1] * row;
-    let w = origin[2] + dy[2] * row;
-    for (let col = 0; col < width; col++, u += dx[0], v += dx[1], w += dx[2]) {
-      if (u < 0 || v < 0 || w < 0 || u > cols - 1 || v > rows - 1 || w > depth - 1) continue;
-      const ix = Math.floor(u), iy = Math.floor(v), iz = Math.floor(w);
-      const fx = u - ix, fy = v - iy, fz = w - iz;
-      const offset = iy * cols + ix;
-      const nx = ix < cols - 1 ? 1 : 0;
-      const ny = iy < rows - 1 ? cols : 0;
-      const first = slices[iz];
-      const a = interpolateObliqueSlice(first.pixels, offset, nx, ny, fx, fy) * first.slope + first.intercept;
-      let value = a;
-      if (fz) {
-        const second = slices[iz + 1];
-        const b = interpolateObliqueSlice(second.pixels, offset, nx, ny, fx, fy) * second.slope + second.intercept;
-        value = a + fz * (b - a);
+  const normal = frame.views[plane].n.map((value, i) => value / steps[i]);
+  const count = mode === "slice" ? 1 : Math.max(1, Math.min(31, Math.round(thickness * Math.hypot(...normal))));
+  const valid = count > 1 ? new Uint8Array(data.length) : null;
+  for (let sample = 0; sample < count; sample++) {
+    const offset = (sample - (count - 1) / 2) * (thickness / count);
+    const [ox, oy, oz] = origin.map((value, i) => value + offset * normal[i]);
+    for (let row = 0; row < height; row++) {
+      let u = ox + dy[0] * row;
+      let v = oy + dy[1] * row;
+      let w = oz + dy[2] * row;
+      for (let col = 0; col < width; col++, u += dx[0], v += dx[1], w += dx[2]) {
+        if (u < 0 || v < 0 || w < 0 || u > cols - 1 || v > rows - 1 || w > depth - 1) continue;
+        const ix = Math.floor(u), iy = Math.floor(v), iz = Math.floor(w);
+        const fx = u - ix, fy = v - iy, fz = w - iz;
+        const offset = iy * cols + ix;
+        const nx = ix < cols - 1 ? 1 : 0;
+        const ny = iy < rows - 1 ? cols : 0;
+        const first = slices[iz];
+        const a = interpolateObliqueSlice(first.pixels, offset, nx, ny, fx, fy) * first.slope + first.intercept;
+        let value = a;
+        if (fz) {
+          const second = slices[iz + 1];
+          const b = interpolateObliqueSlice(second.pixels, offset, nx, ny, fx, fy) * second.slope + second.intercept;
+          value = a + fz * (b - a);
+        }
+        const pixel = row * width + col;
+        const encoded = Math.max(0, Math.min(65535, Math.round((value - min) / slope)));
+        if (!valid || !valid[pixel]) data[pixel] = encoded;
+        else if (mode === "mip") data[pixel] = Math.max(data[pixel], encoded);
+        else data[pixel] = Math.min(data[pixel], encoded);
+        if (valid) valid[pixel] = 1;
       }
-      data[row * width + col] = Math.max(0, Math.min(65535, Math.round((value - min) / slope)));
     }
   }
   return {
