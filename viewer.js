@@ -3484,7 +3484,7 @@ function start() {
       const position = grid ? grid.displayedAxial ?? grid.index : plane === "axial" ? index : positions[plane];
       const length = grid ? gridLength(grid) : plane === "axial" ? stack.length : planeLength(plane);
       const seriesItem = grid ? grid.items[grid.view === "axial" ? position : 0] : stackItems[index];
-      const metadata = grid ? seriesItem : studyMetadata;
+      const metadata = grid ? seriesItem ?? grid.items[0] : studyMetadata;
       const description = seriesItem && (value(seriesItem, "0008103E") || value(seriesItem, "00181030"));
       const sliceText = (grid ? comparison?.byPane.get(grid)?.oblique : oblique) ? "Oblique"
         : length ? "Slice " + (position + 1) + " / " + length : "";
@@ -3504,7 +3504,7 @@ function start() {
       setText(study, [
         value(metadata, "00080080"), value(metadata, "00081030"), dateTime,
         volume ? (oblique ? "Oblique MPR " : "MPR ") + planeName : description,
-        grid && canChangeComparisonView(grid) && grid.geometry && grid.view[0].toUpperCase() + grid.view.slice(1),
+        grid && comparison?.byPane.has(grid) && grid.geometry && grid.view[0].toUpperCase() + grid.view.slice(1),
       ].filter(Boolean).join("\n"));
     }
   }
