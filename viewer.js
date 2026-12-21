@@ -510,6 +510,19 @@ function start() {
       projection.add(new Option(text, value));
     }
     projection.addEventListener("change", () => {
+      const state = gridPanes.get(surface.id);
+      const column = comparison?.byPane.get(state);
+      if (column?.volume) {
+        state.projectionMode = projection.value;
+        selectSurface(surface);
+        if (column.oblique) renderComparisonOblique(column);
+        else if (state.view === "axial") void showGridSlice(state, state.index);
+        else {
+          state.cutIndex = null;
+          scheduleComparisonCuts(column, 0);
+        }
+        return;
+      }
       if (!volume) return;
       projectionMode = projection.value;
       selectSurface(surface);
@@ -2199,7 +2212,11 @@ function start() {
     if (resident) {
       column.renderFrame = requestAnimationFrame(() => {
         if (!current()) return;
-        for (const { state, plane, index } of requested) displayCut(state, index, mprImage(resident, plane, index));
+        for (const { state, plane, index } of requested) {
+          const mode = state.projectionMode ?? "slice";
+          const slab = comparisonSlab(state, column);
+          displayCut(state, index, slab ? mprSlabImage(resident, plane, index, mode, slab) : mprImage(resident, plane, index));
+        }
         refreshComparisonDisplay();
       });
       return;
@@ -2654,7 +2671,8 @@ function start() {
         drawMeasurements(state.surface);
         continue;
       }
-      const image = obliqueMprImage(column.volume, column.oblique, state.view, revision, preview);
+      const image = obliqueMprImage(column.volume, column.oblique, state.view, revision, preview,
+        state.projectionMode ?? "slice", comparisonSlab(state, column));
       const settings = comparisonSliceViewport(state.surface, image);
       if (settings) {
         const ratio = (image.previewGeometry?.factor ?? 1) / (core.getImage(state.surface).previewGeometry?.factor ?? 1);
@@ -2991,8 +3009,10 @@ function start() {
       const started = profile ? performance.now() : 0;
       const comparisonVolume = state.view === "axial" ? column?.volume ??
         (column?.previewVolume?.slices[position] ? column.previewVolume : null) : null;
+      const slab = column?.volume && comparisonSlab(state, column);
       if (comparisonVolume) {
-        image = mprAxialImage(comparisonVolume, position, "compare:" + state.group + ":axial:" + position);
+        image = slab ? mprSlabImage(comparisonVolume, "axial", position, state.projectionMode, slab)
+          : mprAxialImage(comparisonVolume, position, "compare:" + state.group + ":axial:" + position);
       } else if (state.view === "axial") {
         const imageId = gridAxialImageId(state, position);
         if (profile) cacheLookup = Boolean(core.imageCache.getImageLoadObject(imageId));
@@ -3008,7 +3028,7 @@ function start() {
         frameWaitMs: ms(started - scheduled), loadMs: ms(decoded - started), superseded: revision !== state.revision });
       if (revision !== state.revision) return;
       if (paced && state.pendingAxial && performance.now() - (state.lastAxialPaint ?? -Infinity) < 32) return;
-      if (column && state.view === "axial") {
+      if (column && state.view === "axial" && !slab) {
         const item = state.items[position];
         image = applyCtRescale(image, item);
         if (missingCtRescale(item) && !image.modalityLUT) {
@@ -3513,6 +3533,15 @@ function start() {
     return plane === "axial" ? geometry.dz : geometry.spacing[plane === "coronal" ? 0 : 1];
   }
 
+  function comparisonSlab(state, column) {
+    if (!state.projectionMode || state.projectionMode === "slice") return undefined;
+    const geometry = column.volume.geometry;
+    const normal = column.oblique?.views[state.view].n;
+    const spacing = normal ? 1 / Math.hypot(normal[0] / geometry.spacing[1],
+      normal[1] / geometry.spacing[0], normal[2] / geometry.dz) : normalSpacing(geometry, state.view);
+    return spacing * 5;
+  }
+
   function thicknessFor(surface) {
     const { plane } = displayBySurface.get(surface);
     const grid = gridPanes.get(surface.id);
@@ -3525,6 +3554,8 @@ function start() {
       : normalSpacing(geometry, sourcePlane);
     const nominal = sourcePlane === "axial" && (grid || !oblique) ? Number(value(item ?? {}, "00180050")) : 0;
     const native = nominal > 0 ? nominal : spacing;
+    const column = comparison?.byPane.get(grid);
+    if (column?.volume) return { value: comparisonSlab(grid, column) ?? native, editable: false };
     if (!volume || grid || !spacing || (oblique && projectionMode === "slice")) return { value: native, editable: false };
     const maximum = spacing * Math.min(31, plane === "axial" ? volume.depth : planeLength(plane));
     const override = thicknessOverrides.get(plane);
@@ -3563,8 +3594,11 @@ function start() {
       const next = Number.isFinite(value) ? String(Math.round(value * 10) / 10) : "";
       if (fields[i].value !== next && document.activeElement !== fields[i]) fields[i].value = next;
     }
-    projection.disabled = !volume || !mprSurfaces.includes(surface);
-    projection.value = projection.disabled ? "slice" : projectionMode;
+    const grid = gridPanes.get(surface.id);
+    const column = comparison?.byPane.get(grid);
+    projection.disabled = grid ? !column?.volume : !volume || !mprSurfaces.includes(surface);
+    projection.title = column && !column.volume ? "Projection requires the full comparison volume" : "Projection mode";
+    projection.value = projection.disabled ? "slice" : grid ? grid.projectionMode ?? "slice" : projectionMode;
   }
 
   let stackScrollDirection = -1;
