@@ -74,6 +74,8 @@ TRANSFERS = {}
 DOWNLOAD_LOCK = RLock()
 DOWNLOAD_JOBS = {}
 DOWNLOAD_LIMIT = 4
+DOWNLOAD_SPEED_IDLE = 3
+DOWNLOAD_WAITING_IDLE = 10
 DOWNLOAD_SLOTS = BoundedSemaphore(DOWNLOAD_LIMIT)
 DOWNLOAD_RETRY_LOCK = Lock()
 LISTENER = {"server": None, "state": "off", "message": "Not started."}
@@ -310,7 +312,8 @@ def association(context, server, storage_handler=None):
     ae = AE(ae_title=CONFIG["local"]["ae_title"])
     ae.acse_timeout = 8
     ae.dimse_timeout = 30
-    ae.network_timeout = 30
+    # C-MOVE may receive images on a separate connection while its control connection is quiet.
+    ae.network_timeout = 120 if any(context in models[1:] for models in MODELS.values()) else 30
     ae.add_requested_context(context)
     roles, handlers = [], []
     if storage_handler:
@@ -467,6 +470,7 @@ class TransferStats:
         self.samples = deque([(time.monotonic(), 0)])
         self.received = 0
         self.last_report = None
+        self.last_received = None
         self.stopped = Event()
         self.store_lock = Lock()
         self.image_index = {} if index_images else None
@@ -501,6 +505,7 @@ class TransferStats:
             if self.received_instances is not None and instance is not None:
                 self.received_instances.add(instance)
             now = time.monotonic()
+            self.last_received = now
             if self.last_report is None or now - self.last_report >= .25:
                 self.report(now)
 
@@ -799,6 +804,7 @@ def retrieve_study(study, patient, server, progress, temporary, job, *, receive_
         if receipt.stopped.is_set():
             raise Problem(409, "Download interrupted.")
         receipt.finish()
+        progress({"phase": "finalizing"})
         receipt.save_index(stage, count)
         if root == persistent_root:
             cache_download_summary(stage, study, root.name)
@@ -862,9 +868,10 @@ def bind_download_association(job, assoc):
             def get_until_stopped(block=False):
                 if not block:
                     return get_message(block=False)
-                deadline = time.monotonic() + assoc.dimse_timeout
-                while not receipt.stopped.is_set():
-                    remaining = deadline - time.monotonic()
+                requested_at = time.monotonic()
+                while assoc.is_established and not receipt.stopped.is_set():
+                    latest = max(requested_at, receipt.last_received or requested_at)
+                    remaining = latest + assoc.dimse_timeout - time.monotonic()
                     if remaining <= 0:
                         break
                     try:
@@ -882,12 +889,25 @@ def bind_download_association(job, assoc):
 def download_snapshot():
     with DOWNLOAD_LOCK:
         rows = []
+        now = time.monotonic()
         for job in DOWNLOAD_JOBS.values():
             row = {k: job.get(k) for k in (
                 "id", "name", "patient_name", "date", "state", "completed", "total", "received_bytes",
                 "bytes_per_second", "error", "study", "cache", "retrying",
             )}
             row["patient_id"] = job["patient"]
+            if job["state"] == "running":
+                if job.get("finalizing"):
+                    row["activity"] = "Finalizing"
+                    row["bytes_per_second"] = 0
+                else:
+                    receipt = job.get("receipt")
+                    last_received = receipt.last_received if receipt else None
+                    idle = now - (last_received or job.get("last_progress_at") or job["started"])
+                    if idle >= DOWNLOAD_SPEED_IDLE:
+                        row["bytes_per_second"] = 0
+                    if idle >= DOWNLOAD_WAITING_IDLE and not job.get("retrying"):
+                        row["activity"] = "Waiting for PACS"
             row["seconds"] = round(job.get("seconds", 0) +
                 (time.monotonic() - job["started"] if job.get("started") else 0))
             rows.append(row)
@@ -939,6 +959,9 @@ def run_download_job(job):
                         job["total"] = event["total"]
                     if event.get("phase") == "downloading":
                         job["retrying"] = False
+                        job["last_progress_at"] = time.monotonic()
+                    if event.get("phase") == "finalizing":
+                        job["finalizing"] = True
                     completed = event.get("completed")
                     if completed is not None:
                         job["completed"] = max(job["completed"], completed)
@@ -985,6 +1008,8 @@ def run_download_job(job):
                 job.pop("association", None)
                 job.pop("receipt", None)
                 job.pop("retrying", None)
+                job.pop("finalizing", None)
+                job.pop("last_progress_at", None)
 
 
 def control_download(body):

@@ -245,7 +245,7 @@ if (!companion && window.pacsmanDesktop?.managedDownloads) {
     }
     const count = job.completed ?? 0;
     const knownTotal = job.total > 0 && job.total >= count;
-    label.textContent = job.state === "running" && job.retrying ? "Retrying…" : stateLabels[job.state];
+    label.textContent = job.state === "running" && job.retrying ? "Retrying…" : job.activity || stateLabels[job.state];
     received.textContent = knownTotal ? `${count}/${job.total}` : `${count} received`;
     received.title = knownTotal ? `${count} of ${job.total} slices received` : `${count} slices received`;
     label.title = job.error || "";

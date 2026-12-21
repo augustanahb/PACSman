@@ -1418,7 +1418,7 @@ function start() {
         showSidebarTransfers((running.length ? running.slice(0, 4) : [current]).map(job => ({
           message: job.name,
           patient: [job.patient_name, job.patient_id].filter(Boolean).join(" "),
-          state: job.state === "running" ? (job.retrying ? "Retrying" : "Downloading") : job.state,
+          state: job.state === "running" ? (job.retrying ? "Retrying" : job.activity || "Downloading") : job.state,
           detail: job.date,
           completed: job.completed, total: job.total, finished: false,
         })));
