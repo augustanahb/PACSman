@@ -1,6 +1,6 @@
 {
   "productName": "PACSman",
-  "version": "0.2.49",
+  "version": "0.2.50",
   "identifier": "io.github.augustanahb.pacsman.rust-preview",
   "build": {
     "frontendDist": "./viewer-assets"

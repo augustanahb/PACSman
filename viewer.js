@@ -729,6 +729,7 @@ function start() {
   let generation = 0;
   let dragging;
   let activeTool = "scroll";
+  let toolBeforeRuler = "scroll";
   const value = dicomValue;
   const name = (item) => {
     const person = value(item, "00100010");
@@ -5319,6 +5320,7 @@ function start() {
     closeSettings(true);
   };
   function setTool(tool) {
+    if (tool === "measure" && activeTool !== "measure") toolBeforeRuler = activeTool;
     activeTool = tool;
     byId("ruler-options").hidden = tool !== "measure";
     byId("measure").setAttribute("aria-expanded", tool === "measure");
@@ -5780,6 +5782,7 @@ function start() {
       }
       if (dragging.measure) {
         const { start, end, kind } = dragging.measure;
+        const volumeMeasurement = kind === "measure" && calculateVolume.checked;
         const sufficient = kind === "ellipse" ? Math.abs(start.x - end.x) >= 1 && Math.abs(start.y - end.y) >= 1
           : Math.hypot(start.x - end.x, start.y - end.y) >= .5;
         if (!dragging.resizeEnd && sufficient) {
@@ -5787,7 +5790,7 @@ function start() {
           const key = measureKey(surface);
           measurements.set(key, [...(measurements.get(key) || []), dragging.measure]);
           selectedMeasurement = dragging.measure;
-          if (kind === "measure" && calculateVolume.checked) {
+          if (volumeMeasurement) {
             const items = gridPanes.get(surface.id)?.items ?? stackItems;
             const study = value(items[0] ?? {}, "0020000D");
             if (volumeStudy !== study) volumeRulers = [];
@@ -5796,11 +5799,11 @@ function start() {
             if (volumeRulers.length === 3) {
               for (const ruler of volumeRulers) ruler.volumeGroup = volumeRulers;
               clearVolumeSession();
-              setTool("scroll");
             } else updateVolumeCount();
+            if (activeTool === "measure") setTool(toolBeforeRuler);
           }
         }
-        if (!calculateVolume.checked && (!dragging.resizeEnd || activeTool === "measure")) setTool("scroll");
+        if (!volumeMeasurement && !calculateVolume.checked && (!dragging.resizeEnd || activeTool === "measure")) setTool("scroll");
         if (dragging.resizeEnd && dragging.measure.volumeGroup) {
           surfaces.filter(item => item !== surface && !item.closest(".pane").hidden).forEach(drawMeasurements);
         }
