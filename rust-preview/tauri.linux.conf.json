@@ -1,5 +1,6 @@
 {
   "bundle": {
+    "icon": ["../desktop/icons/48x48.png", "../desktop/icons/256x256.png"],
     "linux": {
       "rpm": {
         "depends": ["webkit2gtk4.1", "gtk3", "xdg-utils"]

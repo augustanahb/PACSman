@@ -7,6 +7,8 @@ on:
     paths:
       - .github/workflows/fedora-preview.yml
       - rust-preview/tauri.linux.conf.json
+      - desktop/icons/48x48.png
+      - desktop/icons/256x256.png
       - rust-preview/windows-titlebar.*
       - rust-preview/src/main.rs
 
@@ -46,6 +48,11 @@ jobs:
             package=$(rpm -qp --qf "%{NAME}" /packages/PACSman-Fedora-x86_64.rpm)
             gateway=$(rpm -ql "$package" | awk "/\/gateway\/pacsman-gateway$/ {print}")
             viewer=$(rpm -ql "$package" | awk "/^\/usr\/bin\// {print}")
+            launcher=$(rpm -ql "$package" | awk "/^\/usr\/share\/applications\/.*\.desktop$/ {print}")
+            icon=$(sed -n "s/^Icon=//p" "$launcher")
+            test -n "$icon"
+            test -s "/usr/share/icons/hicolor/48x48/apps/$icon.png"
+            test -s "/usr/share/icons/hicolor/256x256/apps/$icon.png"
             test -x "$gateway"
             test -x "$viewer"
             useradd -m smoke
