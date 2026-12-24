@@ -1,0 +1,59 @@
+name: Build experimental Fedora RPM
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-preview]
+    paths: [.github/workflows/fedora-preview.yml, rust-preview/tauri.linux.conf.json]
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+          python -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt
+      - run: npm run bundle:gateway
+      - run: node rust-preview/stage-viewer.mjs
+      - name: Build RPM
+        working-directory: rust-preview
+        run: npx --yes --package @tauri-apps/cli@2.13.0 tauri build --bundles rpm
+      - name: Stage RPM
+        run: |
+          mkdir -p fedora-dist
+          cp rust-preview/target/release/bundle/rpm/*.rpm fedora-dist/PACSman-Fedora-x86_64.rpm
+      - name: Install and smoke-test on Fedora
+        run: |
+          docker run --rm -v "$PWD/fedora-dist:/packages:ro" fedora:43 bash -euc '
+            dnf install -y /packages/PACSman-Fedora-x86_64.rpm xorg-x11-server-Xvfb xauth dbus-daemon mesa-dri-drivers
+            package=$(rpm -qp --qf "%{NAME}" /packages/PACSman-Fedora-x86_64.rpm)
+            gateway=$(rpm -ql "$package" | awk "/\/gateway\/pacsman-gateway$/ {print}")
+            viewer=$(rpm -ql "$package" | awk "/^\/usr\/bin\// {print}")
+            test -x "$gateway"
+            test -x "$viewer"
+            useradd -m smoke
+            set +e
+            runuser -u smoke -- dbus-run-session -- timeout 15s xvfb-run -a "$viewer"
+            result=$?
+            set -e
+            test "$result" -eq 124
+          '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PACSman-Fedora-x86_64
+          path: fedora-dist/*.rpm
+          if-no-files-found: error
+          compression-level: 0

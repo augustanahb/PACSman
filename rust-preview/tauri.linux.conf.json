@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "linux": {
+      "rpm": {
+        "depends": ["webkit2gtk4.1", "gtk3", "xdg-utils"]
+      }
+    }
+  }
+}
