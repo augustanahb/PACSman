@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
   push:
     branches: [rust-preview]
-    paths: [.github/workflows/fedora-preview.yml, rust-preview/tauri.linux.conf.json]
+    paths:
+      - .github/workflows/fedora-preview.yml
+      - rust-preview/tauri.linux.conf.json
+      - rust-preview/windows-titlebar.*
+      - rust-preview/src/main.rs
 
 permissions:
   contents: read
