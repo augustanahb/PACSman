@@ -9,9 +9,7 @@
   grid-template-columns: var(--series-width) minmax(0, 1fr) max-content;
   grid-template-areas: "study tools references";
 }
-.windows-titlebar.linux-toolbar .study-menus {
-  grid-template-columns: repeat(3, 34px);
-}
+.windows-titlebar .app-brand { display: none; }
 
 .windows-titlebar .study-menus {
   grid-area: study;

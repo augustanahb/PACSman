@@ -2,6 +2,7 @@ import { copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 
 const root = new URL("../", import.meta.url);
 const output = new URL("./viewer-assets/", import.meta.url);
+const linuxToolbar = process.argv.includes("--linux-toolbar");
 const { version } = JSON.parse(await readFile(new URL("./tauri.conf.json", import.meta.url), "utf8"));
 const files = [
   "core.js", "parser.js", "loader.js", "zip.js", "local-import.js", "mpr.js",
@@ -23,7 +24,10 @@ for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html
   const titlebar = page === "index.html"
     ? `\n<meta name="pacsman-version" content="${version}">\n<link rel="stylesheet" href="./windows-titlebar.css">\n<link rel="stylesheet" href="./desktop/export-dialog.css">\n<script defer src="./desktop/study-table.js"></script>\n<script defer src="./desktop/export-dialog.js"></script>\n<script defer src="./desktop/other-studies.js"></script>\n<script defer src="./windows-titlebar.js"></script>`
     : "";
-  const desktopHtml = html.replace("</title>", '</title>\n<script defer src="/desktop-bridge.js"></script>' + titlebar);
+  let desktopHtml = html.replace("</title>", '</title>\n<script defer src="/desktop-bridge.js"></script>' + titlebar);
+  if (linuxToolbar && page === "index.html") {
+    desktopHtml = desktopHtml.replace(/<html\b/, '<html class="windows-titlebar linux-toolbar"');
+  }
   await writeFile(new URL(page, output), desktopHtml);
   if (page === "desktop/downloads.html") {
     await writeFile(new URL("desktop/companion.html", output), desktopHtml

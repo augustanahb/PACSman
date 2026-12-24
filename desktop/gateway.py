@@ -49,7 +49,9 @@ KEYS = ("StudyInstanceUID", "PatientID", "PatientName", "StudyDate", "StudyTime"
 UID_PATTERN = r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+"
 LEGACY_CACHE_BASE = Path(tempfile.gettempdir()).resolve() / "PACSman Desktop" / sha256(str(DATA).encode()).hexdigest()[:16] / "cache"
 CACHE_BASE = (Path(os.environ.get("LOCALAPPDATA", DATA.parent)) / "PACSman" / "Studies").resolve() if sys.platform == "win32" else LEGACY_CACHE_BASE
-COMPANION_ROOT = CACHE_BASE.parent / "Companion" / "Studies" if sys.platform == "win32" else None
+COMPANION_ROOT = CACHE_BASE.parent / "Companion" / "Studies" if sys.platform == "win32" else (
+    DATA / "Companion" / "Studies" if sys.platform.startswith("linux") else None
+)
 COMPANION_MODE = os.environ.get("PACSMAN_COMPANION") == "1"
 SESSION_CACHE = Path(os.environ["PACSMAN_SESSION_CACHE"]).resolve() if os.environ.get("PACSMAN_SESSION_CACHE") else None
 SETTINGS_FILE = DATA / "pacs.json"

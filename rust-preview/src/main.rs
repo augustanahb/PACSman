@@ -131,8 +131,6 @@ fn remember_viewer_position(window: &WebviewWindow, persist: bool) {
 
 fn viewer(app: &AppHandle, label: &str, visible: bool) -> tauri::Result<WebviewWindow> {
     let builder = window_builder(app, label, "index.html");
-    #[cfg(target_os = "linux")]
-    let builder = builder.initialization_script("window.pacsmanLinuxToolbar = true;");
     #[cfg(windows)]
     let builder = builder
         .decorations(false)
@@ -191,7 +189,7 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
     let (page, title) = match tool.as_str() {
         "search" => ("desktop/search.html", "PACSman Search"),
         "downloads" => ("desktop/downloads.html", "PACSman Downloads"),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         "companion" => ("desktop/companion.html", "PACSman Worklist"),
         _ => return Err("Unknown PACSman tool.".into()),
     };

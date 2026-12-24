@@ -1,6 +1,6 @@
 "use strict";
 
-if (window.pacsmanWindowsTitlebar || window.pacsmanLinuxToolbar) {
+if (window.pacsmanWindowsTitlebar || document.documentElement.classList.contains("linux-toolbar")) {
   const header = document.querySelector("header");
   const studyMenus = header.querySelector(".study-menus");
   const references = header.querySelector(".header-actions");
@@ -17,10 +17,9 @@ if (window.pacsmanWindowsTitlebar || window.pacsmanLinuxToolbar) {
   references.append(settings);
   header.append(references);
 
-  setupToolOverflow(header, references.querySelector("summary"));
+  setupToolOverflow(header);
   setupSidebar();
   document.documentElement.classList.add("windows-titlebar");
-  document.documentElement.classList.toggle("linux-toolbar", Boolean(window.pacsmanLinuxToolbar));
 
   if (window.pacsmanWindowsTitlebar) {
     const viewer = window.__TAURI__.window.getCurrentWindow();
@@ -60,13 +59,8 @@ if (window.pacsmanWindowsTitlebar || window.pacsmanLinuxToolbar) {
   }
 }
 
-function setupToolOverflow(header, references) {
+function setupToolOverflow(header) {
   const toolbar = header.querySelector(".toolbar");
-  const referenceLabel = document.createElement("span");
-  referenceLabel.textContent = "References";
-  references.lastChild.replaceWith(referenceLabel);
-  references.setAttribute("aria-label", "References");
-  references.title = "References";
   const layout = toolbar.querySelector(".layout-menu summary");
   const layoutLabel = document.createElement("span");
   layoutLabel.textContent = "Layout";
