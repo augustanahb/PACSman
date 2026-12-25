@@ -2,22 +2,6 @@ name: Build experimental Fedora RPM
 
 on:
   workflow_dispatch:
-  push:
-    branches: [rust-preview]
-    paths:
-      - .github/workflows/fedora-preview.yml
-      - rust-preview/tauri.linux.conf.json
-      - rust-preview/stage-viewer.mjs
-      - rust-preview/desktop-bridge.js
-      - desktop/gateway.py
-      - index.html
-      - viewer.js
-      - rust-preview/Cargo.toml
-      - rust-preview/tauri.conf.json
-      - desktop/icons/48x48.png
-      - desktop/icons/256x256.png
-      - rust-preview/windows-titlebar.*
-      - rust-preview/src/main.rs
 
 permissions:
   contents: read
