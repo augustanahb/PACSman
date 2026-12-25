@@ -1875,13 +1875,12 @@ function start() {
   function extendReceivingStack(group) {
     if (volume || volumeLoading || previewVolume) return false;
     const { items, geometry } = orderSeries(group);
-    const offset = items.indexOf(stackItems[0]);
-    if (offset < 0 || items.length < offset + stackItems.length ||
-        stackItems.some((item, i) => items[offset + i] !== item)) return false;
-    if (offset && axialShowPending === generation) return false;
-    stack.unshift(...items.slice(0, offset).map(item => openImage(item).id));
-    for (const item of items.slice(offset + stackItems.length)) stack.push(openImage(item).id);
-    index += offset;
+    const position = items.indexOf(stackItems[index]);
+    if (position < 0) return false;
+    const imageIds = new Map(stackItems.map((item, i) => [item, stack[i]]));
+    stack.length = 0;
+    for (const item of items) stack.push(imageIds.get(item) ?? openImage(item).id);
+    index = position;
     stackItems = items;
     currentGeometry = geometry;
     if (crosshair) crosshair.z = index;
@@ -2909,7 +2908,7 @@ function start() {
     state.view = "axial";
     state.geometry = ctGeometry(groups[group]);
     state.items = state.geometry?.items || orderSeries(groups[group]).items;
-    if (saved && state.geometry) state.view = saved.primary;
+    if (saved?.primary && state.geometry) state.view = saved.primary;
     state.restoredView = saved?.views[state.view];
     state.index = savedIndex(saved?.views[state.view], state.items, gridLength(state), initialStackIndex(state.items));
     updateGridLabel(state);
@@ -2917,7 +2916,7 @@ function start() {
       series.value = String(group);
       markSeries(group);
     }
-    showGridSlice(state, state.index, false);
+    showGridSlice(state, state.index, refresh && Boolean(core.getImage(state.surface)));
   }
 
   async function showGridSlice(state, position, preserve = true) {
@@ -3632,12 +3631,12 @@ function start() {
   }
 
   let stackScrollDirection = -1;
-  let axialShowPending;
   async function show(position, preserve = true, saved) {
     lastSliceRequest = performance.now();
     if (!stack.length || position < 0 || position >= stack.length) return;
     const ticket = ++generation;
-    axialShowPending = ticket;
+    const item = stackItems[position];
+    const imageId = stack[position];
     if (preserve && position !== index) stackScrollDirection = Math.sign(position - index);
     index = position;
     if (!preserve || !core.getImage(viewport)) setLoading("first-image", "Preparing first image…");
@@ -3652,11 +3651,11 @@ function start() {
       const ready = volume || previewVolume;
       const { slab } = thicknessFor(viewport);
       let image = slab
-        ? mprSlabImage(volume, "axial", position, projectionMode, slab)
-        : ready?.slices[position] ? mprAxialImage(ready, position, stack[position])
-        : await measuredSliceLoad(stack[position], "visible");
-      if (!slab) image = applyCtRescale(image, stackItems[position]);
-      if (selectedSeriesWindow && !image.voiLUT && !missingCtRescale(stackItems[position])) {
+        ? mprSlabImage(volume, "axial", index, projectionMode, slab)
+        : ready?.slices[index] ? mprAxialImage(ready, index, imageId)
+        : await measuredSliceLoad(imageId, "visible");
+      if (!slab) image = applyCtRescale(image, item);
+      if (selectedSeriesWindow && !image.voiLUT && !missingCtRescale(item)) {
         image = { ...image, ...selectedSeriesWindow };
       }
       if (ticket !== generation) return;
@@ -3668,8 +3667,8 @@ function start() {
       updateControls(!!core.getImage(activeSurface));
       reportTools();
       if (!desktopMemory && !volume && !volumeLoading) {
-        schedulePrefetch(stack[position + 1] || stack[position - 1], () => ticket === generation);
-      } else if (desktopMemory && !ready?.slices[position]) queueAdjacentPrefetch();
+        schedulePrefetch(stack[index + stackScrollDirection] || stack[index - stackScrollDirection], () => ticket === generation);
+      } else if (desktopMemory && !ready?.slices[index]) queueAdjacentPrefetch();
       return true;
     } catch (error) {
       if (ticket !== generation) return;
@@ -3682,7 +3681,6 @@ function start() {
       if (performanceLogging) recordPerformance("slice-error", { stage: "axial", ...imageErrorDetails(error) });
       return false;
     } finally {
-      if (axialShowPending === ticket) axialShowPending = undefined;
       if (ticket === generation) setLoading("first-image");
     }
   }

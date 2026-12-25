@@ -267,6 +267,8 @@ fn pacs_take_studies(window: WebviewWindow, app: AppHandle) -> Result<Option<Val
 struct TransferProgress {
     message: String,
     detail: String,
+    patient: Option<String>,
+    state: Option<String>,
     completed: Option<u64>,
     total: Option<u64>,
     finished: bool,

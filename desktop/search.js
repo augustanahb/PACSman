@@ -25,31 +25,30 @@ let lastTransferReport = 0;
 let retrievalRunning = false;
 const queuedTransfers = [];
 
-function pacsTransfer(message, details, dismiss = false, counts = {}) {
+function pacsTransfer(message, details, dismiss = false, progress = {}) {
   clearTimeout(pacsTransferTimer);
   const panel = byId("pacs-transfer");
-  if (message !== undefined) byId("pacs-transfer-label").textContent = message;
-  if (details !== undefined) byId("pacs-transfer-details").textContent = details;
+  const label = byId("pacs-transfer-label");
+  const detail = byId("pacs-transfer-details");
+  if (message !== undefined && label.textContent !== message) label.textContent = message;
+  if (details !== undefined && detail.textContent !== details) detail.textContent = details;
   panel.hidden = false;
   const now = performance.now();
   if (dismiss || now - lastTransferReport > 150 || message === "Starting PACS transfer…") {
     lastTransferReport = now;
     window.pacsmanDesktop?.reportTransferProgress?.({
-      message: message ?? "", detail: details ?? "", completed: counts.completed ?? null,
-      total: counts.total ?? null, finished: dismiss,
+      message: progress.study ?? message ?? "", detail: progress.date ?? details ?? "",
+      patient: progress.patient, state: progress.state, completed: progress.completed ?? null,
+      total: progress.total ?? null, finished: dismiss,
     }).catch(console.error);
   }
   if (dismiss) pacsTransferTimer = setTimeout(() => { panel.hidden = true; }, 2200);
 }
 
-function formatTransferBytes(bytes) {
-  const units = ["B", "KiB", "MiB", "GiB"];
-  let unit = 0;
-  while (bytes >= 1024 && unit < units.length - 1) {
-    bytes /= 1024;
-    unit++;
-  }
-  return bytes.toFixed(unit ? 1 : 0) + " " + units[unit];
+function patientName(entry) {
+  const name = studyField(entry, "00100010");
+  const [family, ...given] = String(name.Alphabetic ?? name).split("^").map(part => part.trim());
+  return [family, given.filter(Boolean).join(" ")].filter(Boolean).join(", ");
 }
 
 
@@ -169,11 +168,6 @@ byId("search").addEventListener("submit", async (event) => {
 async function queueManagedDownload(selected) {
   if (!selected.length) return;
   const columns = studyColumns();
-  function patientName(entry) {
-    const name = studyField(entry, "00100010");
-    const [family, ...given] = String(name.Alphabetic ?? name).split("^").map(part => part.trim());
-    return [family, given.filter(Boolean).join(" ")].filter(Boolean).join(", ");
-  }
   try {
     const result = await json("/api/download-jobs", {
       method: "POST",
@@ -214,7 +208,15 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
   const pending = new Set(selected);
   const results = new Map();
   let lastError;
-  const countsByStudy = new Map();
+  const activeTransfers = new Map();
+  function reportActiveTransfer() {
+    const next = activeTransfers.entries().next().value;
+    if (!next) return;
+    const [position, progress] = next;
+    const { completed, total, state } = progress;
+    const detail = total >= completed && total > 0 ? `${completed} / ${total} images` : `${completed} images received`;
+    pacsTransfer(`Study ${position + 1} / ${selected.length} · ${state}`, detail, false, progress);
+  }
   setBusy(true);
   status.textContent = "Checking for cached studies…";
   try {
@@ -251,30 +253,36 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
           }
           const entry = selected[event.index];
           if (!entry) continue;
-          const label = `Study ${event.index + 1} / ${selected.length}`;
           if (event.started) {
             contactedPacs = true;
-            pacsTransfer(label + " · Contacting PACS…", "");
+            activeTransfers.set(event.index, {
+              study: String(studyField(entry, "00081030")).trim() || "DICOM study",
+              date: studyDate(entry),
+              patient: [patientName(entry), entry.patient].filter(Boolean).join(" "),
+              completed: 0, total: Number(entry.instances ?? studyField(entry, "00201208")) || undefined,
+              state: "Contacting PACS…",
+            });
           }
-          if (event.phase === "indexing") pacsTransfer(label + " · Finding the last slices…", "");
-          if (Number.isInteger(event.completed)) {
-            const counts = { completed: event.completed, total: event.total };
-            countsByStudy.set(event.index, counts);
-            const detail = event.total > 0 ? event.completed + " / " + event.total + " images" : event.completed + " images";
-            pacsTransfer(label + " · Downloading", detail, false, counts);
-          }
-          if (Number.isFinite(event.received_bytes)) {
-            const speed = Number.isFinite(event.bytes_per_second) ? formatTransferBytes(event.bytes_per_second) + "/s" : "—";
-            const detail = formatTransferBytes(event.received_bytes) + " received · " + speed;
-            pacsTransfer(label + " · Downloading", detail, false, countsByStudy.get(event.index));
+          const progress = activeTransfers.get(event.index);
+          if (progress) {
+            if (event.phase === "indexing") progress.state = "Finding the last slices…";
+            if (event.phase === "downloading") progress.state = "Downloading";
+            if (event.phase === "finalizing") progress.state = "Finalizing";
+            if (event.total > 0 && !progress.total) progress.total = event.total;
+            if (Number.isInteger(event.received_instances)) {
+              progress.completed = Math.max(progress.completed, event.received_instances);
+            }
           }
           if (event.error) {
             lastError = event.error;
             pending.delete(entry);
+            activeTransfers.delete(event.index);
           } else if (Number.isInteger(event.instances)) {
             pending.delete(entry);
             results.set(entry, { study: entry.study, cache: event.cache });
+            activeTransfers.delete(event.index);
           }
+          reportActiveTransfer();
         }
       }
     } finally {

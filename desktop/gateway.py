@@ -12,10 +12,11 @@ import tempfile
 import time
 import webbrowser
 from collections import deque
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import chain
 from pathlib import Path
 from queue import Empty
 from threading import BoundedSemaphore, Event, Lock, RLock, Thread
@@ -606,6 +607,9 @@ def reverse_get_plan(study, patient, server):
     assoc = association(find_model, server)
     try:
         def find(request):
+            nonlocal assoc
+            if not assoc.is_established:
+                assoc = association(find_model, server)
             rows = []
             code = None
             for status, dataset in assoc.send_c_find(request, find_model):
@@ -624,7 +628,6 @@ def reverse_get_plan(study, patient, server):
         series = [row for row in find(request) if getattr(row, "NumberOfSeriesRelatedInstances", None) != 0]
         series.sort(key=lambda row: (getattr(row, "NumberOfSeriesRelatedInstances", None) == 1,
                                      int(getattr(row, "SeriesNumber", None) or 0), str(row.SeriesInstanceUID)))
-        plan = []
         for row in series:
             request = identifier(study, patient)
             request.QueryRetrieveLevel = "IMAGE"
@@ -650,12 +653,43 @@ def reverse_get_plan(study, patient, server):
             if None in positions.values() or len(set(positions.values())) < 2:
                 positions = {instance: int(getattr(image, "InstanceNumber", None) or 0)
                              for instance, image in instances.items()}
-            plan.extend((request.SeriesInstanceUID, instance)
-                        for instance in sorted(instances, key=lambda instance: (positions[instance], instance), reverse=True))
-        return plan
+            for instance in sorted(instances, key=lambda instance: (positions[instance], instance), reverse=True):
+                yield request.SeriesInstanceUID, instance
     finally:
         if assoc.is_established:
             assoc.release()
+
+
+def retrieve_ordered_get(study, patient, server, stage, progress, receipt, transfer):
+    model = MODELS[CONFIG["model"]][1]
+    with closing(reverse_get_plan(study, patient, server)) as plan:
+        first = next(plan, None)
+        if first is None:
+            return None
+        assoc = association(model, server, lambda event: store_received(event, study, stage, receipt))
+        try:
+            if not any(c.as_scp for c in assoc.accepted_contexts if c.abstract_syntax in STORAGE):
+                return None
+            with TRANSFER_LOCK:
+                transfer["reverse"] = True
+            progress({"phase": "downloading"})
+            for series, instance in chain((first,), plan):
+                request = identifier(study, patient)
+                request.QueryRetrieveLevel = "IMAGE"
+                request.SeriesInstanceUID = series
+                request.SOPInstanceUID = instance
+                code = None
+                for status, _ in assoc.send_c_get(request, model):
+                    if receipt.stopped.is_set():
+                        raise Problem(409, "Download interrupted.")
+                    code = getattr(status, "Status", None)
+                path = stage / compact_uid(series) / (compact_uid(instance) + ".dcm")
+                if code != 0 or not path.is_file():
+                    return None
+            return count_objects(stage)
+        finally:
+            if assoc.is_established and not receipt.stopped.is_set():
+                assoc.release()
 
 
 def retrieve_get(study, patient, server, stage, progress, receipt, job=None):
@@ -664,13 +698,16 @@ def retrieve_get(study, patient, server, stage, progress, receipt, job=None):
     if job is None and server.get("last_slices_first", True):
         with TRANSFER_LOCK:
             transfer = TRANSFERS.get((study, stage.parent.name))
-    plan = []
     if transfer is not None:
         progress({"phase": "indexing"})
         try:
-            plan = reverse_get_plan(study, patient, server)
+            count = retrieve_ordered_get(study, patient, server, stage, progress, receipt, transfer)
         except (Problem, ValueError, TypeError, AttributeError):
-            pass
+            count = None
+        if receipt.stopped.is_set():
+            raise Problem(409, "Download interrupted.")
+        if count:
+            return count
     assoc = association(model, server, lambda event: store_received(event, study, stage, receipt))
     try:
         bind_download_association(job, assoc)
@@ -678,25 +715,6 @@ def retrieve_get(study, patient, server, stage, progress, receipt, job=None):
             raise Problem(502, "PACS did not accept a supported Storage SCP role for C-GET. "
                                "Try the C-MOVE protocol for this server.")
         progress({"phase": "downloading"})
-        if plan:
-            with TRANSFER_LOCK:
-                transfer["reverse"] = True
-            for position, (series, instance) in enumerate(plan, 1):
-                request = identifier(study, patient)
-                request.QueryRetrieveLevel = "IMAGE"
-                request.SeriesInstanceUID = series
-                request.SOPInstanceUID = instance
-                code = None
-                for status, _ in assoc.send_c_get(request, model):
-                    code = getattr(status, "Status", None)
-                path = stage / compact_uid(series) / (compact_uid(instance) + ".dcm")
-                if code != 0 or not path.is_file():
-                    break
-                progress({"completed": position, "total": len(plan)})
-            else:
-                return count_objects(stage)
-            if not assoc.is_established:
-                assoc = association(model, server, lambda event: store_received(event, study, stage, receipt))
         request = identifier(study, patient)
         code = None
         for status, _ in assoc.send_c_get(request, model):
@@ -882,7 +900,7 @@ def retrieve_study(study, patient, server, progress, temporary, job, *, receive_
     receipt = None
     try:
         run = retrieve_move if server["retrieve"] == "C-MOVE" else retrieve_get
-        received = {path.stem for path in stage.glob("*/*.dcm")} if job is not None else None
+        received = {path.stem for path in stage.glob("*/*.dcm")}
         receipt = TransferStats(progress, index_images=root == persistent_root, received_instances=received,
                                 receive_limit=receive_limit)
         if job is not None:
