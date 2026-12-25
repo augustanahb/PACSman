@@ -621,8 +621,9 @@ def reverse_get_plan(study, patient, server):
         request.SeriesInstanceUID = ""
         request.SeriesNumber = ""
         request.NumberOfSeriesRelatedInstances = ""
-        series = find(request)
-        series.sort(key=lambda row: (int(getattr(row, "SeriesNumber", None) or 0), str(row.SeriesInstanceUID)))
+        series = [row for row in find(request) if getattr(row, "NumberOfSeriesRelatedInstances", None) != 0]
+        series.sort(key=lambda row: (getattr(row, "NumberOfSeriesRelatedInstances", None) == 1,
+                                     int(getattr(row, "SeriesNumber", None) or 0), str(row.SeriesInstanceUID)))
         plan = []
         for row in series:
             request = identifier(study, patient)
