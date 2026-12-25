@@ -256,6 +256,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
             contactedPacs = true;
             pacsTransfer(label + " · Contacting PACS…", "");
           }
+          if (event.phase === "indexing") pacsTransfer(label + " · Finding the last slices…", "");
           if (Number.isInteger(event.completed)) {
             const counts = { completed: event.completed, total: event.total };
             countsByStudy.set(event.index, counts);

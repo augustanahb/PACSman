@@ -1279,6 +1279,7 @@ function start() {
 
   let pacsTransfer;
   const pacsLoadingStudies = new Set();
+  const reversePacsStudies = new Set();
 
   async function browsePacsTransfer(entries, append) {
     const transfer = {};
@@ -1301,7 +1302,8 @@ function start() {
         if (pacsTransfer !== transfer) return;
         const additions = new Map();
         let settled = false;
-        for (const { state, items, finished, error } of snapshots) {
+        for (const { state, items, finished, error, reverse } of snapshots) {
+          if (reverse) reversePacsStudies.add(state.study);
           state.offset += items.length;
           state.finished = finished;
           if (finished) {
@@ -1494,6 +1496,7 @@ function start() {
     if (pacsTransfer !== activeTransfer || !activeTransfer) {
       pacsTransfer = undefined;
       pacsLoadingStudies.clear();
+      reversePacsStudies.clear();
     }
     clearMprCache();
     for (const surface of surfaces) setEnhancement(surface, 0);
@@ -1859,7 +1862,9 @@ function start() {
 
   function initialStackIndex(items, center = false) {
     const first = items[0] ?? {};
-    if (pacsLoadingStudies.has(value(first, "0020000D"))) return 0;
+    const study = value(first, "0020000D");
+    if (reversePacsStudies.has(study)) return items.length - 1;
+    if (pacsLoadingStudies.has(study)) return 0;
     return center || value(first, "00080060") === "MR" ? Math.floor(items.length / 2) : 0;
   }
 
@@ -1870,10 +1875,17 @@ function start() {
   function extendReceivingStack(group) {
     if (volume || volumeLoading || previewVolume) return false;
     const { items, geometry } = orderSeries(group);
-    if (items.length < stackItems.length || stackItems.some((item, i) => items[i] !== item)) return false;
-    for (const item of items.slice(stackItems.length)) stack.push(openImage(item).id);
+    const offset = items.indexOf(stackItems[0]);
+    if (offset < 0 || items.length < offset + stackItems.length ||
+        stackItems.some((item, i) => items[offset + i] !== item)) return false;
+    if (offset && axialShowPending === generation) return false;
+    stack.unshift(...items.slice(0, offset).map(item => openImage(item).id));
+    for (const item of items.slice(offset + stackItems.length)) stack.push(openImage(item).id);
+    index += offset;
     stackItems = items;
     currentGeometry = geometry;
+    if (crosshair) crosshair.z = index;
+    updateControls(!!core.getImage(activeSurface));
     if (desktopMemory) queueAdjacentPrefetch();
     return true;
   }
@@ -1901,7 +1913,9 @@ function start() {
     localUrls.forEach((url) => URL.revokeObjectURL(url));
     localUrls = [];
     stackItems = items;
-    if (pacsLoadingStudies.has(value(items[0], "0020000D")) && !saved) stackScrollDirection = 1;
+    if (pacsLoadingStudies.has(value(items[0], "0020000D")) && !saved) {
+      stackScrollDirection = reversePacsStudies.has(value(items[0], "0020000D")) ? -1 : 1;
+    }
     stack = items.map(item => {
       if (desktopMemory) return desktopImageId(item);
       const warmed = warmedSeriesImages.get(item);
@@ -3618,10 +3632,12 @@ function start() {
   }
 
   let stackScrollDirection = -1;
+  let axialShowPending;
   async function show(position, preserve = true, saved) {
     lastSliceRequest = performance.now();
     if (!stack.length || position < 0 || position >= stack.length) return;
     const ticket = ++generation;
+    axialShowPending = ticket;
     if (preserve && position !== index) stackScrollDirection = Math.sign(position - index);
     index = position;
     if (!preserve || !core.getImage(viewport)) setLoading("first-image", "Preparing first image…");
@@ -3630,9 +3646,9 @@ function start() {
       imageStatus.textContent = "Loading slice…";
     }
     // Pointer moves can arrive faster than the browser paints. Only draw the newest request.
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    if (ticket !== generation) return;
     try {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      if (ticket !== generation) return;
       const ready = volume || previewVolume;
       const { slab } = thicknessFor(viewport);
       let image = slab
@@ -3666,6 +3682,7 @@ function start() {
       if (performanceLogging) recordPerformance("slice-error", { stage: "axial", ...imageErrorDetails(error) });
       return false;
     } finally {
+      if (axialShowPending === ticket) axialShowPending = undefined;
       if (ticket === generation) setLoading("first-image");
     }
   }

@@ -236,7 +236,8 @@ def clean_server(raw, http_port=None):
         raise Problem(400, f"{label}: retrieve protocol must be C-GET or C-MOVE.")
     return {"id": server_id, "description": description.strip(),
             "host": host_name(raw.get("host"), label), "port": port_number(raw.get("port"), label),
-            "ae_title": ae_title(raw.get("ae_title"), label), "retrieve": retrieve}
+            "ae_title": ae_title(raw.get("ae_title"), label), "retrieve": retrieve,
+            "last_slices_first": raw.get("last_slices_first", True) is not False}
 
 
 def clean_settings(data, http_port):
@@ -600,17 +601,103 @@ def retrieval_progress(status, progress):
         progress({"completed": complete, "total": total})
 
 
+def reverse_get_plan(study, patient, server):
+    find_model = MODELS[CONFIG["model"]][0]
+    assoc = association(find_model, server)
+    try:
+        def find(request):
+            rows = []
+            code = None
+            for status, dataset in assoc.send_c_find(request, find_model):
+                code = getattr(status, "Status", None)
+                if code in (0xFF00, 0xFF01) and dataset is not None:
+                    rows.append(dataset)
+            if code != 0 or not rows:
+                raise ValueError("PACS did not return an instance inventory.")
+            return rows
+
+        request = identifier(study, patient)
+        request.QueryRetrieveLevel = "SERIES"
+        request.SeriesInstanceUID = ""
+        request.SeriesNumber = ""
+        request.NumberOfSeriesRelatedInstances = ""
+        series = find(request)
+        series.sort(key=lambda row: (int(getattr(row, "SeriesNumber", None) or 0), str(row.SeriesInstanceUID)))
+        plan = []
+        for row in series:
+            request = identifier(study, patient)
+            request.QueryRetrieveLevel = "IMAGE"
+            request.SeriesInstanceUID = uid(str(row.SeriesInstanceUID))
+            request.SOPInstanceUID = ""
+            request.InstanceNumber = ""
+            request.ImagePositionPatient = ""
+            request.ImageOrientationPatient = ""
+            images = find(request)
+            instances = {uid(str(image.SOPInstanceUID)): image for image in images}
+            expected = getattr(row, "NumberOfSeriesRelatedInstances", None)
+            if expected and int(expected) != len(instances):
+                raise ValueError("PACS returned an incomplete instance inventory.")
+            def axial_position(image):
+                orientation = getattr(image, "ImageOrientationPatient", None)
+                position = getattr(image, "ImagePositionPatient", None)
+                if orientation and len(orientation) == 6 and position and len(position) == 3:
+                    if abs(orientation[0] * orientation[4] - orientation[1] * orientation[3]) >= .5:
+                        return float(position[2])
+                return None
+
+            positions = {instance: axial_position(image) for instance, image in instances.items()}
+            if None in positions.values() or len(set(positions.values())) < 2:
+                positions = {instance: int(getattr(image, "InstanceNumber", None) or 0)
+                             for instance, image in instances.items()}
+            plan.extend((request.SeriesInstanceUID, instance)
+                        for instance in sorted(instances, key=lambda instance: (positions[instance], instance), reverse=True))
+        return plan
+    finally:
+        if assoc.is_established:
+            assoc.release()
+
+
 def retrieve_get(study, patient, server, stage, progress, receipt, job=None):
     model = MODELS[CONFIG["model"]][1]
+    transfer = None
+    if job is None and server.get("last_slices_first", True):
+        with TRANSFER_LOCK:
+            transfer = TRANSFERS.get((study, stage.parent.name))
+    plan = []
+    if transfer is not None:
+        progress({"phase": "indexing"})
+        try:
+            plan = reverse_get_plan(study, patient, server)
+        except (Problem, ValueError, TypeError, AttributeError):
+            pass
     assoc = association(model, server, lambda event: store_received(event, study, stage, receipt))
     try:
         bind_download_association(job, assoc)
         if not any(c.as_scp for c in assoc.accepted_contexts if c.abstract_syntax in STORAGE):
             raise Problem(502, "PACS did not accept a supported Storage SCP role for C-GET. "
                                "Try the C-MOVE protocol for this server.")
+        progress({"phase": "downloading"})
+        if plan:
+            with TRANSFER_LOCK:
+                transfer["reverse"] = True
+            for position, (series, instance) in enumerate(plan, 1):
+                request = identifier(study, patient)
+                request.QueryRetrieveLevel = "IMAGE"
+                request.SeriesInstanceUID = series
+                request.SOPInstanceUID = instance
+                code = None
+                for status, _ in assoc.send_c_get(request, model):
+                    code = getattr(status, "Status", None)
+                path = stage / compact_uid(series) / (compact_uid(instance) + ".dcm")
+                if code != 0 or not path.is_file():
+                    break
+                progress({"completed": position, "total": len(plan)})
+            else:
+                return count_objects(stage)
+            if not assoc.is_established:
+                assoc = association(model, server, lambda event: store_received(event, study, stage, receipt))
         request = identifier(study, patient)
         code = None
-        progress({"phase": "downloading"})
         for status, _ in assoc.send_c_get(request, model):
             if receipt.stopped.is_set():
                 raise Problem(409, "Download interrupted.")
@@ -1804,7 +1891,8 @@ class Handler(BaseHTTPRequestHandler):
                     items = [metadata(path) for path in cached(study, cache_key=cache_key)]
                 else:
                     items = []
-                snapshot = {"items": items, "finished": finished, "error": transfer["error"]}
+                snapshot = {"items": items, "finished": finished, "error": transfer["error"],
+                            "reverse": transfer.get("reverse", False)}
             self.json(200, snapshot)
             return
         match = re.fullmatch(r"/dicomweb(?:/cache/([a-f0-9]{16}))?/studies/([^/]+)(?:/series/([^/]+)(?:/instances/([^/]+))?)?(/metadata|/file)?", url.path)

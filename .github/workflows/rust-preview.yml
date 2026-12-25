@@ -36,16 +36,6 @@ jobs:
             target: x86_64-pc-windows-msvc
             artifact: PACSman-Rust-Windows-x64
             package: rust-dist/*.exe
-          - runner: macos-15
-            arch: arm64
-            target: aarch64-apple-darwin
-            artifact: PACSman-Rust-macOS-Apple-Silicon
-            package: rust-preview/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-          - runner: macos-15-intel
-            arch: x64
-            target: x86_64-apple-darwin
-            artifact: PACSman-Rust-macOS-Intel
-            package: rust-preview/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -71,10 +61,6 @@ jobs:
         run: |
           New-Item -ItemType Directory rust-dist | Out-Null
           Copy-Item rust-preview/target/x86_64-pc-windows-msvc/release/pacsman-rust-preview.exe "rust-dist/PACSman-Windows-x64-Portable.exe"
-      - name: Build the Mac disk image
-        if: runner.os == 'macOS'
-        working-directory: rust-preview
-        run: npx --yes --package @tauri-apps/cli@2.13.0 tauri build --bundles dmg --target ${{ matrix.target }}
       - name: Build the per-user Windows installer
         if: runner.os == 'Windows'
         working-directory: rust-preview

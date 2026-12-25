@@ -116,14 +116,24 @@
     if (!server) return;
     for (const [key, input] of Object.entries(field)) input.value = server[key];
     byId("retrieve-hint").textContent = HINTS[server.retrieve];
+    byId("srv-last-slices-first").checked = server.last_slices_first !== false;
+    byId("srv-last-slices-first").disabled = server.retrieve !== "C-GET";
   }
+
+  byId("srv-last-slices-first").addEventListener("change", event => {
+    const server = currentServer();
+    if (server) server.last_slices_first = event.target.checked;
+  });
 
   for (const [key, input] of Object.entries(field)) {
     input.addEventListener("input", () => {
       const server = currentServer();
       if (!server) return;
       server[key] = input.value;
-      if (key === "retrieve") byId("retrieve-hint").textContent = HINTS[server.retrieve];
+      if (key === "retrieve") {
+        byId("retrieve-hint").textContent = HINTS[server.retrieve];
+        byId("srv-last-slices-first").disabled = server.retrieve !== "C-GET";
+      }
       renderList();
     });
   }
