@@ -1342,7 +1342,8 @@ function start() {
           for (const { state, group, saved } of paneSnapshots) {
             if (groups[state.group] !== group) assignGridSeries(state, state.group, true, saved, true);
           }
-          if (saved && active !== groups[selected]) {
+          const stackChanged = saved && active !== groups[selected];
+          if (stackChanged && !extendReceivingStack(groups[selected])) {
             const oldJob = mprJobs.get(active);
             mprJobs.delete(active);
             oldJob?.resume?.();
@@ -1679,7 +1680,7 @@ function start() {
           thumb.getContext("2d").drawImage(completed, 0, 0);
           thumb.dataset.ready = "";
         }
-        previews.push({ canvas: thumb, items, group: number, completed });
+        if (!pacsLoadingStudies.has(uid)) previews.push({ canvas: thumb, items, group: number, completed });
       }
       button.onclick = event => pickSeries(number, event);
       row.append(button);
@@ -1857,11 +1858,24 @@ function start() {
   }
 
   function initialStackIndex(items, center = false) {
-    return center || value(items[0] ?? {}, "00080060") === "MR" ? Math.floor(items.length / 2) : 0;
+    const first = items[0] ?? {};
+    if (pacsLoadingStudies.has(value(first, "0020000D"))) return 0;
+    return center || value(first, "00080060") === "MR" ? Math.floor(items.length / 2) : 0;
   }
 
   function usesMprByDefault(items) {
     return preferences.layout === "auto" && value(items?.[0] ?? {}, "00080060") === "CT";
+  }
+
+  function extendReceivingStack(group) {
+    if (volume || volumeLoading || previewVolume) return false;
+    const { items, geometry } = orderSeries(group);
+    if (items.length < stackItems.length || stackItems.some((item, i) => items[i] !== item)) return false;
+    for (const item of items.slice(stackItems.length)) stack.push(openImage(item).id);
+    stackItems = items;
+    currentGeometry = geometry;
+    if (desktopMemory) queueAdjacentPrefetch();
+    return true;
   }
 
   function selectSeries(saved, refreshingTransfer = false) {
@@ -1887,6 +1901,7 @@ function start() {
     localUrls.forEach((url) => URL.revokeObjectURL(url));
     localUrls = [];
     stackItems = items;
+    if (pacsLoadingStudies.has(value(items[0], "0020000D")) && !saved) stackScrollDirection = 1;
     stack = items.map(item => {
       if (desktopMemory) return desktopImageId(item);
       const warmed = warmedSeriesImages.get(item);

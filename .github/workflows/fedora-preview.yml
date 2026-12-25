@@ -11,6 +11,9 @@ on:
       - rust-preview/desktop-bridge.js
       - desktop/gateway.py
       - index.html
+      - viewer.js
+      - rust-preview/Cargo.toml
+      - rust-preview/tauri.conf.json
       - desktop/icons/48x48.png
       - desktop/icons/256x256.png
       - rust-preview/windows-titlebar.*
