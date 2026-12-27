@@ -918,6 +918,9 @@ function start() {
   const openedLocalStudies = new Map();
   const loading = new Map();
   const loadingPanes = new Set();
+  // Opening an image shows no progress box, but background preloading still waits for it.
+  let firstImagePending = false;
+  const firstImagePanes = new Set();
   const loadingPanel = byId("dicom-loading");
   let pacsMprPlaceholder = false;
   const mprLoadingIndicators = mprSurfaces.map(surface => {
@@ -940,7 +943,7 @@ function start() {
 
   function updateLoadingPanel() {
     const paneCount = loadingPanes.size;
-    const current = loading.get("import") || loading.get("cached-study") || loading.get("first-image") || loading.get("mpr") ||
+    const current = loading.get("import") || loading.get("cached-study") || loading.get("mpr") ||
       (paneCount ? { text: paneCount === 1 ? "Preparing images in 1 pane…" : "Preparing images in " + paneCount + " panes…" } : null);
     const reconstruction = loading.get("mpr");
     const mprLoading = reconstruction || (pacsMprPlaceholder ? {} : null);
@@ -2285,6 +2288,7 @@ function start() {
     else loadingPanes.delete(state);
     if (wasLoading !== Boolean(message)) updateLoadingPanel();
     if (!message) {
+      firstImagePanes.delete(state);
       indicator.hidden = true;
       return;
     }
@@ -2407,7 +2411,7 @@ function start() {
     return center;
   }
 
-  function assignComparisonSeries(column, group, retained, saved) {
+  function assignComparisonSeries(column, group, retained, saved, keepImage = false) {
     if (!groups[group]) return;
     column.revision++;
     clearTimeout(column.timer);
@@ -2442,9 +2446,11 @@ function start() {
       state.index = savedIndex(saved?.views[state.view], items, gridLength(state), retained?.index ?? comparisonStartIndex(state));
       const surface = state.surface;
       surface.closest(".pane").hidden = state !== column.states[0] && !geometry;
-      core.disable(surface);
-      core.enable(surface);
-      surface.classList.remove("has-image");
+      if (!keepImage || state !== column.states[0]) {
+        core.disable(surface);
+        core.enable(surface);
+        surface.classList.remove("has-image");
+      }
       if (state.view === "axial" || geometry) updateGridLabel(state);
       else surface.closest(".pane").querySelector(".plane-label").textContent = "";
       if (surface === activeSurface) { series.value = group; markSeries(group); }
@@ -3260,7 +3266,7 @@ function start() {
     if (!state.items.length) return;
     if (position !== state.index) state.scrollDirection = Math.sign(position - state.index);
     state.index = position;
-    if (!preserve && !loadingPanes.has(state)) setGridLoading(state, "Preparing first image…");
+    if (!preserve) firstImagePanes.add(state);
     const column = comparison?.byPane.get(state);
     const regularAxialScroll = !column && state.view === "axial" && preserve;
     if (regularAxialScroll || (column && state.view === "axial")) {
@@ -3367,7 +3373,7 @@ function start() {
     if (!paced) await new Promise(resolve => requestAnimationFrame(resolve));
     if (revision !== state.revision) return;
     const column = comparison?.byPane.get(state);
-    if (!core.getImage(state.surface) && !(paced && column?.building)) setGridLoading(state, "Loading image…");
+    if (!core.getImage(state.surface) && !(paced && column?.building)) firstImagePanes.add(state);
     try {
       let image;
       let cacheLookup;
@@ -3459,6 +3465,7 @@ function start() {
     const pane = state.surface.closest(".pane");
     pane.querySelector(".plane-label").textContent = title + " · " + plane;
     const button = pane.querySelector(".pane-view");
+    button.hidden = !hasViewChoices(state.surface);
     button.textContent = plane;
     button.setAttribute("aria-label", "View: " + plane);
   }
@@ -3576,10 +3583,20 @@ function start() {
     return state?.view ?? surface.closest(".pane").dataset.plane;
   }
 
+  // Planes and projections only make sense for CT and MR.
+  function hasViewChoices(surface) {
+    const items = gridPanes.get(surface.id)?.items ?? stackItems;
+    return ["CT", "MR"].includes(value(items[0] ?? {}, "00080060"));
+  }
+
   function updateOrientationChoices(menu, surface) {
     const state = gridPanes.get(surface.id);
+    const available = hasViewChoices(surface);
+    const separator = menu.querySelector("[data-view]").previousElementSibling;
+    if (separator) separator.hidden = !available;
     for (const button of menu.querySelectorAll("[data-view]")) {
-      button.disabled = button.dataset.view !== "axial" && !(state ? state.geometry : volume || mprCuts);
+      button.hidden = !available;
+      button.disabled = !available || button.dataset.view !== "axial" && !(state ? state.geometry : volume || mprCuts);
       button.setAttribute("aria-pressed", button.dataset.view === paneView(surface));
     }
   }
@@ -3707,7 +3724,7 @@ function start() {
     const lastInput = lastSliceRequest;
     const { lookahead, pressure } = effectiveProfile;
     const mayWork = () => epoch === preloadEpoch && lastInput === lastSliceRequest && !document.hidden &&
-      !importing && !volumeRenderJob && !loadingPanes.size &&
+      !importing && !volumeRenderJob && !loadingPanes.size && !firstImagePending && !firstImagePanes.size &&
       (mprReadPaused || (!runningMprJob && !mprCuts?.reading && !loading.size));
     if (!mayWork() || performance.now() - lastInput < effectiveProfile.frameMs) return;
     if (isJoinedSeries(activeGroup)) {
@@ -4003,6 +4020,7 @@ function start() {
     }
     const grid = gridPanes.get(surface.id);
     const column = comparison?.byPane.get(grid);
+    projection.hidden = !hasViewChoices(surface);
     projection.disabled = grid ? !column?.volume : !volume || !mprSurfaces.includes(surface);
     projection.title = column && !column.volume ? "Projection requires the full comparison volume"
       : !grid && mprCuts ? "Projection needs more free memory for this series" : "Projection mode";
@@ -4020,7 +4038,7 @@ function start() {
     const stride = Math.max(1, Math.abs(position - index));
     if (preserve && position !== index) stackScrollDirection = Math.sign(position - index);
     index = position;
-    if (!preserve || !core.getImage(viewport)) setLoading("first-image", "Preparing first image…");
+    if (!preserve || !core.getImage(viewport)) firstImagePending = true;
     if (!core.getImage(viewport)) {
       updateControls(false);
       imageStatus.textContent = "Loading slice…";
@@ -4063,7 +4081,7 @@ function start() {
       if (performanceLogging) recordPerformance("slice-error", { stage: "axial", ...imageErrorDetails(error) });
       return false;
     } finally {
-      if (ticket === generation) setLoading("first-image");
+      if (ticket === generation) firstImagePending = false;
     }
   }
 
@@ -4391,7 +4409,7 @@ function start() {
     restoredPlanes = undefined;
     exitVolumeRendering();
     setLoading("mpr");
-    setLoading("first-image");
+    firstImagePending = false;
     alignmentStatus.textContent = "";
     volume = null;
     mprThreads.release();
@@ -4500,7 +4518,7 @@ function start() {
 
   function prepareMpr(keepLoadingPanes = false) {
     const selected = series.value === "" ? null : groups[Number(series.value)];
-    if (preferMpr && !gridLayout && selected && pacsLoadingStudies.has(value(selected[0], "0020000D"))) {
+    if (preferMpr && !gridLayout && selected && !isJoinedSeries(selected) && pacsLoadingStudies.has(value(selected[0], "0020000D"))) {
       setMprLayout(true);
       setPacsMprPlaceholder(true);
       return;
@@ -4912,12 +4930,14 @@ function start() {
     if (current < 0) return false;
     const target = slices[Math.max(0, Math.min(slices.length - 1, current + delta))];
     if (target.group === group) return false;
-    const saved = { views: { axial: { index: target.position } } };
+    const image = core.getImage(surface);
+    const carried = image && { width: image.width, height: image.height, viewport: core.getViewport(surface) };
+    const saved = { views: { axial: { index: target.position, carried } } };
     seriesRangeAnchor = undefined;
     if (grid) {
       grid.scrollDirection = Math.sign(delta);
       const column = comparison?.byPane.get(grid);
-      if (column) assignComparisonSeries(column, target.group, undefined, saved);
+      if (column) assignComparisonSeries(column, target.group, undefined, saved, true);
       else assignGridSeries(grid, target.group, false, saved);
     } else {
       stackScrollDirection = Math.sign(delta);
@@ -5535,6 +5555,15 @@ function start() {
   }
 
   function restoreViewport(surface, saved) {
+    if (saved?.carried) {
+      // Joined series keep the zoom and position, but not the window, between images of the same size.
+      const image = core.getImage(surface);
+      const { width, height, viewport: { scale, translation, rotation, hflip, vflip } } = saved.carried;
+      if (image.width === width && image.height === height) {
+        core.setViewport(surface, { ...core.getViewport(surface), scale, translation: { ...translation }, rotation, hflip, vflip });
+      }
+      return;
+    }
     if (!saved?.settings) return;
     const fit = core.getDefaultViewportForImage(surface, core.getImage(surface)).scale;
     core.setViewport(surface, { ...saved.settings, scale: fit * saved.zoom });
