@@ -130,7 +130,7 @@ fn check(axes: [f64; 6], signed: impl Fn(usize) -> bool) {
                 view.n = rotate(view.n, axis, angle);
             }
         }
-        let frame = volume.oblique(&oblique, Plane::ALL[plane], mode(kind), thickness, None);
+        let frame = volume.oblique(&oblique, Plane::ALL[plane], mode(kind), thickness);
         compare(&format!("oblique{i}"), folder, &output["obliques"][i], &frame, 0.05);
         // Places outside the volume must be the same ones, where the viewer shows its lowest value.
         let Pixels::Values(values) = &frame.pixels else { unreachable!() };
@@ -157,7 +157,7 @@ fn check(axes: [f64; 6], signed: impl Fn(usize) -> bool) {
         let frame = Frame::from_slice(Arc::new(slice), None, None);
         let mut drawn = Vec::new();
         let settings = Window { center: number("center"), width: number("width"), invert: window["invert"] == true, table };
-        render::draw(&frame, settings, Region { x: 0, y: 0, cols: frame.cols, rows: 1, reduce: 1 }, &mut drawn);
+        render::draw(&frame, settings, Region { left: 0.0, top: 0.0, step: [1.0; 2], cols: frame.cols, rows: 1 }, &mut drawn);
         for (at, (pixel, expected)) in drawn.iter().zip(output["luts"][i].as_array().unwrap()).enumerate() {
             assert_eq!(u64::from(pixel[0]), expected.as_u64().unwrap(), "window {i}, value {}", low + at as i32);
         }

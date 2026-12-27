@@ -37,6 +37,10 @@ pub struct Measuring {
     all_images: Option<f64>,
     /// Time from a scroll step to its image, in milliseconds.
     pub waited: Vec<f64>,
+    /// Time from the last wheel step of a burst until its last image shows.
+    tail: Vec<f64>,
+    last: Option<Instant>,
+    skipped: usize,
     work: Vec<f64>,
     gaps: Vec<f64>,
     results: serde_json::Map<String, serde_json::Value>,
@@ -56,7 +60,7 @@ impl Measuring {
         let now = Instant::now();
         Measuring {
             report, started: now, phase: Phase::Opening, since: now, frame: None, sent: 0, bursts: 0,
-            first_image: None, all_images: None, waited: Vec::new(), work: Vec::new(), gaps: Vec::new(), results: Default::default(), peak: 0,
+            first_image: None, all_images: None, waited: Vec::new(), tail: Vec::new(), last: None, skipped: 0, work: Vec::new(), gaps: Vec::new(), results: Default::default(), peak: 0,
         }
     }
 
@@ -74,9 +78,12 @@ impl Measuring {
         }
     }
 
-    fn next(&mut self, name: &str, phase: Phase) {
+    fn next(&mut self, app: &App, name: &str, phase: Phase) {
+        let skipped = app.skipped - std::mem::replace(&mut self.skipped, app.skipped);
         self.results.insert(name.into(), json!({
             "scroll_to_image_ms": summary(&mut self.waited),
+            "images_after_the_wheel_stops_ms": summary(&mut self.tail),
+            "images_passed_over": skipped,
             "drawing_code_ms": summary(&mut self.work),
             "between_frames_ms": summary(&mut self.gaps),
         }));
@@ -138,15 +145,19 @@ impl Measuring {
                 }
                 app.set_oblique(0, planes);
             } else if self.phase == Phase::Turning {
-                self.next("rotated", Phase::TurningMip);
+                self.next(app, "rotated", Phase::TurningMip);
                 app.set_mode(0, Mode::Mip);
             } else {
-                self.next("rotated_mip", Phase::Idle);
+                self.next(app, "rotated_mip", Phase::Idle);
             }
             return true;
         }
         if self.phase != Phase::Idle {
-            if self.sent < BURST {
+            if self.sent >= BURST && app.is_settled() && let Some(last) = self.last.take() {
+                self.tail.push(last.elapsed().as_secs_f64() * 1000.0);
+            }
+            if self.sent < BURST || !app.is_settled() {
+                self.last = if self.sent < BURST { Some(now) } else { self.last };
                 self.work.push(work.as_secs_f64() * 1000.0);
                 // The first frame of a burst follows a pause.
                 if self.sent > 3 {
@@ -159,11 +170,11 @@ impl Measuring {
                 let arriving = app.arriving.as_ref().is_some_and(|arriving| !arriving.finished);
                 if self.bursts >= 12 && !arriving {
                     if self.phase == Phase::Bursts && app.docs[0].volume().is_some() {
-                        self.next("plain", Phase::Slabs);
+                        self.next(app, "plain", Phase::Slabs);
                         app.set_mode(0, Mode::Mip);
                     } else {
                         let slabs = self.phase == Phase::Slabs;
-                        self.next(if slabs { "mip" } else { "plain" }, if slabs { Phase::Turning } else { Phase::Idle });
+                        self.next(app, if slabs { "mip" } else { "plain" }, if slabs { Phase::Turning } else { Phase::Idle });
                         app.set_mode(0, Mode::Slice);
                     }
                 }

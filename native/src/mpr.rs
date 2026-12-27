@@ -48,8 +48,6 @@ pub struct Frame {
     pub invert: bool,
     pub voi_lut: Option<Arc<Lut>>,
     pub uncalibrated: bool,
-    /// A coarser image shown during a drag: its scale, and where its corner lies in the full image.
-    pub preview: Option<(f64, f64, f64)>,
 }
 
 impl Frame {
@@ -67,7 +65,6 @@ impl Frame {
             invert: slice.invert,
             voi_lut: slice.voi_lut.clone(),
             uncalibrated: slice.uncalibrated,
-            preview: None,
             pixels: Pixels::Slice(slice),
         }
     }
@@ -163,7 +160,6 @@ impl Volume {
             invert: self.invert(),
             voi_lut: None,
             uncalibrated: self.slices[self.depth() / 2].uncalibrated,
-            preview: None,
         }
     }
 
@@ -248,8 +244,8 @@ impl Volume {
         1.0 / (0..3).map(|i| (normal[i] / steps[i]).powi(2)).sum::<f64>().sqrt()
     }
 
-    /// A rotated plane or slab. `coarse` draws at a lower resolution, for use during a drag.
-    pub fn oblique(&self, oblique: &Oblique, plane: Plane, mode: Mode, thickness: f64, coarse: Option<f64>) -> Frame {
+    /// A rotated plane or slab, always at the resolution of the images.
+    pub fn oblique(&self, oblique: &Oblique, plane: Plane, mode: Mode, thickness: f64) -> Frame {
         let view = &oblique.views[plane as usize];
         let steps = self.voxel();
         let normal: Vec3 = std::array::from_fn(|i| view.n[i] / steps[i]);
@@ -258,17 +254,12 @@ impl Volume {
         } else {
             (thickness * normal.iter().map(|v| v * v).sum::<f64>().sqrt()).round().clamp(1.0, 31.0) as usize
         };
-        let (native_cols, native_rows) = self.size(plane);
-        let factor = coarse.map_or(1.0, |pixels| ((native_cols * native_rows) as f64 / pixels).sqrt().max(1.0));
-        let cols = ((native_cols as f64 / factor).round() as usize).max(1);
-        let rows = ((native_rows as f64 / factor).round() as usize).max(1);
-        let offset_x = (native_cols as f64 - cols as f64 * factor) / 2.0;
-        let offset_y = (native_rows as f64 - rows as f64 * factor) / 2.0;
+        let (cols, rows) = self.size(plane);
         let origin: Vec3 = std::array::from_fn(|i| {
-            (oblique.pivot[i] + view.h[i] * (offset_x - view.x) * view.sx + view.v[i] * (offset_y - view.y) * view.sy) / steps[i]
+            (oblique.pivot[i] - view.h[i] * view.x * view.sx - view.v[i] * view.y * view.sy) / steps[i]
         });
-        let dx: Vec3 = std::array::from_fn(|i| view.h[i] * view.sx * factor / steps[i]);
-        let dy: Vec3 = std::array::from_fn(|i| view.v[i] * view.sy * factor / steps[i]);
+        let dx: Vec3 = std::array::from_fn(|i| view.h[i] * view.sx / steps[i]);
+        let dy: Vec3 = std::array::from_fn(|i| view.v[i] * view.sy / steps[i]);
         // MinIP is a MIP of negated values, so one loop serves both.
         let sign = if mode == Mode::MinIp { -1f32 } else { 1f32 };
         let kind = self.slices[0].kind;
@@ -294,10 +285,7 @@ impl Volume {
                 *value = if value.is_finite() { *value * sign } else if self.invert() { f32::INFINITY } else { f32::NEG_INFINITY };
             }
         });
-        Frame {
-            preview: (factor > 1.0).then_some((factor, offset_x, offset_y)),
-            ..self.frame((cols, rows), [view.sy * factor, view.sx * factor], values)
-        }
+        self.frame((cols, rows), [view.sy, view.sx], values)
     }
 
     fn project<'a, S: Samples>(&'a self, start: Vec3, dx: Vec3, sign: f32, line: &mut [f32], open: impl Fn(&'a Slice) -> S) {

@@ -133,10 +133,16 @@ struct Preview {
     pixels: Vec<Color32>,
 }
 
-/// Seconds one rotated plane may take before it is drawn with less detail while it moves.
-const SLOW: f64 = 0.03;
-/// Without movement for this long, rotated planes are drawn in full, even with the button held.
-const STILL: Duration = Duration::from_millis(120);
+/// Scrolling shows every image in turn, one per screen refresh. Only when more than this many are waiting
+/// does it take larger steps, so that the picture does not trail far behind a very fast wheel.
+const BACKLOG: usize = 15;
+
+/// Images still to scroll through.
+struct Pending {
+    pane: usize,
+    steps: isize,
+    wheel: bool,
+}
 
 /// A study on its way from the PACS.
 pub struct Arriving {
@@ -184,8 +190,9 @@ pub struct App {
     pub downloads: Option<Vec<cached::Study>>,
     pub show_hidden: bool,
     /// How long the last rotated drawing took, to choose the resolution during a drag.
-    rotated_cost: f64,
-    turned: Instant,
+    pending: Option<Pending>,
+    /// Images passed over without being shown, because the wheel was faster than the screen.
+    pub skipped: usize,
     pub scratch: Vec<[u8; 4]>,
     pub memory: (Instant, u64),
     pub measuring: Option<crate::measuring::Measuring>,
@@ -232,8 +239,8 @@ impl App {
             generation: 0,
             downloads: None,
             show_hidden: false,
-            rotated_cost: 0.0,
-            turned: Instant::now(),
+            pending: None,
+            skipped: 0,
             scratch: Vec::new(),
             memory: (Instant::now(), 0),
             measuring: None,
@@ -329,6 +336,7 @@ impl App {
         self.marks.clear();
         self.selected = None;
         self.gesture = None;
+        self.pending = None;
         self.left_at.clear();
         self.last_viewed = None;
         self.thumbnails.clear();
@@ -668,6 +676,38 @@ impl App {
         self.docs[doc].stack.as_ref().is_some_and(|stack| series::is_joined(&stack.items[0].header))
     }
 
+    /// Asks to scroll by a number of images. They are shown one after the other.
+    pub fn scroll(&mut self, pane: usize, steps: isize, wheel: bool) {
+        if steps == 0 {
+            return;
+        }
+        match &mut self.pending {
+            // Turning back takes effect at once.
+            Some(pending) if pending.pane == pane && pending.steps.signum() == steps.signum() => pending.steps += steps,
+            pending => *pending = Some(Pending { pane, steps, wheel }),
+        }
+    }
+
+    /// Runs once per screen refresh.
+    pub fn advance_scroll(&mut self) {
+        let Some(Pending { pane, steps, wheel }) = self.pending.take() else { return };
+        let Some(shown) = self.panes.get(pane) else { return };
+        self.context.request_repaint();
+        let left = steps.unsigned_abs();
+        // Wait for an image that is still loading instead of passing over it.
+        if left <= BACKLOG && !self.shows_image(shown) {
+            self.pending = Some(Pending { pane, steps, wheel });
+            return;
+        }
+        let now = left.div_ceil(BACKLOG);
+        self.skipped += now - 1;
+        let now = now as isize * steps.signum();
+        self.step(pane, now, wheel);
+        if steps != now {
+            self.pending = Some(Pending { pane, steps: steps - now, wheel });
+        }
+    }
+
     /// Moves a pane by a number of images. The wheel also crosses between CR, DX and US series.
     pub fn step(&mut self, pane: usize, delta: isize, wheel: bool) {
         let (doc, plane) = (self.panes[pane].doc, self.panes[pane].plane);
@@ -800,7 +840,6 @@ impl App {
     pub fn set_oblique(&mut self, doc: usize, oblique: Oblique) {
         self.docs[doc].oblique = Some(oblique);
         self.docs[doc].revision += 1;
-        self.turned = Instant::now();
     }
 
     pub fn reset_planes(&mut self, doc: usize) {
@@ -853,16 +892,13 @@ impl App {
 
     /// Brings a pane's image up to date. An image that is still loading leaves the previous one up.
     pub fn update_frame(&mut self, at: usize) {
-        // Only while the planes are moving: a still image is always drawn in full.
-        let dragging = self.turned.elapsed() < STILL && self.gesture.as_ref().is_some_and(|gesture| gesture.turns_planes());
         let pane = &self.panes[at];
         let doc = &self.docs[pane.doc];
         let (Some(series), Some(stack)) = (doc.series, &doc.stack) else { return };
         let (plane, axis) = (pane.plane, pane.plane as usize);
         let thickness = doc.thickness(plane);
         let content = if doc.oblique.is_some() {
-            let coarse = dragging && self.rotated_cost > SLOW;
-            Content::Oblique { revision: doc.revision, mode: doc.mode(), thickness: thickness.slab.unwrap_or(0.0), coarse }
+            Content::Oblique { revision: doc.revision, mode: doc.mode(), thickness: thickness.slab.unwrap_or(0.0) }
         } else if let Some(slab) = thickness.slab {
             Content::Slab(doc.at[axis], doc.mode(), slab)
         } else if plane == Plane::Axial {
@@ -875,7 +911,6 @@ impl App {
             return;
         }
         let mut error = None;
-        let mut cost = None;
         let frame = match content {
             Content::Slice(index) => match stack.get(index) {
                 None => {
@@ -891,24 +926,10 @@ impl App {
             Content::Cut(index) => doc.volume().map(|volume| volume.cut(plane, index)),
             Content::Slab(index, mode, thickness) => doc.volume().map(|volume| volume.slab(plane, index, mode, thickness)),
             Content::Outdated => None,
-            Content::Oblique { mode, thickness, coarse, .. } => doc.volume().zip(doc.oblique.as_ref()).map(|(volume, oblique)| {
-                let started = Instant::now();
-                // At most half the resolution in each direction is given up, and the pane says so.
-                let (cols, rows) = volume.size(plane);
-                let pixels = (cols * rows) as f64;
-                let target = pixels * (SLOW / self.rotated_cost.max(1e-6)).max(0.25);
-                let frame = volume.oblique(oblique, plane, mode, thickness, coarse.then_some(target));
-                let share = (frame.cols * frame.rows) as f64 / pixels;
-                cost = Some(started.elapsed().as_secs_f64() / share);
-                frame
-            }),
-        };
-        if let Some(cost) = cost {
-            // Keep the estimate steady during a drag, so the resolution does not flicker.
-            if !dragging || self.rotated_cost == 0.0 {
-                self.rotated_cost = cost;
+            Content::Oblique { mode, thickness, .. } => {
+                doc.volume().zip(doc.oblique.as_ref()).map(|(volume, oblique)| volume.oblique(oblique, plane, mode, thickness))
             }
-        }
+        };
         let pane = &mut self.panes[at];
         if let Some(frame) = frame {
             let other = pane.frame.as_ref().is_some_and(|(shown, _)| shown.series != series);
@@ -923,20 +944,26 @@ impl App {
         }
     }
 
-    /// Whether every pane shows the image it should.
+    /// Whether scrolling is over and every pane shows the image it should.
     pub fn is_settled(&self) -> bool {
-        self.panes.iter().all(|pane| {
-            let doc = &self.docs[pane.doc];
-            pane.error.is_some() || match (&pane.frame, doc.series) {
-                (_, None) => true,
-                (None, Some(_)) => false,
-                (Some((key, _)), Some(series)) => key.series == series && match key.content {
-                    Content::Slice(at) | Content::Cut(at) | Content::Slab(at, ..) => at == doc.at[pane.plane as usize],
-                    Content::Outdated => false,
-                    Content::Oblique { revision, coarse, .. } => revision == doc.revision && !coarse,
-                },
-            }
-        })
+        self.pending.is_none() && self.shows_images()
+    }
+
+    fn shows_images(&self) -> bool {
+        self.panes.iter().all(|pane| self.shows_image(pane))
+    }
+
+    fn shows_image(&self, pane: &Pane) -> bool {
+        let doc = &self.docs[pane.doc];
+        pane.error.is_some() || match (&pane.frame, doc.series) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some((key, _)), Some(series)) => key.series == series && match key.content {
+                Content::Slice(at) | Content::Cut(at) | Content::Slab(at, ..) => at == doc.at[pane.plane as usize],
+                Content::Outdated => false,
+                Content::Oblique { revision, .. } => revision == doc.revision,
+            },
+        }
     }
 
     fn keys(&mut self, ui: &Ui) {
@@ -976,7 +1003,7 @@ impl App {
         for (key, delta) in [(Key::ArrowLeft, -1), (Key::ArrowDown, -1), (Key::ArrowRight, 1), (Key::ArrowUp, 1)] {
             let count = ui.input(|input| input.num_presses(key));
             if count > 0 && self.active < self.panes.len() {
-                self.step(self.active, delta * count as isize, false);
+                self.scroll(self.active, delta * count as isize, false);
             }
         }
     }
@@ -1035,7 +1062,7 @@ impl eframe::App for App {
         crate::panes::show(self, ui);
         crate::chrome::downloads(self, ui);
         crate::find::show(self, ui);
-        if self.waiting.is_some() && self.is_settled() {
+        if self.waiting.is_some() && self.shows_images() {
             let waited = self.waiting.take().map(|since| since.elapsed());
             if let (Some(measuring), Some(waited)) = (&mut self.measuring, waited) {
                 measuring.waited.push(waited.as_secs_f64() * 1000.0);

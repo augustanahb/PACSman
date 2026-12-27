@@ -20,7 +20,18 @@ Not included: multiframe images, 3D rendering, series alignment, export, RIS lin
 
 - Uncompressed pixels are mapped from the files, so Windows can drop and re-read them.
 - Decoded pixels stay in memory up to a quarter of what is free, then go to a file that deletes itself.
-- Images are drawn when something changes, never on a timer. A burst of wheel steps draws only its last image.
+- Images are drawn when something changes, never on a timer. 
+
+## Image detail
+
+Speed never costs detail. Images that move are drawn exactly like still ones, at full resolution. When the PC
+can't keep up, it shows fewer frames, not coarser ones. An image is fitted to the screen's own pixels
+by the processor, with a method that keeps findings one or two pixels wide at least as visible as the current
+viewer does, and that adds no false rims along edges. The zoom in the corner is in screen pixels per image pixel:
+below 100% the screen has too few pixels for the image, so small findings lose contrast. Enlarge the pane or zoom in.
+
+Scrolling shows every image in turn, one per screen refresh. It passes over images only when a very fast wheel
+is more than 15 images ahead.
 
 ## Build and test
 

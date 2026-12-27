@@ -11,7 +11,7 @@ use crate::{
     measure::{self, Mark, Shape},
     mpr::{Frame, Oblique, Plane, Vec3, cross, dot, rotate},
     render::{self, Region, Window},
-    view::{TextureKey, Transform, far_corner},
+    view::{TextureKey, Transform},
 };
 
 const GREEN: Color32 = Color32::from_rgb(0x64, 0xd9, 0x71);
@@ -54,19 +54,13 @@ pub struct Gesture {
     action: Action,
 }
 
-impl Gesture {
-    pub fn turns_planes(&self) -> bool {
-        self.moved && (matches!(self.action, Action::Tilt(_) | Action::Turn { .. } | Action::Cross(_)))
-    }
-}
-
 pub fn thumbnail(frame: &Frame) -> ([usize; 2], Vec<Color32>) {
-    let reduce = frame.cols.max(frame.rows).div_ceil(96);
-    let region = Region { x: 0, y: 0, cols: frame.cols, rows: frame.rows, reduce };
+    let step = (frame.cols.max(frame.rows) as f64 / 96.0).max(1.0);
+    let [cols, rows] = [frame.cols, frame.rows].map(|size| ((size as f64 / step).round() as usize).max(1));
+    let region = Region { left: 0.0, top: 0.0, step: [step; 2], cols, rows };
     let mut out = Vec::new();
     let window = Window { center: frame.center, width: frame.width.max(1e-3), invert: frame.invert, table: frame.voi_lut.is_some() };
     render::draw(frame, window, region, &mut out);
-    let (cols, rows) = region.output();
     ([cols, rows], out.iter().map(|[r, g, b, _]| Color32::from_rgb(*r, *g, *b)).collect())
 }
 
@@ -78,6 +72,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         let rects = app.rects(area);
         input(app, ui, &rects);
+        app.advance_scroll();
         for (pane, rect) in &rects {
             app.panes[*pane].rect = *rect;
             app.update_frame(*pane);
@@ -193,8 +188,7 @@ fn input(app: &mut App, ui: &mut Ui, rects: &[(usize, Rect)]) {
     }
 }
 
-/// Adds up everything the wheel sent since the last frame, so that a fast burst moves the full distance
-/// but only its last image is drawn.
+/// Adds up everything the wheel sent since the last frame, so that a fast burst moves the full distance.
 fn wheel(app: &mut App, ui: &Ui, over: Option<usize>) {
     let Some(pane) = over else {
         app.wheel = 0.0;
@@ -219,7 +213,7 @@ fn wheel(app: &mut App, ui: &Ui, over: Option<usize>) {
         app.active = pane;
         // CR, DX and US open on their first image, so turning down moves forward.
         let direction = if app.is_joined(app.panes[pane].doc) { -1 } else { 1 };
-        app.step(pane, steps as isize * direction, true);
+        app.scroll(pane, steps as isize * direction, true);
     }
 }
 
@@ -297,7 +291,7 @@ fn advance(app: &mut App, gesture: &mut Gesture, at: Pos2) {
             *rest -= delta.y;
             let steps = (*rest / 8.0).trunc();
             *rest -= steps * 8.0;
-            app.step(pane, steps as isize, false);
+            app.scroll(pane, steps as isize, false);
         }
         Action::Level if delta != Vec2::ZERO => app.drag_window(pane, delta),
         Action::Zoom if delta.y != 0.0 => {
@@ -513,15 +507,15 @@ fn draw(app: &mut App, ui: &mut Ui, pane: usize, rect: Rect) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::BLACK);
     let shown = &app.panes[pane];
-    if let (Some((_, frame)), Some(transform)) = (shown.frame.clone(), shown.transform()) {
-        let key = TextureKey { window: shown.settings(&frame), region: transform.region(&frame, rect, ui.ctx().pixels_per_point()) };
+    let view = shown.transform().and_then(|transform| Some((transform, transform.region(rect, ui.ctx().pixels_per_point())?)));
+    if let (Some((_, frame)), Some((transform, region))) = (shown.frame.clone(), view) {
+        let key = TextureKey { window: shown.settings(&frame), region };
         texture(app, ui, pane, &frame, key);
         let shown = &app.panes[pane];
         if let Some((_, texture)) = &shown.texture {
             let mut mesh = Mesh::with_texture(texture.id());
-            let far = far_corner(key.region);
-            let corners = [pos2(0.0, 0.0), pos2(far.x, 0.0), far, pos2(0.0, far.y)];
-            for (at, uv) in transform.corners(&frame, key.region).into_iter().zip(corners) {
+            let corners = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
+            for (at, uv) in transform.corners(key.region).into_iter().zip(corners) {
                 mesh.vertices.push(egui::epaint::Vertex { pos: at, uv, color: Color32::WHITE });
             }
             mesh.indices = vec![0, 1, 2, 0, 2, 3];
@@ -550,7 +544,7 @@ fn texture(app: &mut App, ui: &Ui, pane: usize, frame: &std::sync::Arc<Frame>, k
         return;
     }
     render::draw(frame, key.window, key.region, &mut app.scratch);
-    let (cols, rows) = key.region.output();
+    let (cols, rows) = (key.region.cols, key.region.rows);
     let image = egui::ColorImage::from_rgba_premultiplied([cols, rows], app.scratch.as_flattened());
     if app.scratch.capacity() > 4_000_000 {
         app.scratch = Vec::new();
@@ -582,9 +576,8 @@ fn draw_scale(painter: &egui::Painter, rect: Rect, frame: &Frame, transform: &Tr
     if rect.width() < 100.0 || rect.height() < 115.0 || frame.is_color() || (frame.row_spacing, frame.col_spacing) == (1.0, 1.0) {
         return;
     }
-    let factor = frame.preview.map_or(1.0, |(factor, ..)| factor);
     let [a, b] = [rect.left_top(), rect.left_top() + vec2(0.0, 100.0)].map(|at| transform.image(at));
-    let mm = ((b[0] - a[0]) * frame.col_spacing / factor).hypot((b[1] - a[1]) * frame.row_spacing / factor) / 100.0;
+    let mm = ((b[0] - a[0]) * frame.col_spacing).hypot((b[1] - a[1]) * frame.row_spacing) / 100.0;
     let largest = f64::from(rect.height()) * 0.48 * mm;
     let sizes = [0.1, 0.2, 0.3, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 50.0, 100.0, 150.0, 200.0];
     let Some(cm) = sizes.into_iter().rfind(|cm| cm * 10.0 <= largest) else { return };
@@ -690,19 +683,18 @@ fn captions(app: &App, painter: &egui::Painter, pane: usize, rect: Rect) {
     let lower = join(&[failed, loading, if uncalibrated { "Uncalibrated".into() } else { String::new() }, position]);
     outlined(painter, pos2(rect.left() + 8.0, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, &lower, 12.0, color);
 
-    if shown.frame.as_ref().is_some_and(|(_, frame)| frame.preview.is_some()) {
-        outlined(painter, pos2(rect.center().x, rect.top() + 64.0), Align2::CENTER_TOP, "Reduced detail while rotating", 13.0, YELLOW);
-    }
     if let Some((_, frame)) = shown.frame.as_ref().filter(|(_, frame)| !frame.is_color()) {
         let window = shown.settings(frame);
         let thickness = doc.thickness(shown.plane).shown.map(|mm| format!("Thickness {mm:.2} mm")).unwrap_or_default();
+        // Screen pixels per image pixel: below 100%, a pixel on screen averages more than one of the image.
+        let zoom = shown.transform().map(|transform| format!("Zoom {:.0}%", transform.scale * f64::from(painter.ctx().pixels_per_point()) * 100.0)).unwrap_or_default();
         let mode = match doc.mode() {
             _ if doc.volume().is_none() => "",
             crate::mpr::Mode::Slice => "",
             crate::mpr::Mode::Mip => "MIP",
             crate::mpr::Mode::MinIp => "MinIP",
         };
-        let text = join(&[mode.into(), thickness, format!("WL {:.0}  WW {:.0}", window.center, window.width)]);
+        let text = join(&[mode.into(), thickness, format!("WL {:.0}  WW {:.0}", window.center, window.width), zoom]);
         outlined(painter, rect.max - vec2(8.0, 6.0), Align2::RIGHT_BOTTOM, &text, 12.0, color);
     }
 }

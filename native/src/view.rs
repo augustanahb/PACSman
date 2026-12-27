@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
+use eframe::egui::{Pos2, Rect, Vec2, vec2};
 
 use crate::{
     mpr::{Frame, Mode, Oblique, Plane, Volume},
@@ -80,7 +80,7 @@ pub enum Content {
     Slice(usize),
     Cut(usize),
     Slab(usize, Mode, f64),
-    Oblique { revision: u64, mode: Mode, thickness: f64, coarse: bool },
+    Oblique { revision: u64, mode: Mode, thickness: f64 },
     /// Drawn before more images of the series arrived.
     Outdated,
 }
@@ -182,10 +182,7 @@ pub struct Transform {
 
 impl Transform {
     pub fn new(frame: &Frame, placement: Placement, rect: Rect) -> Transform {
-        let factor = frame.preview.map_or(1.0, |(factor, ..)| factor);
-        let (offset_x, offset_y) = frame.preview.map_or((0.0, 0.0), |(_, x, y)| (x, y));
-        let cols = frame.cols as f64 * factor + 2.0 * offset_x;
-        let rows = frame.rows as f64 * factor + 2.0 * offset_y;
+        let (cols, rows) = (frame.cols as f64, frame.rows as f64);
         // Pixels that are not square stretch along their longer side.
         let (wide, tall) = if frame.row_spacing < frame.col_spacing {
             (frame.col_spacing / frame.row_spacing, 1.0)
@@ -209,43 +206,36 @@ impl Transform {
         [(x * self.cos + y * self.sin) / self.x + self.cols / 2.0, (y * self.cos - x * self.sin) / self.y + self.rows / 2.0]
     }
 
-    /// The part of the frame to draw. Large images are reduced to about the screen's resolution, and
-    /// cropped to what is visible once that is not enough.
-    pub fn region(&self, frame: &Frame, rect: Rect, pixels_per_point: f32) -> Region {
-        let factor = frame.preview.map_or(1.0, |(factor, ..)| factor);
-        let density = self.x.min(self.y) * factor * f64::from(pixels_per_point);
-        let reduce = (1.0 / density).floor().clamp(1.0, 64.0) as usize;
-        let whole = Region { x: 0, y: 0, cols: frame.cols, rows: frame.rows, reduce };
-        if frame.cols * frame.rows / (reduce * reduce) <= 1_600_000 {
-            return whole;
-        }
+    /// The output pixels that cover the visible part of the image, or `None` when it is out of view.
+    pub fn region(&self, rect: Rect, pixels_per_point: f32) -> Option<Region> {
+        let density = f64::from(pixels_per_point);
+        let straight = self.sin == 0.0 && self.cos == 1.0;
+        // An image turned by hand is drawn finer and then turned by the graphics chip.
+        let fine = if straight { density } else { density * 2.0 };
+        let step = [1.0 / (self.x * fine), 1.0 / (self.y * fine)];
         let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].map(|corner| self.image(corner));
-        let span = |axis: usize, limit: usize| {
-            let low = corners.iter().map(|c| c[axis]).fold(f64::INFINITY, f64::min);
-            let high = corners.iter().map(|c| c[axis]).fold(f64::NEG_INFINITY, f64::max);
-            // Whole blocks, so that small movements reuse the same texture.
-            let block = 128 * reduce;
-            let start = (low.max(0.0) as usize / block * block).min(limit.saturating_sub(1) / block * block);
-            let end = ((high.max(0.0) as usize + 1).div_ceil(block) * block).clamp(start + 1, limit);
-            (start, end - start)
+        let span = |axis: usize, size: f64| {
+            let low = corners.iter().map(|corner| corner[axis]).fold(f64::INFINITY, f64::min).max(0.0);
+            let high = corners.iter().map(|corner| corner[axis]).fold(f64::NEG_INFINITY, f64::max).min(size);
+            // Start on a whole screen pixel.
+            let origin = if straight {
+                let zero = self.screen([0.0, 0.0]);
+                f64::from(if axis == 0 { zero.x } else { zero.y }) * density
+            } else {
+                0.0
+            };
+            let first = (origin + low / step[axis]).round();
+            let last = (origin + high / step[axis]).round();
+            ((first - origin) * step[axis], (last - first).max(0.0) as usize)
         };
-        let ((x, cols), (y, rows)) = (span(0, frame.cols), span(1, frame.rows));
-        Region { x, y, cols, rows, reduce }
+        let ((left, cols), (top, rows)) = (span(0, self.cols), span(1, self.rows));
+        (cols > 0 && rows > 0).then_some(Region { left, top, step, cols, rows })
     }
 
     /// Screen corners of a region, clockwise from the image's top left.
-    pub fn corners(&self, frame: &Frame, region: Region) -> [Pos2; 4] {
-        let (factor, x, y) = frame.preview.unwrap_or((1.0, 0.0, 0.0));
-        let left = x + region.x as f64 * factor;
-        let top = y + region.y as f64 * factor;
-        let right = left + region.cols as f64 * factor;
-        let bottom = top + region.rows as f64 * factor;
+    pub fn corners(&self, region: Region) -> [Pos2; 4] {
+        let (left, top) = (region.left, region.top);
+        let (right, bottom) = (left + region.cols as f64 * region.step[0], top + region.rows as f64 * region.step[1]);
         [[left, top], [right, top], [right, bottom], [left, bottom]].map(|corner| self.screen(corner))
     }
-}
-
-/// Texture coordinate of the region's far corner. The last block may be only partly filled.
-pub fn far_corner(region: Region) -> Pos2 {
-    let (cols, rows) = region.output();
-    pos2(region.cols as f32 / (cols * region.reduce) as f32, region.rows as f32 / (rows * region.reduce) as f32)
 }

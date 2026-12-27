@@ -70,8 +70,6 @@ impl Mark {
 }
 
 fn stats(frame: &Frame, [x, y, rx, ry]: [f64; 4]) -> Option<Stats> {
-    let (factor, left, top) = frame.preview.unwrap_or((1.0, 0.0, 0.0));
-    let (x, y, rx, ry) = ((x - left) / factor, (y - top) / factor, rx / factor, ry / factor);
     if rx <= 0.0 || ry <= 0.0 {
         return None;
     }
