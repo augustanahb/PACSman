@@ -188,11 +188,12 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
     if !viewer_label(window.label()) {
         return Err("Open the tool from a PACSman viewer.".into());
     }
-    show_tool(&app, &window, &tool, "pacs-search-refresh")
+    let tool_window = tool_window(&app, &window, &tool, "pacs-search-refresh")?;
+    show_tool(&window, &tool_window)
 }
 
-/// `search_event` tells a search window that is already loaded why it is being shown.
-fn show_tool(app: &AppHandle, window: &WebviewWindow, tool: &str, search_event: &str) -> Result<(), String> {
+/// Finds the tool window or creates it hidden. `search_event` tells a search window that is already loaded what to do.
+fn tool_window(app: &AppHandle, window: &WebviewWindow, tool: &str, search_event: &str) -> Result<WebviewWindow, String> {
     let (page, title) = match tool {
         "search" => ("desktop/search.html", "PACSman Search"),
         "downloads" => ("desktop/downloads.html", "PACSman Downloads"),
@@ -201,12 +202,12 @@ fn show_tool(app: &AppHandle, window: &WebviewWindow, tool: &str, search_event: 
         _ => return Err("Unknown PACSman tool.".into()),
     };
     let label = format!("{tool}-{}", window.label());
-    let tool_window = match app.get_webview_window(&label) {
+    match app.get_webview_window(&label) {
         Some(tool_window) => {
             if tool == "search" {
                 tool_window.eval(format!("window.dispatchEvent(new Event('{search_event}'))")).map_err(message)?;
             }
-            tool_window
+            Ok(tool_window)
         },
         None => {
             let width = if tool == "search" {
@@ -223,9 +224,12 @@ fn show_tool(app: &AppHandle, window: &WebviewWindow, tool: &str, search_event: 
             // Win32 owned windows are grouped under their owner in Alt+Tab.
             #[cfg(not(windows))]
             let builder = builder.parent(window).map_err(message)?;
-            builder.build().map_err(message)?
+            builder.build().map_err(message)
         }
-    };
+    }
+}
+
+fn show_tool(window: &WebviewWindow, tool_window: &WebviewWindow) -> Result<(), String> {
     let origin = window.outer_position().map_err(message)?;
     let owner_size = window.outer_size().map_err(message)?;
     let tool_size = tool_window.outer_size().map_err(message)?;
@@ -517,7 +521,7 @@ fn main() {
         .manage(TransferViewers::default())
         .manage(LastViewerPosition::default())
         .manage(handoff::Handoffs::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, handoff::pacs_take_handoff, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_check_update, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, handoff::pacs_take_handoff, handoff::pacs_handoff_status, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_check_update, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
         .on_window_event(|window, event| {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }) && let Some(viewer) = window.app_handle().get_webview_window("viewer-1") {
                 remember_viewer_position(&viewer, matches!(event, WindowEvent::CloseRequested { .. }));

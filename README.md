@@ -28,7 +28,7 @@ Open **Search**, then use the settings cog to enter the PACS host, port, remote 
 
 ## Open a study from the RIS
 
-The Windows installer registers `pacsman-ris://` links for the current user. A link such as `pacsman-ris://open/TEST123` starts PACSman, or uses the copy that is already running, and searches the server selected in **Search** for that exact accession number. One match opens in the viewer. With no match, several matches, or no server, nothing opens and the Search window explains why. The accession number may have up to 64 letters, digits, dots, underscores and hyphens, and must start with a letter or digit.
+The Windows installer registers `pacsman-ris://` links for the current user. A link such as `pacsman-ris://open/TEST123` starts PACSman, or uses the copy that is already running, and searches the server selected in **Search** for that exact accession number. One match opens in the viewer, which shows progress while Search stays hidden. With several matches, the Search window appears so you can choose. With no match, no server, or a failed transfer, nothing opens and the viewer explains why. The accession number may have up to 64 letters, digits, dots, underscores and hyphens, and must start with a letter or digit.
 
 The portable EXE does not register the links. Uninstalling PACSman removes them.
 
@@ -43,13 +43,19 @@ The installer also includes `pacsman-native-host.exe`, a native messaging host f
 - Success: `{"ok":true}`. PACSman was started or told about the study. PACSman itself shows progress and problems.
 - Failure: `{"ok":false,"error":"..."}` with `invalid_request`, `forbidden` or `launch_failed`
 
-Setup asks for the extension ID on its last step. Silent setup takes `/BRAVEEXTENSION=<id>`. To set or change it later, run this and use the ID from `brave://extensions`:
+Installing or updating PACSman registers the RIS extension, whose ID is `eomcogdfmoaikgjeppegalifcdaipcdc`. An unpacked extension gets that ID in every folder when its `manifest.json` has this public key:
+
+```json
+"key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA+1znt17iwCcU0UE0X0kSFhYthfCd2p3WpuOq/63dpSQeWBA1QF30WKq2D8m2+/Zu8iVEEYkR1qX/lPSoKi4G4ZioFV1qRbWMD0UAYTvOkVwPpAig4tO/yH05yneLeIvAukSfAoiiAfuPQbBPFyfxvmpK6hyJdWLQ7VFkPJRRbkoSUK5FIZIT/gtg5BE5gKz20QsZeUaM2zrl6qAr/elEC63X7C0yAfs2TlVGX4BKGcrX6VPXS/V1hOTjhYWXMTKi0TOqdj+tbgupeVEAmaIUNYJ5NIIDyxSDlDcvksoEELiWYWoJepTXndfUL5j6IZf7ZngvRYJ1Qqm/oI4kgZNaFwIDAQAB"
+```
+
+Only one ID can use the host. To use another extension instead, pass `/BRAVEEXTENSION=<id>` to setup or run this:
 
 ```powershell
 & "$env:LOCALAPPDATA\PACSman\pacsman-native-host.exe" register <id>
 ```
 
-Only that ID can use the host. Updates keep it. Uninstalling removes the registration, and also forgets the ID if you choose to delete the app data. Run the same program with `unregister --forget` to remove it without uninstalling.
+Updates keep that choice. Register the ID above to go back. Uninstalling removes the registration, and also forgets the other ID if you choose to delete the app data. Run the same program with `unregister --forget` to remove both without uninstalling. The next update registers the RIS extension again.
 
 ## Local DICOM and ZIP files
 

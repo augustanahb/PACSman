@@ -90,6 +90,8 @@
     onTransferProgress: callback => listen("pacsman-transfer-progress", event => callback(event.payload)),
     openCachedStudies: (entries, target, progressive = false) => invoke("pacs_open_studies", { entries, target, progressive }),
     takeHandoff: () => invoke("pacs_take_handoff"),
+    reportRisStatus: (text, choose = false) => invoke("pacs_handoff_status", { text, choose }),
+    onRisStatus: callback => listen("pacsman-ris-status", event => callback(event.payload)),
     closeCachedStudies: () => invoke("pacs_close_studies"),
     exportStudies: (entries, zip, format) => invoke("pacs_export", { entries, zip, format }),
     onCachedStudies(callback) {

@@ -4,12 +4,19 @@ use std::{fs, path::PathBuf};
 pub const HOST_NAME: &str = "io.github.augustanahb.pacsman";
 const HOST: &str = if cfg!(windows) { "pacsman-native-host.exe" } else { "pacsman-native-host" };
 
+/// The RIS extension. The public `key` in its manifest gives it this ID in every folder.
+#[cfg(any(windows, test))]
+const RIS_EXTENSION: &str = "eomcogdfmoaikgjeppegalifcdaipcdc";
+
 /// Brave keeps Chromium's lookup, which reads Chrome's key.
 #[cfg(windows)]
 const HOSTS_KEY: &str = r"Software\Google\Chrome\NativeMessagingHosts";
-/// Remembers the extension ID, so an upgrade or a new installation can register again.
+/// Remembers an extension ID that replaces `RIS_EXTENSION`, so an upgrade or a new installation keeps it.
 #[cfg(windows)]
-const EXTENSION_KEY: &str = r"Software\PACSman\BraveExtension";
+const OTHER_EXTENSION_KEY: &str = r"Software\PACSman\OtherBraveExtension";
+/// PACSman 0.2.69 to 0.2.72 saved the ID here. The RIS extension has a fixed ID since then.
+#[cfg(windows)]
+const OLD_EXTENSION_KEY: &str = r"Software\PACSman\BraveExtension";
 
 /// The manifest beside this program names the one extension that may use it.
 pub struct Registration {
@@ -54,6 +61,15 @@ impl Registration {
 }
 
 #[cfg(windows)]
+fn forget(key: &str) -> Result<(), String> {
+    use windows_registry::CURRENT_USER;
+    if CURRENT_USER.open(key).is_err() {
+        return Ok(());
+    }
+    CURRENT_USER.remove_tree(key).map_err(|error| format!("Could not remove the Brave registration: {error}"))
+}
+
+#[cfg(windows)]
 impl Registration {
     pub fn register(&self, extension: &str) -> Result<&'static str, String> {
         use windows_registry::CURRENT_USER;
@@ -65,30 +81,32 @@ impl Registration {
             .and_then(|key| key.set_string("", value))
             .map_err(|error| format!("Could not register with Brave: {error}"));
         write(&format!(r"{HOSTS_KEY}\{HOST_NAME}"), &self.manifest().to_string_lossy())?;
-        write(EXTENSION_KEY, extension)?;
+        if extension == RIS_EXTENSION {
+            forget(OTHER_EXTENSION_KEY)?;
+        } else {
+            write(OTHER_EXTENSION_KEY, extension)?;
+        }
+        forget(OLD_EXTENSION_KEY)?;
         Ok("PACSman is registered for the Brave extension.")
     }
 
-    /// Registers again with the ID from last time, if there is one.
+    /// Registers the RIS extension, or the one that was chosen instead.
     pub fn restore(&self) -> Result<&'static str, String> {
-        use windows_registry::CURRENT_USER;
-        match CURRENT_USER.open(EXTENSION_KEY).and_then(|key| key.get_string("")) {
-            Ok(extension) => self.register(&extension),
-            Err(_) => Ok("No Brave extension is set up."),
-        }
+        let other = windows_registry::CURRENT_USER.open(OTHER_EXTENSION_KEY).and_then(|key| key.get_string(""));
+        self.register(other.as_deref().unwrap_or(RIS_EXTENSION))
     }
 
-    pub fn unregister(&self, forget: bool) -> Result<&'static str, String> {
+    pub fn unregister(&self, forget_extension: bool) -> Result<&'static str, String> {
         use windows_registry::CURRENT_USER;
-        let failed = |error| format!("Could not remove the Brave registration: {error}");
         let key = format!(r"{HOSTS_KEY}\{HOST_NAME}");
         let registered = CURRENT_USER.open(&key).and_then(|key| key.get_string(""));
         // Another PACSman folder may have registered since. Leave that registration alone.
         if registered.is_ok_and(|path| path.eq_ignore_ascii_case(&self.manifest().to_string_lossy())) {
-            CURRENT_USER.remove_tree(&key).map_err(failed)?;
+            forget(&key)?;
         }
-        if forget && CURRENT_USER.open(EXTENSION_KEY).is_ok() {
-            CURRENT_USER.remove_tree(EXTENSION_KEY).map_err(failed)?;
+        if forget_extension {
+            forget(OTHER_EXTENSION_KEY)?;
+            forget(OLD_EXTENSION_KEY)?;
         }
         match fs::remove_file(self.manifest()) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound =>
@@ -151,6 +169,7 @@ mod tests {
     #[test]
     fn checks_extension_ids() {
         assert!(valid_extension(EXTENSION));
+        assert!(valid_extension(RIS_EXTENSION));
         for id in ["", "abc", "*", &EXTENSION.to_uppercase(), "abcdefghijklmnopabcdefghijklmnoq", &format!("{EXTENSION}a")] {
             assert!(!valid_extension(id), "{id}");
         }
