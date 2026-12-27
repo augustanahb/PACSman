@@ -8,7 +8,9 @@
 .search-window #search button[type="submit"] { margin-top: .15rem; width: 100%; background: var(--accent); color: #102622; }
 .search-window #status { margin: .55rem 0 0; }
 .search-window #status:empty { display: none; }
-.search-results { height: 100%; overflow: auto; }
+.search-list { display: flex; flex-direction: column; }
+.search-results { flex: 1; min-height: 0; overflow: auto; }
+#ris-message { margin: 0; color: #fff; padding: .7rem .8rem; border-bottom: 1px solid var(--accent); font-size: 1rem; overflow-wrap: anywhere; }
 .search-window #studies { width: 100%; table-layout: fixed; }
 .search-window #studies :is(th, td) { overflow: hidden; text-overflow: ellipsis; }
 .search-window #studies th:nth-child(1) { width: 21%; }

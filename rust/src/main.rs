@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod gateway;
+mod handoff;
 #[cfg(windows)]
 mod updates;
 mod performance;
@@ -186,7 +187,12 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
     if !viewer_label(window.label()) {
         return Err("Open the tool from a PACSman viewer.".into());
     }
-    let (page, title) = match tool.as_str() {
+    show_tool(&app, &window, &tool, "pacs-search-refresh")
+}
+
+/// `search_event` tells a search window that is already loaded why it is being shown.
+fn show_tool(app: &AppHandle, window: &WebviewWindow, tool: &str, search_event: &str) -> Result<(), String> {
+    let (page, title) = match tool {
         "search" => ("desktop/search.html", "PACSman Search"),
         "downloads" => ("desktop/downloads.html", "PACSman Downloads"),
         #[cfg(any(windows, target_os = "linux"))]
@@ -197,7 +203,7 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
     let tool_window = match app.get_webview_window(&label) {
         Some(tool_window) => {
             if tool == "search" {
-                tool_window.eval("window.dispatchEvent(new Event('pacs-search-refresh'))").map_err(message)?;
+                tool_window.eval(format!("window.dispatchEvent(new Event('{search_event}'))")).map_err(message)?;
             }
             tool_window
         },
@@ -208,14 +214,14 @@ async fn pacs_show_tool(window: WebviewWindow, app: AppHandle, tool: String) -> 
                         .clamp(650.0, 1280.0)
                 })
             } else { 1020.0 };
-            let builder = window_builder(&app, &label, page)
+            let builder = window_builder(app, &label, page)
                 .title(title)
                 .inner_size(width, 615.0)
                 .min_inner_size(650.0, 400.0)
                 .visible(false);
             // Win32 owned windows are grouped under their owner in Alt+Tab.
             #[cfg(not(windows))]
-            let builder = builder.parent(&window).map_err(message)?;
+            let builder = builder.parent(window).map_err(message)?;
             builder.build().map_err(message)?
         }
     };
@@ -260,6 +266,8 @@ fn pacs_take_studies(window: WebviewWindow, app: AppHandle) -> Result<Option<Val
     if !viewer_label(window.label()) {
         return Err("Unknown PACSman viewer.".into());
     }
+    // The viewer asks once its own listener is in place, so it can now receive studies.
+    handoff::viewer_ready(&app, window.label());
     Ok(app.state::<PendingStudies>().0.lock().map_err(message)?.remove(window.label()))
 }
 
@@ -495,18 +503,20 @@ fn main() {
         return;
     }
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
             if let Some(window) = app.get_webview_window("viewer-1") {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
+            handoff::receive(app, arguments.get(1..).unwrap_or_default());
         }))
         .manage(GatewayState::default())
         .manage(PendingStudies::default())
         .manage(OpenStudies::default())
         .manage(TransferViewers::default())
         .manage(LastViewerPosition::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_check_update, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
+        .manage(handoff::Handoffs::default())
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, handoff::pacs_take_handoff, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_check_update, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
         .on_window_event(|window, event| {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }) && let Some(viewer) = window.app_handle().get_webview_window("viewer-1") {
                 remember_viewer_position(&viewer, matches!(event, WindowEvent::CloseRequested { .. }));
@@ -520,6 +530,7 @@ fn main() {
             if matches!(event, WindowEvent::Destroyed) && viewer_label(window.label()) {
                 let app = window.app_handle().clone();
                 let label = window.label().to_owned();
+                handoff::viewer_closed(&app, &label);
                 for tool in PACS_TOOLS {
                     if let Some(child) = app.get_webview_window(&format!("{tool}-{label}")) {
                         let _ = child.destroy();
@@ -535,6 +546,9 @@ fn main() {
                 updates::remove_old_downloads(&parent.join("PACSman").join("Updates"));
             }
             viewer(app.handle(), "viewer-1", true)?;
+            let arguments: Vec<_> = std::env::args_os().skip(1)
+                .map(|argument| argument.to_string_lossy().into_owned()).collect();
+            handoff::receive(app.handle(), &arguments);
             Ok(())
         })
         .build(tauri::generate_context!())
