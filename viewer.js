@@ -5227,7 +5227,7 @@ function start() {
         await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
         imageStatus.textContent = "Snapshot copied.";
       } else if (window.pacsmanDesktop?.saveSnapshot) {
-        const path = await window.pacsmanDesktop.saveSnapshot([...new Uint8Array(await (await png).arrayBuffer())]);
+        const path = await window.pacsmanDesktop.saveSnapshot(new Uint8Array(await (await png).arrayBuffer()));
         if (path) imageStatus.textContent = "Snapshot saved.";
       } else if (window.showDirectoryPicker) {
         const directory = await window.showDirectoryPicker({ mode: "readwrite" });

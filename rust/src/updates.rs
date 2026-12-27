@@ -128,11 +128,25 @@ pub fn stage(folder: &Path) -> Result<PathBuf, String> {
     let mut staged = tempfile::NamedTempFile::new_in(folder).map_err(to_message)?;
     apply(&base, &patch, manifest.size, staged.as_file_mut()).map_err(to_message)?;
     staged.as_file_mut().sync_all().map_err(to_message)?;
-    if sha256(&fs::read(staged.path()).map_err(to_message)?) != manifest.exe_sha256 {
+    drop((base, patch));
+    if file_sha256(staged.path()).map_err(to_message)? != manifest.exe_sha256 {
         return Err("The updated EXE did not pass verification.".into());
     }
     staged.persist(&output).map_err(to_message)?;
     Ok(output)
+}
+
+fn file_sha256(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut context = digest::Context::new(&digest::SHA256);
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(context.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect());
+        }
+        context.update(&buffer[..read]);
+    }
 }
 
 /// Remove installers and portable builds that have already been applied.

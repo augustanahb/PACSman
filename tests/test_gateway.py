@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian
-from pynetdicom import AE, evt
+from pynetdicom import AE, build_context, evt
 from pynetdicom import sop_class as sop
 
 GATEWAY = Path(__file__).resolve().parent.parent / "desktop" / "gateway.py"
@@ -62,6 +62,26 @@ def get(event):
         yield 0xFF00, ds
 
 
+LISTENER_PORT = []
+ROGUE = []
+
+
+def move(event):
+    study = event.identifier.StudyInstanceUID
+    selected = STUDIES.get(study, [])
+    yield "127.0.0.1", LISTENER_PORT[0], {"contexts": [build_context(sop.CTImageStorage, ExplicitVRLittleEndian)]}
+    yield len(selected)
+    # While the move is active, an unknown sender on another address tries to add an image.
+    stranger = AE(ae_title="STRANGER")
+    stranger.add_requested_context(sop.CTImageStorage, ExplicitVRLittleEndian)
+    association = stranger.associate("127.0.0.1", LISTENER_PORT[0], ae_title="RADIANT",
+                                     bind_address=("127.0.0.2", 0))
+    ROGUE.append(association.send_c_store(instance(study, 1, 99)).Status)
+    association.release()
+    for ds in selected:
+        yield 0xFF00, ds
+
+
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -72,20 +92,25 @@ class GatewayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         pacs = AE(ae_title="DEMO_PACS")
-        for context in (sop.StudyRootQueryRetrieveInformationModelFind, sop.StudyRootQueryRetrieveInformationModelGet):
+        for context in (sop.StudyRootQueryRetrieveInformationModelFind, sop.StudyRootQueryRetrieveInformationModelGet,
+                        sop.StudyRootQueryRetrieveInformationModelMove):
             pacs.add_supported_context(context)
         for storage in (sop.CTImageStorage, sop.BasicTextSRStorage):
             pacs.add_supported_context(storage, ExplicitVRLittleEndian, scu_role=False, scp_role=True)
         port = free_port()
         cls.pacs = pacs.start_server(("127.0.0.1", port), block=False,
-                                     evt_handlers=[(evt.EVT_C_FIND, find), (evt.EVT_C_GET, get)])
+                                     evt_handlers=[(evt.EVT_C_FIND, find), (evt.EVT_C_GET, get),
+                                                   (evt.EVT_C_MOVE, move)])
         cls.folder = Path(tempfile.mkdtemp())
         for name in ("data", "session", "temp"):
             (cls.folder / name).mkdir()
+        LISTENER_PORT.append(free_port())
         (cls.folder / "data" / "pacs.json").write_text(json.dumps({
-            "local": {"ae_title": "RADIANT", "listener_port": free_port()},
+            "local": {"ae_title": "RADIANT", "listener_port": LISTENER_PORT[0]},
             "servers": [{"id": "demo", "host": "127.0.0.1", "port": port, "ae_title": "DEMO_PACS",
-                         "retrieve": "C-GET", "description": ""}],
+                         "retrieve": "C-GET", "description": ""},
+                        {"id": "move", "host": "127.0.0.1", "port": port, "ae_title": "DEMO_PACS",
+                         "retrieve": "C-MOVE", "description": ""}],
             "selected": "demo", "model": "study"}))
         temp = str(cls.folder / "temp")
         environment = dict(os.environ, PACSMAN_DATA=str(cls.folder / "data"), PACSMAN_GATEWAY_TOKEN=TOKEN,
@@ -111,8 +136,8 @@ class GatewayTests(unittest.TestCase):
         with urllib.request.urlopen(request, timeout=60) as response:
             return response.read()
 
-    def retrieve(self, study, temporary=True):
-        output = self.call("/api/retrieve", {"server": "demo", "temporary": temporary,
+    def retrieve(self, study, temporary=True, server="demo"):
+        output = self.call("/api/retrieve", {"server": server, "temporary": temporary,
                                              "studies": [{"study": study, "patient": "DEMO"}]})
         events = [json.loads(line) for line in output.splitlines()]
         final = [event for event in events if "instances" in event or "error" in event][-1]
@@ -167,6 +192,33 @@ class GatewayTests(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual((job["state"], job["completed"]), ("finished", 6), job)
         self.assertEqual(self.images(study, job["cache"]), 6)
+
+    def test_move_accepts_the_pacs_and_refuses_strangers(self):
+        study = ROOT_UID + ".6"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+        final, _ = self.retrieve(study, server="move")
+        self.assertEqual(final.get("instances"), 3, final)
+        self.assertEqual(set(ROGUE), {0x0124})
+
+    def test_downloads_list_refresh(self):
+        study = ROOT_UID + ".7"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+        first, _ = self.retrieve(study, False)
+        entries = [{"study": study, "cache": first["cache"]}]
+        STUDIES[study] += [instance(study, 1, n) for n in range(4, 7)]
+        result = json.loads(self.call("/api/downloads/refresh", {"entries": entries}))
+        self.assertEqual(result, {"warnings": []})
+        self.assertEqual(self.images(study, first["cache"]), 6)
+
+    def test_progressive_open_serves_every_image(self):
+        study = ROOT_UID + ".8"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+        output = self.call("/api/retrieve", {"server": "demo", "temporary": True, "progressive": True,
+                                             "studies": [{"study": study, "patient": "DEMO"}]})
+        cache = json.loads(output.splitlines()[0])["preview"][0]["cache"]
+        snapshot = json.loads(self.call(f"/dicomweb/cache/{cache}/studies/{study}/progress?offset=0"))
+        self.assertTrue(snapshot["finished"])
+        self.assertEqual(len(snapshot["items"]), 3)
 
 
 if __name__ == "__main__":

@@ -85,12 +85,10 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           $version = (Get-Content rust/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $previous = @{ '0.2.31'='0.2.30'; '0.2.33'='0.2.32' }[$version]
-          if (!$previous) { exit 0 }
           $seed = Join-Path $env:RUNNER_TEMP 'previous-pacsman-setup.exe'
           $location = Join-Path $env:RUNNER_TEMP 'PACSmanInstallProbe'
           $setup = Get-ChildItem rust/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          Invoke-WebRequest "https://github.com/augustanahb/PACSman/releases/download/v$previous/PACSman-Windows-x64-Setup.exe" -OutFile $seed
+          Invoke-WebRequest "https://github.com/augustanahb/PACSman/releases/latest/download/PACSman-Windows-x64-Setup.exe" -OutFile $seed
           function Invoke-ProbeSetup([string]$Path, [string[]]$Flags) {
             $start = [Diagnostics.ProcessStartInfo]::new($Path)
             $start.UseShellExecute = $false
@@ -100,9 +98,8 @@ jobs:
             if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) { throw "Setup failed: $Path" }
           }
           Invoke-ProbeSetup $seed @('/S', "/D=$location")
-          $seeded = Join-Path $location 'pacsman-rust-preview.exe'
           $original = Join-Path $location 'pacsman-rust.exe'
-          if ((Get-Item -LiteralPath $seeded).VersionInfo.ProductVersion -ne $previous) { throw 'Initial install did not finish' }
+          $previous = (Get-Item -LiteralPath $original).VersionInfo.ProductVersion
           Invoke-ProbeSetup $setup.FullName @('/S', '/UPDATE', '/R', "/D=$location")
           if ((Get-Item -LiteralPath $original).VersionInfo.ProductVersion -ne $version) { throw 'Installed EXE was not upgraded' }
           $reopened = Get-Process -Name 'pacsman-rust' -ErrorAction SilentlyContinue | Where-Object Path -eq $original

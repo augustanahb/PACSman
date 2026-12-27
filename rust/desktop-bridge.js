@@ -78,7 +78,7 @@
     },
     showSearch: () => invoke("pacs_show_tool", { tool: "search" }),
     showDownloads: () => invoke("pacs_show_tool", { tool: "downloads" }),
-    saveSnapshot: png => invoke("save_snapshot", { png }),
+    saveSnapshot: png => invoke("save_snapshot", png),
     showCompanionStudies: /Windows|Linux/.test(navigator.userAgent)
       ? () => invoke("pacs_show_tool", { tool: "companion" }) : undefined,
     setDownloadLocation: reset => invoke("pacs_set_download_location", { reset }),

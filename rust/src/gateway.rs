@@ -1,7 +1,7 @@
 use crate::Study;
 use serde::Serialize;
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{Mutex, mpsc},
@@ -20,7 +20,6 @@ struct Gateway {
     child: Child,
     connection: Connection,
     export_token: String,
-    session_cache: tempfile::TempDir,
 }
 
 impl Drop for Gateway {
@@ -30,28 +29,42 @@ impl Drop for Gateway {
     }
 }
 
+/// Field order matters: the gateway stops before its temporary studies are removed.
 #[derive(Default)]
-pub struct GatewayState(Mutex<Option<Gateway>>);
+struct State {
+    gateway: Option<Gateway>,
+    session_cache: Option<tempfile::TempDir>,
+}
+
+#[derive(Default)]
+pub struct GatewayState(Mutex<State>);
 
 impl GatewayState {
     pub fn connection(&self, app: &AppHandle) -> Result<Connection, String> {
         let mut state = self.0.lock().map_err(message)?;
-        if let Some(gateway) = state.as_mut() {
+        if let Some(gateway) = state.gateway.as_mut() {
             if gateway.child.try_wait().map_err(message)?.is_none() {
                 return Ok(gateway.connection.clone());
             }
         }
-        *state = None;
-        let gateway = start(app)?;
+        state.gateway = None;
+        // A restarted gateway keeps the studies that open viewers still point to.
+        let session_cache = match state.session_cache.take() {
+            Some(cache) => cache,
+            None => tempfile::Builder::new().prefix("pacsman-studies-").tempdir().map_err(message)?,
+        };
+        let gateway = start(app, session_cache.path());
+        state.session_cache = Some(session_cache);
+        let gateway = gateway?;
         let connection = gateway.connection.clone();
-        *state = Some(gateway);
+        state.gateway = Some(gateway);
         Ok(connection)
     }
 
     pub fn export_credentials(&self, app: &AppHandle) -> Result<(Connection, String), String> {
         let connection = self.connection(app)?;
         let state = self.0.lock().map_err(message)?;
-        let gateway = state.as_ref().ok_or("PACS gateway closed.")?;
+        let gateway = state.gateway.as_ref().ok_or("PACS gateway closed.")?;
         if gateway.connection.token != connection.token {
             return Err("PACS gateway restarted. Try exporting again.".into());
         }
@@ -60,17 +73,17 @@ impl GatewayState {
 
     pub fn stop(&self) {
         if let Ok(mut state) = self.0.lock() {
-            *state = None;
+            *state = State::default();
         }
     }
 
     pub fn release_studies(&self, entries: &[Study]) -> Result<(), String> {
         let state = self.0.lock().map_err(message)?;
-        let Some(gateway) = state.as_ref() else { return Ok(()) };
+        let Some(session_cache) = state.session_cache.as_ref() else { return Ok(()) };
         // One locked file must not stop the other studies from being removed.
         let mut failure = None;
         for entry in entries {
-            let directory = gateway.session_cache.path().join(&entry.cache).join(&entry.study);
+            let directory = session_cache.path().join(&entry.cache).join(&entry.study);
             match std::fs::remove_dir_all(directory) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -165,21 +178,46 @@ fn gateway_executable(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().resource_dir().map_err(message)?.join("gateway").join("pacsman-gateway"))
 }
 
-fn start(app: &AppHandle) -> Result<Gateway, String> {
+/// Keep where the gateway failed, but not error messages: those can name patient files.
+fn keep_error_trace(source: impl std::io::Read, path: PathBuf) {
+    let Ok(mut log) = std::fs::File::create(path) else {
+        let _ = std::io::copy(&mut BufReader::new(source), &mut std::io::sink());
+        return;
+    };
+    let mut written = 0;
+    // Keep reading past the size limit so the gateway never blocks on a full pipe.
+    for line in BufReader::new(source).split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&line);
+        let line = line.trim_end();
+        let kept = if line.starts_with("Traceback") || line.starts_with("  File ") {
+            line
+        } else {
+            let name = line.split(':').next().unwrap_or_default();
+            if name.contains(char::is_whitespace) || !(name.ends_with("Error") || name.ends_with("Exception")) {
+                continue;
+            }
+            name
+        };
+        if written < 256 * 1024 && writeln!(log, "{kept}").is_ok() {
+            written += kept.len() + 1;
+        }
+    }
+}
+
+fn start(app: &AppHandle, session_cache: &std::path::Path) -> Result<Gateway, String> {
     let token = token()?;
     let export_token = self::token()?;
-    let session_cache = tempfile::Builder::new().prefix("pacsman-studies-").tempdir().map_err(message)?;
     let executable = gateway_executable(app)?;
     let mut command = Command::new(&executable);
     command
         .env("PACSMAN_DATA", app.path().app_data_dir().map_err(message)?)
         .env("PACSMAN_GATEWAY_TOKEN", &token)
         .env("PACSMAN_EXPORT_TOKEN", &export_token)
-        .env("PACSMAN_SESSION_CACHE", session_cache.path())
+        .env("PACSMAN_SESSION_CACHE", session_cache)
         .env("PACSMAN_TAURI", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -191,6 +229,10 @@ fn start(app: &AppHandle) -> Result<Gateway, String> {
 
     let mut child = command.spawn().map_err(|error| format!("Could not start the bundled PACS gateway. {error}"))?;
     let stdout = child.stdout.take().expect("gateway standard output is piped");
+    let stderr = child.stderr.take().expect("gateway standard error is piped");
+    let log = app.path().app_local_data_dir().map_err(message)?;
+    let _ = std::fs::create_dir_all(&log);
+    thread::spawn(move || keep_error_trace(stderr, log.join("gateway-errors.log")));
     let (sender, receiver) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut sender = Some(sender);
@@ -208,7 +250,6 @@ fn start(app: &AppHandle) -> Result<Gateway, String> {
             child,
             connection: Connection { origin: format!("http://127.0.0.1:{port}"), token },
             export_token,
-            session_cache,
         }),
         Err(_) => {
             let _ = child.kill();

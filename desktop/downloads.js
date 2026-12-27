@@ -70,6 +70,13 @@ async function openStudies(selected, target = "parent") {
   if (busy || !selected.length) return;
   busy = true;
   updateActions();
+  status.textContent = "Checking the PACS for new images…";
+  try {
+    // Never blocks opening: an unreachable PACS leaves the saved copy as it is.
+    const { warnings } = await request("/api/downloads/refresh",
+      { entries: selected.map(({ study, cache }) => ({ study, cache })) });
+    if (warnings.length) window.alert(warnings.join("\n"));
+  } catch (error) { console.warn(error); }
   status.textContent = selected.length === 1 ? "Opening study…" : `Opening ${selected.length} studies…`;
   try { await window.pacsmanDesktop.openCachedStudies(selected, target); }
   catch (error) { status.textContent = error.message; }

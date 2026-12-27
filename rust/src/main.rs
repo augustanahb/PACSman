@@ -391,7 +391,12 @@ async fn pacs_set_download_location(window: WebviewWindow, app: AppHandle, reset
 }
 
 #[tauri::command]
-async fn save_snapshot(window: WebviewWindow, png: Vec<u8>) -> Result<Option<String>, String> {
+async fn save_snapshot(window: WebviewWindow, request: tauri::ipc::Request<'_>) -> Result<Option<String>, String> {
+    // Raw bytes normally; a number array if the webview falls back to JSON messaging.
+    let png: Vec<u8> = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        tauri::ipc::InvokeBody::Json(value) => Vec::<u8>::deserialize(value).map_err(message)?,
+    };
     if !viewer_label(window.label()) || png.len() > 64 * 1024 * 1024 || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("Invalid snapshot.".into());
     }

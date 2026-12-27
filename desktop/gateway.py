@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import batched, chain, groupby
 from pathlib import Path
 from queue import Empty
-from threading import BoundedSemaphore, Event, Lock, RLock, Thread
+from threading import BoundedSemaphore, Condition, Event, Lock, RLock, Thread
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -89,6 +90,8 @@ POST_LOCK = Lock()
 CACHE_MUTATION_LOCK = Lock()
 STUDY_LOCKS = {}
 TRANSFER_LOCK = RLock()
+STAGE_READS = {}
+STAGE_READ_DONE = Condition(TRANSFER_LOCK)
 TRANSFERS = {}
 VIEWER_INDEX_LIMIT = 10000
 DOWNLOAD_LOCK = RLock()
@@ -425,6 +428,24 @@ def status_text(code):
 
 # ---------------------------------------------------------------- listener
 
+def hold_stage(stage):
+    """Call with TRANSFER_LOCK held so the folder stays in place after the lock is released."""
+    STAGE_READS[stage] = STAGE_READS.get(stage, 0) + 1
+
+
+def release_stage(stage):
+    with TRANSFER_LOCK:
+        STAGE_READS[stage] -= 1
+        if not STAGE_READS[stage]:
+            del STAGE_READS[stage]
+            STAGE_READ_DONE.notify_all()
+
+
+def wait_for_stage_reads(stage):
+    """Call with TRANSFER_LOCK held, before moving or removing a staging folder."""
+    STAGE_READ_DONE.wait_for(lambda: stage not in STAGE_READS, timeout=10)
+
+
 def compact_uid(value):
     return sha256(uid(value).encode("ascii")).hexdigest()[:16]
 
@@ -457,7 +478,27 @@ def store_object(ds, file_meta, study, stage, header=None):
         return 0xA700
 
 
+def trusted_sender(ae_title, address):
+    """A sender counts when its AE Title or address matches any configured PACS server."""
+    for server in CONFIG["servers"]:
+        if str(ae_title).strip() == server["ae_title"].strip():
+            return True
+        try:
+            if address in {info[4][0] for info in socket.getaddrinfo(server["host"], None)}:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def listener_store(event):
+    requestor = event.assoc.requestor
+    trusted = getattr(event.assoc, "pacsman_trusted", None)
+    if trusted is None:
+        trusted = event.assoc.pacsman_trusted = trusted_sender(requestor.ae_title, requestor.address)
+    if not trusted:
+        LISTENER["rejected"] = f"{str(requestor.ae_title).strip()} at {requestor.address}"
+        return 0x0124
     study = str(event.dataset.get("StudyInstanceUID", ""))
     with ACTIVE_LOCK:
         target = ACTIVE.get(study)
@@ -762,6 +803,7 @@ def retrieve_move(study, patient, server, stage, progress, receipt, job=None):
         raise Problem(502, f"C-MOVE needs the local listener. {LISTENER['message']}")
     local = CONFIG["local"]
     model = MODELS[CONFIG["model"]][2]
+    LISTENER.pop("rejected", None)
     with ACTIVE_LOCK:
         ACTIVE[study] = (stage, receipt)
     try:
@@ -790,6 +832,9 @@ def retrieve_move(study, patient, server, stage, progress, receipt, job=None):
     if code == 0xA801:
         raise Problem(502, f"The PACS does not know the move destination \"{local['ae_title']}\". Register it "
                            f"in the PACS with this computer's IP address and listener port {local['listener_port']}.")
+    if (code != 0 or not count) and LISTENER.get("rejected"):
+        raise Problem(502, f"Images from {LISTENER['rejected']} were refused because no configured PACS server "
+                           "has that AE Title or address. Add it in PACS settings if it belongs to your PACS.")
     if code != 0 or not count:
         error = TransferUnavailable if code is None else Problem
         raise error(502, f"C-MOVE did not deliver images (status {status_text(code)}, {count} unique objects "
@@ -891,15 +936,51 @@ def pacs_instance_count(study, patient, server):
             assoc.release()
 
 
-def newer_on_pacs(study, patient, server, directory):
-    """Return the PACS count if it exceeds what this copy was fetched with, else None."""
+def fetched_count(directory):
+    """How many objects this copy accounts for, including any the PACS counted but did not send."""
     known = count_objects(directory)
     try:
-        known = max(known, int(extended_io_path(directory / PACS_COUNT_NAME).read_text(encoding="ascii")))
+        return max(known, int(extended_io_path(directory / PACS_COUNT_NAME).read_text(encoding="ascii")))
     except (OSError, ValueError):
-        pass
+        return known
+
+
+def newer_on_pacs(study, patient, server, directory):
+    """Return the PACS count if it exceeds what this copy was fetched with, else None."""
+    known = fetched_count(directory)
     count = pacs_instance_count(study, patient, server)
     return count if count is not None and count > known else None
+
+
+def refresh_downloads(body):
+    entries = body.get("entries") if isinstance(body, dict) else None
+    if not isinstance(entries, list):
+        raise Problem(400, "Choose downloaded studies.")
+    # Entries for one endpoint share a cache; the selected one is listed last so it wins.
+    servers = {cache_root(server).name: server
+               for server in sorted(CONFIG["servers"], key=lambda server: server["id"] == CONFIG["selected"])}
+    unreachable, warnings = set(), []
+    for entry in entries:
+        study = uid(entry.get("study", ""))
+        cache = str(entry.get("cache", ""))
+        server = servers.get(cache)
+        directory = persistent_study_directory(study, cache) if server and cache not in unreachable else None
+        if not directory:
+            continue
+        count = pacs_instance_count(study, "", server)
+        if count is None:
+            unreachable.add(cache)  # Do not wait again for every selected study.
+            continue
+        if count <= fetched_count(directory):
+            continue
+        summary = cache_download_summary(directory, study, cache) or {}
+        patient = str((summary.get("00100020", {}).get("Value") or [""])[0])
+        try:
+            retrieve(study, patient, server,
+                     lambda event: warnings.append(event["warning"]) if "warning" in event else None)
+        except (Problem, OSError) as error:
+            warnings.append(f"Could not update a study from the PACS. {error}")
+    return {"warnings": warnings}
 
 
 def discard_replaced(directory):
@@ -1014,6 +1095,7 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
         with DOWNLOAD_LOCK, TRANSFER_LOCK:
             if job and job["state"] != "running":
                 raise Problem(409, "Download interrupted.")
+            wait_for_stage_reads(stage)
             if expected is not None and expected > count:
                 (stage / PACS_COUNT_NAME).write_text(str(expected), encoding="ascii")
             if root == persistent_root:
@@ -1044,6 +1126,7 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
                 if job:
                     job["stage"] = None
                 stage_to_remove = stage
+                wait_for_stage_reads(stage)
         if stage_to_remove:
             if job:
                 discard_download_stage(stage_to_remove, receipt)
@@ -1781,7 +1864,8 @@ class Handler(BaseHTTPRequestHandler):
         self.run_route(self.get)
 
     def do_POST(self):
-        if self.path in ("/api/download-jobs", "/api/download-jobs/control", "/api/retrieve", "/api/downloads/open-folder"):
+        if self.path in ("/api/download-jobs", "/api/download-jobs/control", "/api/retrieve", "/api/downloads/open-folder",
+                         "/api/downloads/refresh"):
             self.run_route(self.post)
             return
         lock = CACHE_MUTATION_LOCK if self.path in ("/api/downloads/export", "/api/downloads/delete", "/api/download-location") else POST_LOCK
@@ -1837,6 +1921,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(400, detail) from None
         elif self.path == "/api/downloads/delete":
             self.json(200, delete_downloads(self.read_json(1024)))
+        elif self.path == "/api/downloads/refresh":
+            self.json(200, refresh_downloads(self.read_json(1048576)))
         elif self.path == "/api/downloads/open-folder":
             open_download_folder(self.read_json(1024))
             self.json(200, {"opened": True})
@@ -2024,22 +2110,28 @@ class Handler(BaseHTTPRequestHandler):
                 stage = transfer["stage"]
                 position = int(offset)
                 finished = transfer["finished"]
+                complete = not stage and finished and not transfer["error"]
+                window = []
                 if stage:
                     files = transfer["files"]
-                    window = files[position:position + 128]
-                    headers = transfer["headers"]
-                    items = [headers[entry] if entry in headers else metadata(stage.joinpath(*entry))
-                             for entry in window]
+                    window = [(entry, transfer["headers"].get(entry)) for entry in files[position:position + 128]]
                     finished = finished and position + len(window) >= len(files)
                     if finished:
-                        headers.clear()
-                elif transfer["finished"] and not transfer["error"]:
-                    items = [metadata(path) for path in cached(study, cache_key=cache_key)]
-                else:
-                    items = []
-                snapshot = {"items": items, "finished": finished, "error": transfer["error"],
+                        transfer["headers"].clear()
+                    hold_stage(stage)
+                snapshot = {"finished": finished, "error": transfer["error"],
                             "reverse": transfer.get("reverse", False)}
-            self.json(200, snapshot)
+            if stage:
+                try:
+                    items = [header if header is not None else metadata(stage.joinpath(*entry))
+                             for entry, header in window]
+                finally:
+                    release_stage(stage)
+            elif complete:
+                items = [metadata(path) for path in cached(study, cache_key=cache_key)]
+            else:
+                items = []
+            self.json(200, {"items": items, **snapshot})
             return
         match = re.fullmatch(r"/dicomweb(?:/cache/([a-f0-9]{16}))?/studies/([^/]+)(?:/series/([^/]+)(?:/instances/([^/]+))?)?(/metadata|/file)?", url.path)
         if match:
@@ -2069,12 +2161,19 @@ class Handler(BaseHTTPRequestHandler):
                     transfer = TRANSFERS.get((uid(study), cache_key))
                     stage = transfer["stage"] if transfer and not transfer["finished"] else None
                     if stage and series:
+                        hold_stage(stage)
+                    else:
+                        stage = None
+                if stage:
+                    try:
                         preview = stage / compact_uid(series) / (compact_uid(instance) + ".dcm")
                         if not extended_io_path(preview).is_file():
                             preview = stage / uid(series) / (uid(instance) + ".dcm")
                         if not preview.is_file():
                             raise Problem(404, "That image has not arrived yet.")
                         data = extended_io_path(preview).read_bytes()
+                    finally:
+                        release_stage(stage)
                 if data is None:
                     data = extended_io_path(cached(study, series, instance, cache_key)[0]).read_bytes()
                 self.reply(200, "application/dicom", data)
