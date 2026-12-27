@@ -4,26 +4,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
-<link rel="icon" type="image/png" href="./favicon.png?v=hand-film">
-<link rel="icon" type="image/svg+xml" href="./pacsman-icon.svg?v=hand-film">
-<link rel="stylesheet" href="./style.css?v=series-sidebar-2">
-<script defer src="./core.js"></script>
-<script defer src="./parser.js"></script>
-<script defer src="./loader.js"></script>
-<script defer src="./zip.js"></script>
-<script defer src="./local-import.js?v=0.2.17"></script>
-<script defer src="./mpr.js?v=full-resolution"></script>
-<script defer src="./volume-renderer.js?v=3d-compact-toolbar"></script>
-<script defer src="./viewer-preferences.js?v=0.2.14"></script>
-<script defer src="./viewer.js?v=series-sidebar-2"></script>
-<script defer src="./reference.js?v=reference-folders"></script>
+<link rel="icon" type="image/png" href="./images/favicon.png?v=hand-film">
+<link rel="icon" type="image/svg+xml" href="./images/pacsman-icon.svg?v=hand-film">
+<link rel="stylesheet" href="./viewer/style.css?v=series-sidebar-2">
+<script defer src="./vendor/core.js"></script>
+<script defer src="./vendor/parser.js"></script>
+<script defer src="./vendor/loader.js"></script>
+<script defer src="./vendor/zip.js"></script>
+<script defer src="./viewer/local-import.js?v=0.2.17"></script>
+<script defer src="./viewer/mpr.js?v=full-resolution"></script>
+<script defer src="./viewer/volume-renderer.js?v=3d-compact-toolbar"></script>
+<script defer src="./viewer/viewer-preferences.js?v=0.2.14"></script>
+<script defer src="./viewer/viewer.js?v=series-sidebar-2"></script>
+<script defer src="./viewer/reference.js?v=reference-folders"></script>
 </head>
 <body>
 <svg id="enhance-filters" class="enhance-filters" width="0" height="0" aria-hidden="true"></svg>
 <header>
 <nav class="study-menus" aria-label="Study menus">
 <div class="app-brand">
-  <img src="./pacsman-icon.svg" width="18" height="18" alt="">
+  <img src="./images/pacsman-icon.svg" width="18" height="18" alt="">
   <span>PACSman</span>
 </div>
 <details class="menu">
