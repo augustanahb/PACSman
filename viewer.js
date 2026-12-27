@@ -1414,9 +1414,9 @@ function start() {
   // When each series last received an image, so its bar can stop once images stop arriving.
   const seriesArrivals = new Map();
 
-  function updateSeriesProgress() {
+  function updateSeriesProgress(checked) {
     for (const bar of seriesList.querySelectorAll(".pacs-series-progress")) {
-      bar.hidden = performance.now() - (seriesArrivals.get(bar.dataset.series) ?? -Infinity) > 3000;
+      bar.hidden = checked - (seriesArrivals.get(bar.dataset.series) ?? -Infinity) >= 1000;
     }
   }
 
@@ -1440,6 +1440,7 @@ function start() {
           return { state, ...data };
         }));
         if (pacsTransfer !== transfer) return;
+        const checked = performance.now();
         const additions = new Map();
         let settled = false;
         for (const { state, items, finished, error, reverse } of snapshots) {
@@ -1455,9 +1456,10 @@ function start() {
           for (const item of items.filter(isDisplayImage)) {
             cachedImageSources.set(item, state.cache);
             additions.set(value(item, "00080018"), item);
-            seriesArrivals.set(displayedSeriesKey(item), performance.now());
+            seriesArrivals.set(displayedSeriesKey(item), checked);
           }
         }
+        updateSeriesProgress(checked);
         // Adding images rebuilds the series list, so wait for a pause in scrolling, up to 3 seconds.
         for (const held = performance.now(); displayed && additions.size &&
              performance.now() - lastSliceRequest < 400 && performance.now() - held < 3000;) {
@@ -1504,7 +1506,7 @@ function start() {
           }
         }
         imageStatus.textContent = transferError || "";
-        updateSeriesProgress();
+        updateSeriesProgress(checked);
         if (pacsLoadingStudies.size) await new Promise(resolve => setTimeout(resolve, 1000));
       }
       if (!displayed && !transferError) imageStatus.textContent = "No supported images in the selected studies.";
