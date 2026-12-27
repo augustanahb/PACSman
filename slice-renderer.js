@@ -99,7 +99,9 @@ function createSliceRenderer(core, log) {
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      const data = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+      let data = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+      // WebGL does not accept shared memory.
+      if (typeof SharedArrayBuffer === "function" && pixels.buffer instanceof SharedArrayBuffer) data = data.slice();
       gl.texImage2D(gl.TEXTURE_2D, 0, wide ? gl.RG8UI : gl.R8UI, image.width, image.height, 0,
         wide ? gl.RG_INTEGER : gl.RED_INTEGER, gl.UNSIGNED_BYTE, data);
       if (gl.getError() !== gl.NO_ERROR) {

@@ -2271,7 +2271,7 @@ dependencies = [
 
 [[package]]
 name = "pacsman-rust"
-version = "0.2.69"
+version = "0.2.70"
 dependencies = [
  "flate2",
  "getrandom 0.3.4",
