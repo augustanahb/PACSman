@@ -432,3 +432,29 @@ fn write_at(file: &File, mut bytes: &[u8], mut offset: u64) -> std::io::Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{header::{Interner, from_bytes}, synthetic};
+
+    #[test]
+    fn pixels_survive_the_move_to_a_scratch_file() {
+        let file = tempfile::tempfile().unwrap();
+        let mut noise = 1;
+        let slices: Vec<(Slice, Vec<u8>)> = (0..3u32).map(|z| {
+            let image = synthetic::Image { rows: 96, cols: 96, pixels: synthetic::ct_slice(96, 3, z, &mut noise), ..Default::default() };
+            let data = image.encode();
+            let mut slice = Slice::from_bytes(&data, &from_bytes(&data, &Interner::default()).unwrap()).unwrap();
+            let before = slice.bytes().to_vec();
+            assert_eq!(slice.owned_bytes(), before.len());
+            // Mapped places start at multiples of 64 KB on Windows.
+            slice.spill(&file, u64::from(2 - z) << 16).unwrap();
+            assert_eq!(slice.owned_bytes(), 0);
+            (slice, before)
+        }).collect();
+        for (slice, before) in &slices {
+            assert!(slice.bytes() == before);
+        }
+    }
+}
