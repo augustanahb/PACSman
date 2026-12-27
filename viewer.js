@@ -2068,6 +2068,7 @@ function start() {
   function initialStackIndex(items, center = false) {
     const first = items[0] ?? {};
     const study = value(first, "0020000D");
+    if (isJoinedSeries(items)) return 0;
     if (reversePacsStudies.has(study)) return items.length - 1;
     if (value(first, "00080060") === "CT" && isCranialSeries(first) && axialPositionOrder(items)) {
       return items.length - 1;
@@ -3594,9 +3595,10 @@ function start() {
     if (preloadingSeries || !appliedMemoryBudget || !groups.length || !effectiveProfile) return;
     const activeGrid = gridPanes.get(activeSurface.id);
     if (activeGrid && activeGrid.view !== "axial") return;
-    const activeItems = activeGrid?.items.length ? activeGrid.items : stackItems;
-    const activePosition = activeGrid?.index ?? index;
-    const activeGroup = groups[activeGrid?.group ?? Number(series.value)];
+    let activeItems = activeGrid?.items.length ? activeGrid.items : stackItems;
+    let activePosition = activeGrid?.index ?? index;
+    const activeNumber = activeGrid?.group ?? Number(series.value);
+    const activeGroup = groups[activeNumber];
     const epoch = preloadEpoch;
     const lastInput = lastSliceRequest;
     const { lookahead, pressure } = effectiveProfile;
@@ -3604,6 +3606,14 @@ function start() {
       !importing && !volumeRenderJob && !loadingPanes.size &&
       (mprReadPaused || (!runningMprJob && !mprCuts?.reading && !loading.size));
     if (!mayWork() || performance.now() - lastInput < effectiveProfile.frameMs) return;
+    if (isJoinedSeries(activeGroup)) {
+      const slices = joinedSlices(activeNumber);
+      const current = slices.findIndex(slice => slice.group === activeNumber && slice.position === activePosition);
+      if (current >= 0) {
+        activeItems = slices.map(slice => slice.item);
+        activePosition = current;
+      }
+    }
     preloadingSeries = true;
     try {
       const visible = activeGrid && comparison ? comparison.columns.flatMap(column =>
@@ -4770,6 +4780,47 @@ function start() {
       updateControls(true);
     }
     if (crosshair) mprSurfaces.forEach(drawMeasurements);
+  }
+
+  function isJoinedSeries(items) {
+    return ["CR", "US"].includes(value(items?.[0] ?? {}, "00080060"));
+  }
+
+  // The wheel treats a study's CR and US series as one stack, in the order of the series list.
+  function joinedSlices(group) {
+    if (!isJoinedSeries(groups[group])) return [];
+    const study = value(groups[group][0], "0020000D");
+    return [...series.options].map(option => Number(option.value))
+      .filter(number => value(groups[number][0], "0020000D") === study &&
+        isJoinedSeries(groups[number]) && visibleSeries(groups[number]))
+      .flatMap(number => orderSeries(groups[number]).items.map((item, position) => ({ group: number, position, item })));
+  }
+
+  // Returns false when the target slice is in the series already open.
+  function stepToJoinedSeries(surface, delta) {
+    // Linked panes keep their series, so that they stay matched.
+    if (comparison && [syncScroll, autoAlign].some(button => button.getAttribute("aria-pressed") === "true")) return false;
+    const grid = gridPanes.get(surface.id);
+    const group = grid ? grid.group : Number(series.value);
+    const slices = joinedSlices(group);
+    const current = slices.findIndex(slice => slice.group === group && slice.position === (grid ? grid.index : index));
+    if (current < 0) return false;
+    const target = slices[Math.max(0, Math.min(slices.length - 1, current + delta))];
+    if (target.group === group) return false;
+    const saved = { views: { axial: { index: target.position } } };
+    seriesRangeAnchor = undefined;
+    if (grid) {
+      grid.scrollDirection = Math.sign(delta);
+      const column = comparison?.byPane.get(grid);
+      if (column) assignComparisonSeries(column, target.group, undefined, saved);
+      else assignGridSeries(grid, target.group, false, saved);
+    } else {
+      stackScrollDirection = Math.sign(delta);
+      series.value = String(target.group);
+      selectSeries(saved);
+    }
+    seriesList.querySelector(`[data-series-group="${target.group}"]`)?.scrollIntoView({ block: "nearest" });
+    return true;
   }
 
   function selectSurface(surface) {
@@ -6093,9 +6144,12 @@ function start() {
     surface.addEventListener("auxclick", event => event.preventDefault());
     const wheel = grid ?? {};
     surface.addEventListener("wheel", event => {
-      if (!core.getImage(surface) || !event.deltaY) return;
+      const joined = isJoinedSeries(grid ? grid.items : surface === viewport ? stackItems : []);
+      // An image that failed to decode must not stop the scroll through joined series.
+      if ((!core.getImage(surface) && !joined) || !event.deltaY) return;
       event.preventDefault();
-      const direction = -Math.sign(event.deltaY);
+      // Joined series open on their first image, so wheel down moves forward, down the series list.
+      const direction = joined ? Math.sign(event.deltaY) : -Math.sign(event.deltaY);
       const paced = grid && comparison?.columns.length >= 3 && comparison.byPane.has(grid);
       wheel.wheelDelta = paced || !wheel.wheelFrame ? direction : wheel.wheelDelta + direction;
       if (wheel.wheelFrame) return;
@@ -6104,8 +6158,9 @@ function start() {
       wheel.wheelFrame = requestAnimationFrame(() => {
         wheel.wheelFrame = null;
         if (layout !== gridLayout || seriesAtInput !== (grid ? grid.items : stack) ||
-            !core.getImage(surface) || !wheel.wheelDelta) return;
+            (!core.getImage(surface) && !joined) || !wheel.wheelDelta) return;
         if (surface !== activeSurface) selectSurface(surface);
+        if (joined && stepToJoinedSeries(surface, wheel.wheelDelta)) return;
         // Already in an animation frame, so the image can be drawn in this one.
         step(surface, wheel.wheelDelta, true);
       });
