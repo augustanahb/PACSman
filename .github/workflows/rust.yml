@@ -3,6 +3,7 @@ name: Build PACSman Rust
 on:
   push:
     branches: [rust]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -106,3 +107,53 @@ jobs:
           path: ${{ matrix.package }}
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    concurrency: release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Require an approval rule on the release environment
+        run: |
+          count=$(gh api "repos/$GH_REPO/environments/release" --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length')
+          if [ "$count" -lt 1 ]; then echo "::error::Add required reviewers to the release environment first."; exit 1; fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Collect the build and the previous release
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          built=$(node -p "require('./rust/tauri.conf.json').version")
+          [ "$version" = "$built" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $built."; exit 1; }
+          previous=$(gh release view --json tagName --jq .tagName)
+          from=${previous#v}
+          [ "$from" != "$version" ] && [ "$(printf '%s\n%s\n' "$from" "$version" | sort -V | tail -1)" = "$version" ] ||
+            { echo "::error::$version is not newer than $from."; exit 1; }
+          gh run download "$GITHUB_RUN_ID" --name PACSman-Rust-Windows-x64 --dir portable
+          gh run download "$GITHUB_RUN_ID" --name PACSman-Rust-Windows-Installer --dir installer
+          gh release download "$previous" --dir previous --pattern PACSman-Windows-x64-Portable.exe --pattern FFmpeg-7.1-source.tar.xz
+          mkdir release
+          cp portable/PACSman-Windows-x64-Portable.exe release/
+          cp installer/*-setup.exe release/PACSman-Windows-x64-Setup.exe
+          cp previous/FFmpeg-7.1-source.tar.xz release/
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "FROM=$from" >> "$GITHUB_ENV"
+      - name: Sign the update files
+        env:
+          SIGNING_KEY: ${{ secrets.PACSMAN_SIGNING_KEY }}
+        run: |
+          printf '%s' "$SIGNING_KEY" | node rust/make-portable-update.mjs "$FROM" "$VERSION" previous/PACSman-Windows-x64-Portable.exe release/PACSman-Windows-x64-Portable.exe release
+          printf '%s' "$SIGNING_KEY" | node rust/make-portable-update.mjs --installer "$VERSION" - release/PACSman-Windows-x64-Setup.exe release
+          node rust/verify-update.mjs release
+      - name: Publish the release
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --latest --title "PACSman $VERSION" --generate-notes \
+            --notes "The MP4 encoder includes FFmpeg 7.1. Its source and license texts are available in the source archive below."
