@@ -76,7 +76,22 @@ function mprArray(Type, length) {
     ? new Type(new SharedArrayBuffer(length * Type.BYTES_PER_ELEMENT)) : new Type(length);
 }
 
-async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, maxBytes = 768 * 1024 * 1024, concurrency = 1, checkpoint) {
+// A slice as a volume holds it: a copy of the pixels and what is needed to show them.
+function keepMprSlice(image, item) {
+  const pixels = image.getPixelData();
+  if (image.color || pixels.length !== Number(dicomValue(item, "00280010")) * Number(dicomValue(item, "00280011"))) return;
+  const copy = mprArray(pixels.constructor, pixels.length);
+  copy.set(pixels);
+  return {
+    pixels: copy, slope: image.slope ?? 1, intercept: image.intercept ?? 0,
+    minPixelValue: image.minPixelValue, maxPixelValue: image.maxPixelValue,
+    windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
+    modalityLUT: image.modalityLUT, voiLUT: image.voiLUT,
+  };
+}
+
+// keptSlice(item) can return a slice that is already in memory, from keepMprSlice.
+async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, maxBytes = 768 * 1024 * 1024, concurrency = 1, checkpoint, keptSlice) {
   const defaultVoi = seriesDicomWindow(geometry.items);
   const { rows, cols } = geometry;
   const planeSize = rows * cols;
@@ -94,34 +109,31 @@ async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, ma
   const center = Math.floor(depth / 2);
   let nextPreview = 0;
   async function decodeSlice(i) {
-    const load = loadImage(stack[i]);
+    let slice = keptSlice?.(geometry.items[i]);
+    const load = slice ? undefined : loadImage(stack[i]);
     try {
-      const image = applyCtRescale(await load.promise, geometry.items[i]);
-      if (!isCurrent()) return;
-      const pixels = image.getPixelData();
-      if (pixels.length !== rows * cols) throw Error("Unexpected source dimensions.");
-      bytes += planeSize * pixels.BYTES_PER_ELEMENT;
+      if (load) {
+        const image = applyCtRescale(await load.promise, geometry.items[i]);
+        if (!isCurrent()) return;
+        const pixels = image.getPixelData();
+        if (pixels.length !== planeSize) throw Error("Unexpected source dimensions.");
+        if (bytes + planeSize * pixels.BYTES_PER_ELEMENT > maxBytes) throw Error(limitError);
+        slice = keepMprSlice(image, geometry.items[i]);
+        if (!slice) throw Error("Unexpected source image.");
+      }
+      bytes += slice.pixels.byteLength;
       if (bytes > maxBytes) throw Error(limitError);
-      const slope = image.slope ?? 1;
-      const intercept = image.intercept ?? 0;
-      const copy = mprArray(pixels.constructor, pixels.length);
-      copy.set(pixels);
-      slices[i] = {
-        pixels: copy, slope, intercept,
-        minPixelValue: image.minPixelValue, maxPixelValue: image.maxPixelValue,
-        windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
-        modalityLUT: image.modalityLUT, voiLUT: image.voiLUT,
-      };
-      const a = image.minPixelValue * slope + intercept;
-      const b = image.maxPixelValue * slope + intercept;
+      slices[i] = slice;
+      const a = slice.minPixelValue * slice.slope + slice.intercept;
+      const b = slice.maxPixelValue * slice.slope + slice.intercept;
       min = Math.min(min, a, b);
       max = Math.max(max, a, b);
       if (i === center) reference = {
-        windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
-        ...(!image.voiLUT && defaultVoi),
+        windowCenter: slice.windowCenter, windowWidth: slice.windowWidth, invert: slice.invert,
+        ...(!slice.voiLUT && defaultVoi),
       };
     } finally {
-      load.decache?.();
+      load?.decache?.();
     }
   }
 
@@ -461,7 +473,8 @@ function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = 
     minPixelValue: 0, maxPixelValue: upper, slope, intercept: min, color: false, rgba: false,
     ...reference,
   });
-  return { steps: Math.ceil(height / band), cost: width * height * count, output: data, run, image };
+  return { steps: Math.ceil(height / band), cost: width * height * count, output: data, run, image,
+    view: { width, height, count, origin, dx, dy, normal } };
 }
 
 

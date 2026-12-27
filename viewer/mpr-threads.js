@@ -45,7 +45,10 @@ const mprThreads = (() => {
   }
 
   function plan(volume, frame, plane, revision, preview, mode, thickness, previewSamples) {
-    const local = planObliqueMpr(volume, frame, plane, revision, preview, mode, thickness, previewSamples);
+    const chip = typeof mprGpu === "undefined" ? undefined : mprGpu;
+    const local = planObliqueMpr(volume, frame, plane, revision, preview && !chip?.quick(volume), mode, thickness, previewSamples);
+    const drawn = chip?.plan(volume, local, mode, thickness);
+    if (drawn) return drawn;
     if (!globalThis.crossOriginIsolated || limit < 1 || !(local.output.buffer instanceof SharedArrayBuffer) ||
         !(volume.slices[0].pixels.buffer instanceof SharedArrayBuffer)) return local;
     const { steps, output } = local;

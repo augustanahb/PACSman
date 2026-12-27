@@ -232,6 +232,35 @@ test("cuts read on demand match the source voxels", async () => {
   }
 });
 
+test("slices kept while a study arrives give the same volume without loading them again", async () => {
+  const source = volume([1, 0, 0, 0, 1, 0]);
+  const items = source.slices.map((_, z) => ({ z, "00280010": { Value: [rows] }, "00280011": { Value: [cols] } }));
+  const image = z => {
+    const { pixels, slope, intercept } = source.slices[z];
+    return { slope, intercept, minPixelValue: Math.min(...pixels), maxPixelValue: Math.max(...pixels), windowCenter: 40,
+      windowWidth: 400, invert: false, getPixelData: () => pixels };
+  };
+  const build = async kept => {
+    const loads = [];
+    const built = await context.readMprVolume(z => (loads.push(z), { promise: Promise.resolve(image(z)) }),
+      { ...source.geometry, items }, items.map(({ z }) => z), () => true, () => {}, undefined, 2, undefined, kept);
+    return { built, loads };
+  };
+  const plain = await build();
+  assert.strictEqual(plain.loads.length, depth);
+  const some = new Map(items.filter(({ z }) => z % 3).map(item => [item, context.keepMprSlice(image(item.z), item)]));
+  const reused = await build(item => some.get(item));
+  assert.deepStrictEqual(reused.loads.sort((a, b) => a - b), items.map(({ z }) => z).filter(z => z % 3 === 0));
+  assert.deepStrictEqual([reused.built.min, reused.built.max], [plain.built.min, plain.built.max]);
+  for (let z = 0; z < depth; z++) {
+    assert.deepStrictEqual([...reused.built.slices[z].pixels], [...source.slices[z].pixels]);
+    assert.strictEqual(reused.built.slices[z].slope, plain.built.slices[z].slope);
+  }
+  // A colour image or an unexpected size is not kept.
+  assert.strictEqual(context.keepMprSlice({ ...image(0), color: true }, items[0]), undefined);
+  assert.strictEqual(context.keepMprSlice(image(0), { "00280010": { Value: [rows + 1] }, "00280011": { Value: [cols] } }), undefined);
+});
+
 test("a cancelled on-demand read returns nothing and stops loading", async () => {
   const source = volume([1, 0, 0, 0, 1, 0]);
   let loads = 0;

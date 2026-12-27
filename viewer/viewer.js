@@ -671,6 +671,9 @@ function start() {
         // Use Cornerstone's direct canvas path on low-tier desktops, as on the web.
         sliceTextureBudget = tier === "low" ? 0 : Math.floor(gpu * .35);
         grayscaleRenderer?.setBudget(sliceTextureBudget);
+        // The graphics chip holds a copy of the series only while its planes are rotated. Most PCs share their RAM with it.
+        const chipLimit = pressure || !graphicsProbe.available ? 0 : Math.min(768 * mib, hardware.availableBytes * .3);
+        if (!mprGpu.ready || !chipLimit) mprGpu.setLimit(chipLimit);
         trimRetainedVolumes();
         if (previous && (previous.ram > ram || previous.tier !== tier)) preloadEpoch++;
         if (previous && pressure > previous.pressure && comparison) {
@@ -736,7 +739,7 @@ function start() {
       for (let step = 0; step < plan.steps; step++) plan.run(step);
       const image = plan.image();
       // Keep the estimate fixed during a drag, so the preview size does not flicker.
-      if (previewSamples === undefined || !image.previewGeometry) {
+      if (plan.cost && (previewSamples === undefined || !image.previewGeometry)) {
         previewSamples = plan.cost * 12 / Math.max(.1, performance.now() - start);
       }
       request.show(image);
@@ -1452,6 +1455,13 @@ function start() {
   const reversePacsStudies = new Set();
   // When each series last received an image, so its bar can stop once images stop arriving.
   const seriesArrivals = new Map();
+  // Image count of each series according to the PACS, when it tells.
+  const seriesTotals = new Map();
+
+  function seriesReceived(items) {
+    const total = seriesTotals.get(value(items[0], "0020000E"));
+    return total > 0 && items.length >= total;
+  }
 
   function updateSeriesProgress(checked) {
     for (const bar of seriesList.querySelectorAll(".pacs-series-progress")) {
@@ -1552,6 +1562,7 @@ function start() {
     pacsTransfer = transfer;
     pacsLoadingStudies.clear();
     seriesArrivals.clear();
+    seriesTotals.clear();
     // A retry adds the missing images to the study already on screen.
     const existing = new Set(append && !retry ? groups.map(items => value(items[0], "0020000D")) : []);
     const states = entries.filter(({ study }) => !existing.has(study))
@@ -1578,7 +1589,8 @@ function start() {
         const additions = new Map();
         let settled = false;
         const outcomes = [];
-        for (const { state, items, finished, error, reverse, partial, received, total, server } of snapshots) {
+        for (const { state, items, finished, error, reverse, partial, received, total, server, series: totals } of snapshots) {
+          for (const [uid, count] of Object.entries(totals ?? {})) seriesTotals.set(uid, count);
           if (reverse) reversePacsStudies.add(state.study);
           state.offset += items.length;
           state.finished = finished;
@@ -1641,6 +1653,8 @@ function start() {
             prepareMpr();
           }
         }
+        // The series on screen can be complete while others are still arriving.
+        if (!settled && pacsMprPlaceholder && !receivingMprSeries()) prepareMpr();
         for (const { study, error, partial, received, total, server } of outcomes) {
           const previous = incompleteStudies.get(study);
           if (!error) incompleteStudies.delete(study);
@@ -1816,6 +1830,7 @@ function start() {
     byId("patient-name").textContent = "";
     byId("patient-details").replaceChildren();
     generation++;
+    keptSlices = undefined;
     clearGrid();
     resetMpr();
     localUrls.forEach((url) => URL.revokeObjectURL(url));
@@ -1985,7 +2000,7 @@ function start() {
         items.length + (items.length === 1 ? " image" : " images")].filter(Boolean).join(" · ");
       caption.append(title, detail);
       button.title = [title.textContent, detail.textContent].filter(Boolean).join(" · ");
-      const expected = Number(value(item, "00201209"));
+      const expected = Number(value(item, "00201209")) || seriesTotals.get(value(item, "0020000E"));
       if (pacsLoadingStudies.has(uid) && !(expected > 0 && items.length >= expected)) {
         const bar = document.createElement("progress");
         bar.className = "pacs-series-progress";
@@ -2210,7 +2225,7 @@ function start() {
     const seriesNumber = value(item, "00200011");
     const instance = value(item, "00200013");
     const reference = seriesNumber === "" ? [] : ["S" + seriesNumber];
-    if (pacsLoadingStudies.has(study)) {
+    if (pacsLoadingStudies.has(study) && !seriesReceived(items)) {
       if (instance !== "") reference.push("Instance " + instance);
       reference.push(items.length + " received");
     } else {
@@ -2299,6 +2314,7 @@ function start() {
     localUrls.forEach((url) => URL.revokeObjectURL(url));
     localUrls = [];
     stackItems = items;
+    if (keptSlices && keptSlices.key !== displayedSeriesKey(items[0])) keptSlices = undefined;
     if (pacsLoadingStudies.has(value(items[0], "0020000D")) && !saved) {
       stackScrollDirection = reversePacsStudies.has(value(items[0], "0020000D")) || isCranialSeries(items[0]) ? -1 : 1;
     }
@@ -3788,6 +3804,7 @@ function start() {
 
   async function preloadSeries() {
     if (preloadingSeries || !appliedMemoryBudget || !groups.length || !effectiveProfile) return;
+    void keepReceivedSlices();
     const activeGrid = gridPanes.get(activeSurface.id);
     if (activeGrid && activeGrid.view !== "axial") return;
     let activeItems = activeGrid?.items.length ? activeGrid.items : stackItems;
@@ -3835,7 +3852,7 @@ function start() {
           for (const target of targets) {
             if (!mayWork()) return;
             const item = items[target];
-            if (!item) continue;
+            if (!item || keptSlices?.slices.has(item)) continue;
             const { maximumSizeInBytes, cacheSizeInBytes } = core.imageCache.getCacheInfo();
             const footprint = Number(value(item, "00280010")) * Number(value(item, "00280011")) * 4;
             // The foreground window may cycle the LRU when it is full. Peer and
@@ -3856,6 +3873,76 @@ function start() {
       }
     } finally {
       preloadingSeries = false;
+    }
+  }
+
+  // Slices of the series on screen, kept in memory while its study arrives from the PACS. Scrolling then
+  // does not read them from the gateway again, and MPR is built from them once the series is complete.
+  let keptSlices;
+  let keepingSlices = false;
+
+  function keptSliceImage(item, slice, imageId) {
+    const [row, column] = (item["00280030"]?.Value ?? []).map(Number);
+    return mprAxialImage({ slices: [slice], geometry: { rows: Number(value(item, "00280010")),
+      cols: Number(value(item, "00280011")), spacing: [row || 1, column || 1] } }, 0, imageId);
+  }
+
+  function receivingStack() {
+    return !gridLayout && stackItems.length > 1 && !isJoinedSeries(stackItems) && isGrayscaleImage(stackItems[0]) &&
+      pacsLoadingStudies.has(value(stackItems[0], "0020000D"));
+  }
+
+  // The missing slice that scrolling reaches first. The other direction counts as farther away.
+  function nextSliceToKeep() {
+    for (let distance = 0; distance < stackItems.length; distance++) {
+      for (const position of [index + distance * stackScrollDirection, index - Math.floor(distance / 3) * stackScrollDirection]) {
+        const item = stackItems[position];
+        if (item && !keptSlices.slices.has(item) && !keptSlices.failed.has(item)) return position;
+      }
+    }
+    return -1;
+  }
+
+  async function keepReceivedSlices() {
+    if (keepingSlices || !receivingStack()) return;
+    const key = displayedSeriesKey(stackItems[0]);
+    if (keptSlices?.key !== key) keptSlices = { key, slices: new Map(), failed: new Set(), bytes: 0 };
+    const kept = keptSlices;
+    keepingSlices = true;
+    try {
+      const mayWork = () => keptSlices === kept && receivingStack() && !document.hidden && !importing && !volumeRenderJob &&
+        !firstImagePending && !runningMprJob;
+      let lastYield = performance.now();
+      while (mayWork()) {
+        const position = nextSliceToKeep();
+        if (position < 0) return;
+        const item = stackItems[position];
+        const bytes = Number(value(item, "00280010")) * Number(value(item, "00280011")) * 2;
+        // The budget is what is still free, so it does not count the slices already kept.
+        if (bytes > comparisonBudget - 32 * mib || bytes > 32 * mib) return;
+        const id = stack[position];
+        const cached = core.imageCache.getImageLoadObject(id);
+        const load = cached ?? loadSliceImage(id);
+        try {
+          const slice = keepMprSlice(applyCtRescale(await load.promise, item), item);
+          if (keptSlices !== kept) return;
+          if (slice) {
+            kept.slices.set(item, slice);
+            kept.bytes += slice.pixels.byteLength;
+            comparisonBudget -= slice.pixels.byteLength;
+          } else kept.failed.add(item);
+        } catch {
+          kept.failed.add(item);
+        } finally {
+          if (!cached) load.decache?.();
+        }
+        if (performance.now() - lastYield >= 8) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          lastYield = performance.now();
+        }
+      }
+    } finally {
+      keepingSlices = false;
     }
   }
 
@@ -4109,6 +4196,7 @@ function start() {
     const ticket = ++generation;
     const item = stackItems[position];
     const imageId = stack[position];
+    const slices = stack;
     const stride = Math.max(1, Math.abs(position - index));
     if (preserve && position !== index) stackScrollDirection = Math.sign(position - index);
     index = position;
@@ -4126,17 +4214,28 @@ function start() {
       const ready = volume || previewVolume || mprJobs.get(activeMprGroup())?.preview;
       if (desktopMemory && preserve && !ready?.slices[index]) loadSlicesAhead(position, stride);
       const { slab } = thicknessFor(viewport);
+      const kept = !ready?.slices[index] && keptSlices?.slices.get(item);
       let image = slab
         ? mprSlabImage(volume, "axial", index, projectionMode, slab)
         : ready?.slices[index] ? mprAxialImage(ready, index, imageId)
-        : await visibleSliceLoad(imageId);
+        : kept ? keptSliceImage(item, kept, imageId)
+        : preserve ? await nextScrollSlice(imageId, ticket) : await visibleSliceLoad(imageId);
+      if (!image) return;
       if (!slab) image = applyCtRescale(image, item);
       if (selectedSeriesWindow && !image.voiLUT && !missingCtRescale(item)) {
         image = { ...image, ...selectedSeriesWindow };
       }
       // Resizing a pane clears it. Leave the current frame first, so the next one draws every pane before it is painted.
       if (seriesLayoutPending) await new Promise(resolve => setTimeout(resolve));
-      if (ticket !== generation) return;
+      if (ticket !== generation) {
+        // The scroll has moved on, but this slice is newer than the one on screen. Without it a flick shows nothing until it ends.
+        if (preserve && !slab && !seriesLayoutPending && ticket > paintedSlice && stack === slices && core.getImage(viewport)) {
+          paintedSlice = ticket;
+          presentImage(viewport, image, core.getViewport(viewport));
+        }
+        return;
+      }
+      paintedSlice = ticket;
       applySeriesLayout();
       const settings = preserve && core.getImage(viewport) ? core.getViewport(viewport) : undefined;
       presentImage(viewport, image, settings);
@@ -4169,13 +4268,31 @@ function start() {
   // ready or under way when needed. The idle preloader only runs between scroll steps.
   let slicesAhead = 0;
   function loadSlicesAhead(position, stride) {
-    if (!effectiveProfile || stride > 8) return;
+    // When loading falls behind the scroll, the slice to show next comes first.
+    if (!effectiveProfile || stride > 8 || scrollLoads.size) return;
     for (let step = 1; step <= effectiveProfile.lookahead && slicesAhead < effectiveProfile.workers; step++) {
-      const id = stack[position + step * stride * stackScrollDirection];
-      if (!id || core.imageCache.getImageLoadObject(id)) continue;
+      const ahead = position + step * stride * stackScrollDirection;
+      const id = stack[ahead];
+      if (!id || core.imageCache.getImageLoadObject(id) || keptSlices?.slices.has(stackItems[ahead])) continue;
       slicesAhead++;
       measuredSliceLoad(id, "ahead").catch(() => {}).finally(() => { slicesAhead--; });
     }
+  }
+
+  // A fast flick asks for slices faster than they can be loaded. Two load at a time, and the next is always the
+  // newest one asked for, so the slices in between do not hold it up.
+  const scrollLoads = new Set();
+  let paintedSlice = 0;
+  async function nextScrollSlice(id, ticket) {
+    while (scrollLoads.size > 1 && !core.imageCache.getImageLoadObject(id)) {
+      await Promise.race(scrollLoads);
+      if (ticket !== generation) return;
+    }
+    const load = visibleSliceLoad(id);
+    const settled = load.then(() => {}, () => {});
+    scrollLoads.add(settled);
+    settled.then(() => scrollLoads.delete(settled));
+    return load;
   }
 
   async function visibleSliceLoad(id) {
@@ -4511,6 +4628,7 @@ function start() {
     alignmentStatus.textContent = "";
     volume = null;
     mprThreads.release();
+    mprGpu.release();
     projectionMode = "slice";
     thicknessOverrides.clear();
     previewVolume = null;
@@ -4625,7 +4743,7 @@ function start() {
   function receivingMprSeries() {
     const selected = series.value === "" ? null : groups[Number(series.value)];
     return preferMpr && !gridLayout && selected && !isJoinedSeries(selected) &&
-      pacsLoadingStudies.has(value(selected[0], "0020000D"));
+      pacsLoadingStudies.has(value(selected[0], "0020000D")) && !seriesReceived(selected);
   }
 
   function prepareMpr(keepLoadingPanes = false) {
@@ -4688,7 +4806,9 @@ function start() {
         return;
       }
     }
-    const residentBudget = desktopMemory && group === active ? comparisonBudget : volumeBudget;
+    // Memory already holding this series' slices becomes part of the volume.
+    const kept = group === active && keptSlices?.key === displayedSeriesKey(group[0]) ? keptSlices : undefined;
+    const residentBudget = desktopMemory && group === active ? comparisonBudget + (kept?.bytes ?? 0) : volumeBudget;
     const budget = residentBudget + (desktopMemory && group === active
       ? Math.max(0, Math.min(fullBytes - residentBudget, decodedBudget - 16 * mib)) : 0);
     const estimate = Math.min(budget, fullBytes);
@@ -4751,8 +4871,9 @@ function start() {
               showMprJobProgress(job);
             }
           } else if (visible()) showMprJobProgress(job);
-        }, allowedBytes, mprConcurrency, waitForPriority);
+        }, allowedBytes, mprConcurrency, waitForPriority, item => kept?.slices.get(item));
       if (!current() || !ready) return;
+      if (kept && keptSlices === kept) keptSlices = undefined;
       completedVolumes.set(group, {
         volume: ready,
         bytes: ready.slices.reduce((sum, slice) => sum + slice.pixels.byteLength, 0),

@@ -25,16 +25,21 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from pydicom import Dataset, dcmread, dcmwrite
+# numpy's math library reserves 32 MB for each processor thread, over 200 MB in all, for work PACSman never does.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+from pydicom import Dataset, dcmread
 from pydicom.errors import InvalidDicomError
 from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian
 from pynetdicom import AE, build_role, evt
 from pynetdicom import sop_class as sop
+from pynetdicom.transport import AssociationSocket
 
 ROOT = Path(os.environ.get("PACSMAN_ASSETS", Path(__file__).resolve().parent.parent))
 DATA = Path(os.environ["PACSMAN_DATA"])
 SESSION_TOKEN = os.environ["PACSMAN_GATEWAY_TOKEN"]
 EXPORT_TOKEN = os.environ.get("PACSMAN_EXPORT_TOKEN")
+SESSION_ACCEPT = "application/dicom;session="
 RUST_VIEWER = os.environ.get("PACSMAN_TAURI") == "1"
 STORAGE = [sop.CTImageStorage, sop.MRImageStorage, sop.SecondaryCaptureImageStorage,
            sop.ComputedRadiographyImageStorage, sop.DigitalXRayImageStorageForPresentation,
@@ -56,6 +61,23 @@ STORAGE = [sop.CTImageStorage, sop.MRImageStorage, sop.SecondaryCaptureImageStor
            sop.SegmentationStorage, sop.RawDataStorage, sop.SpatialRegistrationStorage,
            sop.RTStructureSetStorage, sop.RTPlanStorage, sop.RTDoseStorage, sop.RTImageStorage]
 SYNTAXES = [ExplicitVRLittleEndian, ImplicitVRLittleEndian]
+# The library's default of 16 KB splits one CT image into 33 packets, and each packet costs CPU time.
+RECEIVE_PDU_SIZE = 128 * 1024
+
+
+def receive_exactly(self, count):
+    """Read count bytes, or fewer if the connection ends. The library reads 4 KB at a time, 130 reads for a CT image."""
+    data = bytearray(count)
+    view, received = memoryview(data), 0
+    while received < count:
+        size = self.socket.recv_into(view[received:])
+        if not size:
+            return data[:received]
+        received += size
+    return data
+
+
+AssociationSocket.recv = receive_exactly
 MODELS = {
     "study": (sop.StudyRootQueryRetrieveInformationModelFind, sop.StudyRootQueryRetrieveInformationModelGet,
               sop.StudyRootQueryRetrieveInformationModelMove),
@@ -346,6 +368,7 @@ def association(context, server, storage_handler=None):
     ae.dimse_timeout = 30
     # C-MOVE may receive images on a separate connection while its control connection is quiet.
     ae.network_timeout = 120 if any(context in models[1:] for models in MODELS.values()) else 30
+    ae.maximum_pdu_size = RECEIVE_PDU_SIZE
     ae.add_requested_context(context)
     roles, handlers = [], []
     if storage_handler:
@@ -456,10 +479,9 @@ def compact_uid(value):
     return sha256(uid(value).encode("ascii")).hexdigest()[:16]
 
 
-def store_object(ds, file_meta, study, stage, header=None):
-    """Write one received object into the staging folder; return the C-STORE status."""
+def store_object(ds, encoded, study, stage, header=None):
+    """Write one received object, as the PACS sent it, into the staging folder; return the C-STORE status."""
     try:
-        ds.file_meta = file_meta
         if uid(ds.StudyInstanceUID) != study:
             return 0xA900
         directory = stage / compact_uid(ds.SeriesInstanceUID)
@@ -467,7 +489,7 @@ def store_object(ds, file_meta, study, stage, header=None):
         path = directory / (compact_uid(ds.SOPInstanceUID) + ".dcm")
         temporary = path.with_suffix(".part")
         try:
-            dcmwrite(temporary, ds, enforce_file_format=True)
+            temporary.write_bytes(encoded)
             with TRANSFER_LOCK:
                 new = not path.exists()
                 temporary.replace(path)
@@ -534,7 +556,7 @@ def record_received(event, study, stage, receipt):
         preview = (transfer is not None and transfer["stage"] == stage and
                    len(transfer["headers"]) < VIEWER_INDEX_LIMIT)
     header = viewer_header(dataset) if preview or (receipt is not None and receipt.image_index is not None) else None
-    status = store_object(dataset, event.file_meta, study, stage, header)
+    status = store_object(dataset, event.encoded_dataset(), study, stage, header)
     if status == 0 and receipt is not None:
         receipt.record(event.request.DataSet.getbuffer().nbytes, compact_uid(dataset.SOPInstanceUID))
         receipt.index_image(dataset, header)
@@ -617,6 +639,7 @@ def start_listener():
     local = CONFIG["local"]
     ae = AE(ae_title=local["ae_title"])
     ae.require_called_aet = True
+    ae.maximum_pdu_size = RECEIVE_PDU_SIZE
     ae.acse_timeout = 8
     ae.dimse_timeout = 30
     ae.network_timeout = 30
@@ -727,6 +750,39 @@ def reverse_get_plan(study, patient, server):
             assoc.release()
 
 
+def count_series(study, patient, server, stage):
+    """Ask how many images each series has, so the viewer can finish one before the whole study arrives."""
+    def ask():
+        try:
+            find_model = MODELS[CONFIG["model"]][0]
+            request = identifier(study, patient)
+            request.QueryRetrieveLevel = "SERIES"
+            request.SeriesInstanceUID = ""
+            request.NumberOfSeriesRelatedInstances = ""
+            assoc = association(find_model, server)
+            counts = {}
+            try:
+                for status, dataset in assoc.send_c_find(request, find_model):
+                    if getattr(status, "Status", None) in (0xFF00, 0xFF01) and dataset is not None:
+                        series, count = dataset.get("SeriesInstanceUID"), dataset.get("NumberOfSeriesRelatedInstances")
+                        if series and count:
+                            counts[str(series)] = int(count)
+            finally:
+                if assoc.is_established:
+                    assoc.release()
+        except Exception:
+            return  # The viewer then waits for the whole study.
+        with TRANSFER_LOCK:
+            transfer = TRANSFERS.get((study, stage.parent.name))
+            if transfer and transfer["stage"] == stage:
+                transfer["series"] = counts
+    with TRANSFER_LOCK:
+        transfer = TRANSFERS.get((study, stage.parent.name))
+        if not transfer or transfer["stage"] != stage or transfer["finished"]:
+            return
+    Thread(target=ask, daemon=True).start()
+
+
 def retrieve_ordered_get(study, patient, server, stage, progress, receipt, transfer):
     model = MODELS[CONFIG["model"]][1]
     with closing(reverse_get_plan(study, patient, server)) as plan:
@@ -784,6 +840,7 @@ def retrieve_get(study, patient, server, stage, progress, receipt, job=None):
             raise Problem(502, "PACS did not accept a supported Storage SCP role for C-GET. "
                                "Try the C-MOVE protocol for this server.")
         progress({"phase": "downloading"})
+        count_series(study, patient, server, stage)
         request = identifier(study, patient)
         code = None
         for status, _ in assoc.send_c_get(request, model):
@@ -818,6 +875,7 @@ def retrieve_move(study, patient, server, stage, progress, receipt, job=None):
             bind_download_association(job, assoc)
             code = None
             progress({"phase": "downloading"})
+            count_series(study, patient, server, stage)
             for status, _ in assoc.send_c_move(identifier(study, patient), local["ae_title"], model):
                 if receipt.stopped.is_set():
                     raise Problem(409, "Download interrupted.")
@@ -1856,6 +1914,26 @@ def open_download_folder(body):
 
 
 class Handler(BaseHTTPRequestHandler):
+    # The viewer asks for one image at a time, so it reuses connections instead of opening one for each.
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+    timeout = 120
+
+    def session_token(self):
+        """Reads can carry the token in Accept, which the browser sends without asking for permission first."""
+        token = self.headers.get("X-PACSman-Session")
+        if token is None and self.command == "GET":
+            token = self.headers.get("Accept", "").removeprefix(SESSION_ACCEPT)
+        return token or ""
+
+    def stream_headers(self, kind):
+        """Start a response whose length is not known, which ends when the connection closes."""
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
     def rust_origin(self):
         origin = self.headers.get("Origin")
         # WKWebView may serialize the local custom-protocol origin as "null".
@@ -1892,6 +1970,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
@@ -1903,14 +1983,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.headers.get("Host") not in (f"127.0.0.1:{CONFIG['http_port']}", f"localhost:{CONFIG['http_port']}"):
                 raise Problem(403, "Use the loopback URL displayed by the gateway.")
-            if not compare_digest(self.headers.get("X-PACSman-Session", "").encode("utf-8"), SESSION_TOKEN.encode("ascii")):
+            if not compare_digest(self.session_token().encode("utf-8"), SESSION_TOKEN.encode("ascii")):
                 raise Problem(403, "Open PACSman Desktop to use this gateway.")
             route()
         except Problem as error:
+            # The request body may still be unread, so this connection cannot carry another request.
+            self.close_connection = self.close_connection or self.command != "GET"
             self.json(error.status, {"error": str(error)})
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
         except Exception as error:
+            self.close_connection = True
             print(f"Gateway error: {type(error).__name__}", flush=True)
             self.json(500, {"error": "Unexpected gateway error."})
 
@@ -2057,10 +2140,7 @@ class Handler(BaseHTTPRequestHandler):
                 if newer_on_pacs(study, patient, server, directory) is not None:
                     del cached_results[study]
         progressive = progressive and any(study not in cached_results for study, _ in targets)
-        self.send_response(200)
-        self.send_header("Content-Type", "application/x-ndjson")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
+        self.stream_headers("application/x-ndjson")
         emit = self.transfer_emitter()
         if progressive:
             manifest = [{"study": study, "cache": cached_results[study][1] if study in cached_results
@@ -2187,18 +2267,19 @@ class Handler(BaseHTTPRequestHandler):
                 snapshot = {"finished": finished, "error": transfer["error"],
                             "reverse": transfer.get("reverse", False), "partial": transfer["partial"],
                             "received": transfer.get("received", len(transfer["files"])), "total": transfer["total"],
-                            "server": transfer["server"]}
+                            "server": transfer["server"], "series": transfer.get("series", {})}
             if stage:
                 try:
-                    items = [json.loads(header) if header is not None else metadata(stage.joinpath(*entry))
+                    items = [header if header is not None else json.dumps(metadata(stage.joinpath(*entry))).encode()
                              for entry, header in window]
                 finally:
                     release_stage(stage)
             elif complete:
-                items = [metadata(path) for path in cached(study, cache_key=cache_key)]
+                items = [json.dumps(metadata(path)).encode() for path in cached(study, cache_key=cache_key)]
             else:
                 items = []
-            self.json(200, {"items": items, **snapshot})
+            # The headers are stored as JSON, so they are joined instead of being read and written again.
+            self.reply(200, "application/json", b'{"items":[' + b",".join(items) + b"]," + json.dumps(snapshot).encode()[1:])
             return
         match = re.fullmatch(r"/dicomweb(?:/cache/([a-f0-9]{16}))?/studies/([^/]+)(?:/series/([^/]+)(?:/instances/([^/]+))?)?(/metadata|/file)?", url.path)
         if match:
@@ -2210,10 +2291,7 @@ class Handler(BaseHTTPRequestHandler):
                 if viewer == ["1"] or (directory / VIEWER_INDEX_NAME).is_file():
                     self.reply(200, "application/dicom+json", viewer_metadata(directory))
                 else:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/x-ndjson")
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
+                    self.stream_headers("application/x-ndjson")
                     emit = self.transfer_emitter()
                     try:
                         payload = viewer_metadata(directory, emit)
@@ -2286,10 +2364,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def multipart(self, paths):
         boundary = uuid4().hex
-        self.send_response(200)
-        self.send_header("Content-Type", f'multipart/related; type="application/dicom"; boundary="{boundary}"')
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
+        self.stream_headers(f'multipart/related; type="application/dicom"; boundary="{boundary}"')
         for path in paths:
             path = extended_io_path(path)
             syntax = dcmread(path, stop_before_pixels=True).file_meta.TransferSyntaxUID
