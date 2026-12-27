@@ -774,6 +774,9 @@ function start() {
   let previewVolume;
   // Full-resolution cuts read as needed when the whole series does not fit in memory.
   let mprCuts;
+  let lastAxialRequest = -Infinity;
+  let axialLoads = 0;
+  let mprReadPaused = false;
   let currentGeometry;
   let volumeLoading = false;
   let mprMessage = "";
@@ -1398,11 +1401,20 @@ function start() {
   let pacsTransfer;
   const pacsLoadingStudies = new Set();
   const reversePacsStudies = new Set();
+  // When each series last received an image, so its bar can stop once images stop arriving.
+  const seriesArrivals = new Map();
+
+  function updateSeriesProgress() {
+    for (const bar of seriesList.querySelectorAll(".pacs-series-progress")) {
+      bar.hidden = performance.now() - (seriesArrivals.get(bar.dataset.series) ?? -Infinity) > 3000;
+    }
+  }
 
   async function browsePacsTransfer(entries, append) {
     const transfer = {};
     pacsTransfer = transfer;
     pacsLoadingStudies.clear();
+    seriesArrivals.clear();
     const existing = new Set(append ? groups.map(items => value(items[0], "0020000D")) : []);
     const states = entries.filter(({ study }) => !existing.has(study))
       .map(entry => ({ ...entry, offset: 0, finished: false }));
@@ -1433,7 +1445,14 @@ function start() {
           for (const item of items.filter(isDisplayImage)) {
             cachedImageSources.set(item, state.cache);
             additions.set(value(item, "00080018"), item);
+            seriesArrivals.set(displayedSeriesKey(item), performance.now());
           }
+        }
+        // Adding images rebuilds the series list, so wait for a pause in scrolling, up to 3 seconds.
+        for (const held = performance.now(); displayed && additions.size &&
+             performance.now() - lastSliceRequest < 400 && performance.now() - held < 3000;) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          if (pacsTransfer !== transfer) return;
         }
         if (additions.size && !displayed) {
           gridLayout = "";
@@ -1474,7 +1493,8 @@ function start() {
             prepareMpr();
           }
         }
-        imageStatus.textContent = transferError || (pacsLoadingStudies.size ? "Receiving PACS images…" : "");
+        imageStatus.textContent = transferError || "";
+        updateSeriesProgress();
         if (pacsLoadingStudies.size) await new Promise(resolve => setTimeout(resolve, 1000));
       }
       if (!displayed && !transferError) imageStatus.textContent = "No supported images in the selected studies.";
@@ -1801,6 +1821,7 @@ function start() {
       if (pacsLoadingStudies.has(uid) && !(expected > 0 && items.length >= expected)) {
         const bar = document.createElement("progress");
         bar.className = "pacs-series-progress";
+        bar.dataset.series = displayedSeriesKey(item);
         bar.setAttribute("aria-label", "Receiving " + title.textContent);
         if (expected > 0) {
           bar.max = expected;
@@ -3568,8 +3589,8 @@ function start() {
     const lastInput = lastSliceRequest;
     const { lookahead, pressure } = effectiveProfile;
     const mayWork = () => epoch === preloadEpoch && lastInput === lastSliceRequest && !document.hidden &&
-      !importing && !pacsLoadingStudies.size && !runningMprJob && !mprCuts?.reading && !volumeRenderJob &&
-      !loading.size && !loadingPanes.size;
+      !importing && !volumeRenderJob && !loadingPanes.size &&
+      (mprReadPaused || (!runningMprJob && !mprCuts?.reading && !loading.size));
     if (!mayWork() || performance.now() - lastInput < effectiveProfile.frameMs) return;
     preloadingSeries = true;
     try {
@@ -3578,7 +3599,7 @@ function start() {
           .map(state => ({ items: state.items, position: state.index, group: groups[state.group], direction: state.scrollDirection }))) : [];
       const candidates = [{ items: comparison?.byPane.get(activeGrid)?.volume ? [] : activeItems, position: activePosition, group: activeGroup,
         direction: activeGrid?.scrollDirection ?? stackScrollDirection, foreground: true }, ...visible];
-      if (!pressure && performance.now() - lastInput >= 300) {
+      if (!pressure && !pacsLoadingStudies.size && performance.now() - lastInput >= 300) {
         const peer = groups.find(group => group !== activeGroup && group.length > 1 && visibleSeries(group) &&
           !candidates.some(candidate => candidate.group === group) && !seriesPreload.get(group)?.warmed);
         if (peer) {
@@ -3865,6 +3886,7 @@ function start() {
   let stackScrollDirection = -1;
   async function show(position, preserve = true, saved) {
     lastSliceRequest = performance.now();
+    if (preserve) lastAxialRequest = lastSliceRequest;
     if (!stack.length || position < 0 || position >= stack.length) return;
     const ticket = ++generation;
     const item = stackItems[position];
@@ -3885,7 +3907,7 @@ function start() {
       let image = slab
         ? mprSlabImage(volume, "axial", index, projectionMode, slab)
         : ready?.slices[index] ? mprAxialImage(ready, index, imageId)
-        : await measuredSliceLoad(imageId, "visible");
+        : await visibleSliceLoad(imageId);
       if (!slab) image = applyCtRescale(image, item);
       if (selectedSeriesWindow && !image.voiLUT && !missingCtRescale(item)) {
         image = { ...image, ...selectedSeriesWindow };
@@ -3914,6 +3936,28 @@ function start() {
       return false;
     } finally {
       if (ticket === generation) setLoading("first-image");
+    }
+  }
+
+  async function visibleSliceLoad(id) {
+    axialLoads++;
+    try {
+      return await measuredSliceLoad(id, "visible");
+    } finally {
+      axialLoads--;
+    }
+  }
+
+  // MPR reads the whole series through the same decoders as the axial pane, so it waits
+  // while that pane is scrolling. The adjacent-slice preloader may run in the meantime.
+  async function yieldToAxialScroll(isCurrent) {
+    try {
+      while (isCurrent() && (axialLoads || performance.now() - lastAxialRequest < 300)) {
+        mprReadPaused = true;
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+    } finally {
+      mprReadPaused = false;
     }
   }
 
@@ -4396,6 +4440,7 @@ function start() {
     job.borrowedCache = budget - residentBudget;
     if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget - job.borrowedCache);
     async function waitForPriority() {
+      if (visible()) await yieldToAxialScroll(visible);
       if (!current()) return;
       const next = mprJobs.get(activeMprGroup());
       if (!next || next === job) return;
@@ -4586,7 +4631,7 @@ function start() {
       const cuts = await readComparisonCuts(load, source.geometry, resources.map(item => item.id), batch, current, (done, total) => {
         if (loading.has("mpr")) setLoading("mpr", "Preparing MPR…", done, total);
         else if (urgent) labelMprCuts(Math.round(done / total * 100));
-      }, mprConcurrency);
+      }, mprConcurrency, () => yieldToAxialScroll(current));
       if (cuts && current()) {
         const serial = ++mprCutSerial;
         for (const { plane, index, image } of cuts) {
