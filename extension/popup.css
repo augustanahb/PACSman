@@ -1,0 +1,17 @@
+body {
+  box-sizing: border-box;
+  width: 300px;
+  margin: 0;
+  padding: 16px;
+  color: CanvasText;
+  background: Canvas;
+  font: 14px/1.4 system-ui, sans-serif;
+  color-scheme: light dark;
+}
+h1 { margin: 0 0 12px; font-size: 16px; }
+p { margin: 12px 0; }
+form { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+form label { grid-column: 1 / -1; }
+input[type=url] { min-width: 0; font: inherit; }
+button { font: inherit; }
+.switch { display: flex; align-items: center; gap: 6px; }

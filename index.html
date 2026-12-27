@@ -212,6 +212,23 @@
           <output id="portable-update-status" aria-live="polite"></output>
         </div>
       </details>
+      <details id="ris-extension-settings" hidden>
+        <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6v4h5v12H4V8h5z"/></svg>RIS extension</summary>
+        <div class="settings-fields">
+          <p>This extension for Brave and Chrome opens Synapse RIS studies in PACSman. Add it only to the browser profile where you want it.</p>
+          <ol>
+            <li>In that profile, open <strong>brave://extensions</strong> or <strong>chrome://extensions</strong>.</li>
+            <li>Turn on <strong>Developer mode</strong> and leave it on.</li>
+            <li>Click <strong>Load unpacked</strong>, paste this folder and select it.</li>
+          </ol>
+          <output id="ris-extension-path"></output>
+          <div class="settings-performance-actions">
+            <button type="button" id="copy-ris-extension">Copy path</button>
+            <button type="button" id="show-ris-extension">Show folder</button>
+          </div>
+          <p>The extension then asks for the address of your RIS. PACSman updates keep it up to date.</p>
+        </div>
+      </details>
       <details id="download-location-settings" hidden>
         <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2 2h9v11H3zM12 11v6m-2-2 2 2 2-2"/></svg>Downloads</summary>
         <div class="settings-fields">

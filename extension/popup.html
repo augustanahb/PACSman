@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open RIS studies in PACSman</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <h1>Open RIS studies in PACSman</h1>
+  <form id="ris">
+    <label for="address">RIS address</label>
+    <input id="address" type="url" required placeholder="http://ris.example" autocomplete="off" spellcheck="false">
+    <button type="submit">Connect</button>
+  </form>
+  <p id="ris-status" role="status"></p>
+  <p id="pacsman-status" role="status">Checking the link to PACSman…</p>
+  <label class="switch"><input id="enabled" type="checkbox" disabled> Open View Image in PACSman</label>
+  <p>Shift-click View Image to open Synapse.</p>
+  <script src="host.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

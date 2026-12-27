@@ -126,6 +126,8 @@ jobs:
           $manifest = (Get-Item 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\io.github.augustanahb.pacsman').GetValue('')
           $origins = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).allowed_origins
           if ("$origins" -ne "chrome-extension://$extension/") { throw "The Brave extension is not registered: $origins" }
+          $installed = Get-Content -LiteralPath (Join-Path $location 'extension/manifest.json') -Raw
+          if ($installed -ne (Get-Content extension/manifest.json -Raw)) { throw 'Setup did not install the current RIS extension' }
           Write-Output "Windows Setup installed $previous, silently upgraded it to $version, and reopened the viewer."
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows'
