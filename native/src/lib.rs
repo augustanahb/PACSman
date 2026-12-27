@@ -3,11 +3,13 @@
 pub mod app;
 pub mod cached;
 pub mod chrome;
+pub mod find;
 pub mod header;
 pub mod import;
 pub mod measure;
 pub mod measuring;
 pub mod mpr;
+pub mod pacs;
 pub mod panes;
 pub mod render;
 pub mod series;

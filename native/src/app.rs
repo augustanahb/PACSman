@@ -16,11 +16,14 @@ use eframe::egui::{self, Color32, Key, Modifiers, Rect, Ui, Vec2, vec2};
 
 use crate::{
     cached,
+    find::Search,
     header::Header,
     import::{self, Import, Progress},
     measure::Marks,
     mpr::{Frame, Mode, Oblique, Plane, Vec3},
+    pacs::{self, Retrieval},
     series::{self, Item, Series},
+    slice::Slice,
     stack::Stack,
     view::{Content, Doc, FrameKey, Pane},
 };
@@ -130,12 +133,22 @@ struct Preview {
     pixels: Vec<Color32>,
 }
 
+/// A study on its way from the PACS.
+pub struct Arriving {
+    pub retrieval: Arc<Retrieval>,
+    shown: usize,
+    next: Instant,
+    pub finished: bool,
+}
+
 pub struct App {
     pub context: egui::Context,
     pub series: Vec<Series>,
     pub unshown: usize,
     pub message: Option<String>,
     pub importing: Option<Importing>,
+    pub arriving: Option<Arriving>,
+    pub search: Option<Search>,
     chosen: Option<Receiver<Vec<PathBuf>>>,
     pub docs: Vec<Doc>,
     pub panes: Vec<Pane>,
@@ -186,6 +199,8 @@ impl App {
             unshown: 0,
             message: None,
             importing: None,
+            arriving: None,
+            search: None,
             chosen: None,
             docs: vec![Doc::default()],
             panes: Layout::Grid(1, 1).panes(),
@@ -226,6 +241,7 @@ impl App {
     // ---------------------------------------------------------------- opening
 
     pub fn import(&mut self, paths: Vec<PathBuf>) {
+        self.stop_retrieval();
         self.cancel_import();
         let progress = Arc::new(Progress::default());
         let (send, result) = channel();
@@ -262,6 +278,27 @@ impl App {
     }
 
     pub fn close_study(&mut self) {
+        self.stop_retrieval();
+        self.clear_study();
+    }
+
+    pub fn stop_retrieval(&mut self) {
+        if let Some(arriving) = self.arriving.take() {
+            arriving.retrieval.stop();
+        }
+    }
+
+    /// Opens a study from the PACS. Its images show as they come in.
+    pub fn retrieve(&mut self, settings: pacs::Settings, server: pacs::Server, found: pacs::Found) {
+        self.close_study();
+        let context = self.context.clone();
+        match Retrieval::start(settings, server, found, move || context.request_repaint_after(Duration::from_millis(100))) {
+            Ok(retrieval) => self.arriving = Some(Arriving { retrieval, shown: 0, next: Instant::now(), finished: false }),
+            Err(error) => self.message = Some(error),
+        }
+    }
+
+    fn clear_study(&mut self) {
         self.cancel_import();
         for (_, stack) in self.recent.drain(..) {
             stack.close();
@@ -303,9 +340,134 @@ impl App {
                 self.thumbnails.insert(preview.series, Thumbnail { texture });
             }
         }
+        self.poll_retrieval();
         let dropped: Vec<PathBuf> = self.context.input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_owned()).collect());
         if !dropped.is_empty() {
             self.import(dropped);
+        }
+    }
+
+    fn poll_retrieval(&mut self) {
+        let Some(arriving) = &mut self.arriving else { return };
+        if arriving.finished {
+            return;
+        }
+        let outcome = arriving.retrieval.outcome();
+        let received = arriving.retrieval.received.load(Ordering::Relaxed);
+        if outcome.is_none() && (received == arriving.shown || Instant::now() < arriving.next) {
+            self.context.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        let started = Instant::now();
+        let unshown = arriving.retrieval.unshown.load(Ordering::Relaxed);
+        let first = self.series.is_empty();
+        if received != arriving.shown {
+            arriving.shown = received;
+            let items = arriving.retrieval.items();
+            if first && (!items.is_empty() || outcome.is_some()) {
+                self.show_import(Import { items, unshown, ..Import::default() });
+            } else {
+                self.grow(items);
+            }
+        }
+        self.unshown = unshown;
+        // Regrouping a large study takes a moment, so leave time between rounds for scrolling.
+        let pause = (started.elapsed() * 20).clamp(Duration::from_millis(300), Duration::from_secs(3));
+        if let Some(arriving) = &mut self.arriving {
+            arriving.next = Instant::now() + pause;
+            arriving.finished = outcome.is_some();
+        }
+        if let Some(Err(error)) = outcome {
+            self.message = Some(error);
+        }
+        self.context.request_repaint_after(pause);
+    }
+
+    /// Takes in more images of the open study without disturbing what is on screen.
+    fn grow(&mut self, items: Vec<Arc<Item>>) {
+        for doc in 0..self.docs.len() {
+            self.remember(doc);
+        }
+        let old = std::mem::take(&mut self.series);
+        // A series is known by its identifier, or by its image when that is a row of its own.
+        let name = |series: &Series| {
+            let header = &series.items[0].header;
+            if header.is_grayscale() { header.series.to_string() } else { header.sop.to_string() }
+        };
+        let thumbnails = std::mem::take(&mut self.thumbnails);
+        let left_at = std::mem::take(&mut self.left_at);
+        let recent = std::mem::take(&mut self.recent);
+        self.series = series::group(items);
+        let names: HashMap<String, usize> = self.series.iter().enumerate().map(|(at, series)| (name(series), at)).collect();
+        let place: HashMap<usize, usize> = old.iter().enumerate().filter_map(|(at, series)| Some((at, *names.get(&name(series))?))).collect();
+        self.thumbnails = thumbnails.into_iter().filter_map(|(from, thumbnail)| Some((*place.get(&from)?, thumbnail))).collect();
+        self.load_thumbnails();
+        for (from, mut at) in left_at {
+            let Some(to) = place.get(&from) else { continue };
+            if let Some(item) = old[from].items.get(at[0]) {
+                at[0] = self.series[*to].items.iter().position(|other| other.header.sop == item.header.sop).unwrap_or(at[0]);
+            }
+            self.left_at.insert(*to, at);
+        }
+        let shown: HashSet<usize> = self.docs.iter().filter_map(|doc| doc.series).collect();
+        for (from, stack) in recent {
+            let Some(to) = place.get(&from).copied() else {
+                stack.close();
+                continue;
+            };
+            let series = &self.series[to];
+            let same = series.items.len() == stack.items.len();
+            if same {
+                self.recent.push((to, stack.clone()));
+            } else {
+                stack.close();
+            }
+            if !shown.contains(&from) {
+                continue;
+            }
+            let at = self.left_at.get(&to).copied();
+            let next = if same { stack } else {
+                let known: HashMap<Box<str>, Arc<Slice>> = stack.loaded().collect();
+                let context = self.context.clone();
+                let next = Stack::open(series, at.map_or(0, |at| at[0]), &known, move || context.request_repaint());
+                self.recent.push((to, next.clone()));
+                next
+            };
+            let mut mpr = false;
+            for (number, doc) in self.docs.iter_mut().enumerate().filter(|(_, doc)| doc.series == Some(from)) {
+                // Rotated planes are measured from the edges of the volume, which has just changed.
+                if !same && doc.oblique.take().is_some() {
+                    doc.revision += 1;
+                }
+                if let Some(at) = at {
+                    doc.at[0] = at[0];
+                }
+                if let Some(geometry) = next.geometry.as_ref().filter(|_| !doc.centered) {
+                    doc.at = [doc.at[0], geometry.rows / 2, geometry.cols / 2];
+                    doc.centered = true;
+                }
+                doc.synced = doc.at.map(|at| at as f64);
+                mpr |= next.geometry.is_some();
+                doc.stack = Some(next.clone());
+                for pane in self.panes.iter_mut().filter(|pane| pane.doc == number) {
+                    // The old picture stays until the new one is ready.
+                    if let Some((key, _)) = pane.frame.as_mut().filter(|(key, _)| key.series == from) {
+                        key.series = to;
+                        key.content = match key.content {
+                            Content::Slice(_) if pane.plane == Plane::Axial => Content::Slice(doc.at[0]),
+                            _ if same => key.content,
+                            _ => Content::Outdated,
+                        };
+                    }
+                }
+            }
+            if mpr && self.automatic && self.layout == Layout::Grid(1, 1) {
+                self.apply_layout(Layout::Mpr);
+            }
+        }
+        // The loop above looks series up by their old place, so the new one is set last.
+        for doc in &mut self.docs {
+            doc.series = doc.series.and_then(|from| place.get(&from).copied());
         }
     }
 
@@ -318,10 +480,11 @@ impl App {
             });
             return;
         }
-        self.close_study();
+        self.clear_study();
         self.message = import.problems.first().cloned();
         self.unshown = import.unshown;
-        self.set_series(import.items);
+        self.series = series::group(import.items);
+        self.load_thumbnails();
         let first = self.series.iter().position(|series| !series.hidden).unwrap_or(0);
         let study = self.series[first].items[0].header.study.clone();
         let ct = &*self.series[first].items[0].header.modality == "CT";
@@ -332,12 +495,11 @@ impl App {
         self.open_series(0, best.unwrap_or(first));
     }
 
-    fn set_series(&mut self, items: Vec<Arc<Item>>) {
-        self.series = series::group(items);
+    fn load_thumbnails(&mut self) {
         self.generation += 1;
         let (send, previews) = channel();
         self.previews = Some(previews);
-        let wanted: Vec<(usize, Arc<Item>)> = self.series.iter().enumerate().filter(|(_, series)| !series.hidden)
+        let wanted: Vec<(usize, Arc<Item>)> = self.series.iter().enumerate().filter(|(at, series)| !series.hidden && !self.thumbnails.contains_key(at))
             .map(|(at, series)| (at, series.items[series.items.len() / 2].clone())).collect();
         let (generation, context) = (self.generation, self.context.clone());
         thread::spawn(move || {
@@ -706,6 +868,7 @@ impl App {
             },
             Content::Cut(index) => doc.volume().map(|volume| volume.cut(plane, index)),
             Content::Slab(index, mode, thickness) => doc.volume().map(|volume| volume.slab(plane, index, mode, thickness)),
+            Content::Outdated => None,
             Content::Oblique { mode, thickness, coarse, .. } => doc.volume().zip(doc.oblique.as_ref()).map(|(volume, oblique)| {
                 let started = Instant::now();
                 // About 12 ms of work during a drag, from what the last drawing took per pixel.
@@ -747,6 +910,7 @@ impl App {
                 (None, Some(_)) => false,
                 (Some((key, _)), Some(series)) => key.series == series && match key.content {
                     Content::Slice(at) | Content::Cut(at) | Content::Slab(at, ..) => at == doc.at[pane.plane as usize],
+                    Content::Outdated => false,
                     Content::Oblique { revision, coarse, .. } => revision == doc.revision && !coarse,
                 },
             }
@@ -848,6 +1012,7 @@ impl eframe::App for App {
         crate::chrome::sidebar(self, ui);
         crate::panes::show(self, ui);
         crate::chrome::downloads(self, ui);
+        crate::find::show(self, ui);
         if self.waiting.is_some() && self.is_settled() {
             let waited = self.waiting.take().map(|since| since.elapsed());
             if let (Some(measuring), Some(waited)) = (&mut self.measuring, waited) {

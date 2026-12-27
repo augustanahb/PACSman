@@ -100,6 +100,10 @@ fn welcome(app: &mut App, ui: &mut Ui, area: Rect) {
         inner.add(egui::ProgressBar::new(read as f32 / total.max(1) as f32).desired_width(260.0));
         return;
     }
+    if app.arriving.as_ref().is_some_and(|arriving| !arriving.finished) {
+        inner.heading("Loading from the PACS…");
+        return;
+    }
     inner.heading("No study open");
     inner.label("Drop a folder, DICOM files or a ZIP here.");
     inner.add_space(10.0);

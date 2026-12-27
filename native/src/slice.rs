@@ -3,6 +3,8 @@
 
 use std::{fs::File, path::Path, sync::Arc};
 
+use dicom_core::Tag;
+use dicom_object::InMemDicomObject;
 use dicom_pixeldata::PixelDecoder;
 use memmap2::{Mmap, MmapOptions};
 
@@ -300,6 +302,11 @@ impl Slice {
             let none = Extras { modality_lut: None, voi_lut: None };
             return Ok(Self::build(Kind::Rgb, rgb.into(), count * 3, (0, 255), header, none, &[]));
         }
+        if samples == 1 && &*header.photometric == "PALETTE COLOR" && decoded.pixel_representation() as u16 == 0 {
+            let rgb = palette(&object, raw, allocated, rows * cols).ok_or("The palette of this image is damaged.")?;
+            let none = Extras { modality_lut: None, voi_lut: None };
+            return Ok(Self::build(Kind::Rgb, rgb.into(), rows * cols * 3, (0, 255), header, none, &[]));
+        }
         if samples != 1 || !header.is_grayscale() {
             return Err("This color format is not supported.".into());
         }
@@ -367,6 +374,35 @@ impl Slice {
     pub fn value(&self, index: usize) -> f64 {
         f64::from(with_samples!(self, |s| s.at(index))) * self.slope + self.intercept
     }
+}
+
+/// Looks up the red, green and blue tables of an indexed image.
+fn palette(object: &InMemDicomObject, raw: &[u8], allocated: u16, count: usize) -> Option<Vec<u8>> {
+    let mut tables = Vec::with_capacity(3);
+    for channel in 0..3 {
+        let descriptor = object.element(Tag(0x0028, 0x1101 + channel)).ok()?.to_multi_int::<i32>().ok()?;
+        let [entries, first, bits] = descriptor[..] else { return None };
+        let entries = if entries == 0 { 65536 } else { (entries & 0xffff) as usize };
+        let data = object.element(Tag(0x0028, 0x1201 + channel)).ok()?.to_bytes().ok()?;
+        // Tables are 16 bits wide, except for some older files that pack 8-bit entries.
+        let table: Vec<u8> = if data.len() >= entries * 2 {
+            let shift = if bits > 8 { 8 } else { 0 };
+            data.as_chunks::<2>().0.iter().take(entries).map(|value| (u16::from_le_bytes(*value) >> shift) as u8).collect()
+        } else if data.len() >= entries {
+            data[..entries].to_vec()
+        } else {
+            return None;
+        };
+        tables.push((first & 0xffff, table));
+    }
+    let index = |i: usize| if allocated == 8 { i32::from(raw[i]) } else { i32::from(u16::from_le_bytes([raw[i * 2], raw[i * 2 + 1]])) };
+    Some((0..count).flat_map(|i| {
+        let value = index(i);
+        [0, 1, 2].map(|channel| {
+            let (first, table) = &tables[channel];
+            table[(value - first).clamp(0, table.len() as i32 - 1) as usize]
+        })
+    }).collect())
 }
 
 fn chain(error: &dyn std::error::Error) -> String {

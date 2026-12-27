@@ -98,7 +98,9 @@ fn stats(frame: &Frame, [x, y, rx, ry]: [f64; 4]) -> Option<Stats> {
 /// Names the image a mark belongs to. A rotated plane is named by its orientation and place, so that
 /// marks return when the plane does.
 pub fn key(doc: &Doc, plane: Plane) -> Option<String> {
-    let series = doc.series?;
+    // By identifier, because places in the list move while a study is still arriving.
+    let items = &doc.stack.as_ref()?.items;
+    let series = &items[0].header.series;
     let at = plane as usize;
     Some(match &doc.oblique {
         Some(oblique) => {
@@ -107,6 +109,7 @@ pub fn key(doc: &Doc, plane: Plane) -> Option<String> {
                 .map(|value| format!("{:.4}", value + 0.0)).collect();
             format!("{series}:{at}:oblique:{}", parts.join(":"))
         }
+        None if at == 0 => items.get(doc.at[0])?.header.sop.to_string(),
         None => format!("{series}:{at}:{}", doc.at[at]),
     })
 }

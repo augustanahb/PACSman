@@ -81,6 +81,8 @@ pub enum Content {
     Cut(usize),
     Slab(usize, Mode, f64),
     Oblique { revision: u64, mode: Mode, thickness: f64, coarse: bool },
+    /// Drawn before more images of the series arrived.
+    Outdated,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

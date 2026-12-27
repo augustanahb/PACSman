@@ -19,6 +19,7 @@ fn main() -> eframe::Result {
             paths.push(PathBuf::from(argument));
         }
     }
+    std::thread::spawn(pacsman_native::pacs::remove_unused);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PACSman Native Preview")
@@ -34,6 +35,7 @@ fn main() -> eframe::Result {
         app.measuring = report.map(Measuring::new);
         Ok(Box::new(app))
     }));
+    pacsman_native::pacs::remove_own();
     // A window can only be set up once per process, so the other way of drawing needs a new one.
     if cfg!(windows) && !direct3d && let Err(error) = &result {
         eprintln!("OpenGL is not available ({error}). Starting with Direct3D.");

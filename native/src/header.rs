@@ -82,7 +82,7 @@ impl Header {
         self.is_image()
             && !self.series.is_empty()
             && self.frames == 1
-            && (self.is_grayscale() || matches!(&*self.photometric, "RGB" | "YBR_FULL" | "YBR_FULL_422" | "YBR_RCT" | "YBR_ICT"))
+            && (self.is_grayscale() || matches!(&*self.photometric, "RGB" | "PALETTE COLOR" | "YBR_FULL" | "YBR_FULL_422" | "YBR_RCT" | "YBR_ICT"))
     }
 
     pub fn window(&self) -> Option<(f64, f64)> {

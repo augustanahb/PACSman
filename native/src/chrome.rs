@@ -6,7 +6,7 @@ use eframe::egui::{self, Button, Color32, CornerRadius, Margin, RichText, Scroll
 
 use crate::{
     app::{App, Layout, PRESETS, Tool},
-    cached,
+    cached, find,
     header::Header,
     mpr::{Mode, Plane},
     system,
@@ -68,6 +68,9 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     app.choose(true);
                 }
             });
+            if toggle(ui, app.search.is_some(), "PACS", "Find a study on the PACS set up in the current PACSman") {
+                app.search = if app.search.is_some() { None } else { Some(find::Search::new()) };
+            }
             if toggle(ui, app.downloads.is_some(), "Downloads", "Studies the current PACSman has downloaded") {
                 app.downloads = if app.downloads.is_some() { None } else { Some(cached::list()) };
             }
@@ -229,6 +232,21 @@ fn status(app: &mut App, ui: &mut Ui) {
     if let Some(importing) = app.importing.as_ref().filter(|_| !app.series.is_empty()) {
         use std::sync::atomic::Ordering;
         ui.label(format!("Opening {} of {} files", importing.progress.read.load(Ordering::Relaxed), importing.progress.total.load(Ordering::Relaxed)));
+    }
+    if let Some(arriving) = app.arriving.as_ref().filter(|arriving| !arriving.finished) {
+        use std::sync::atomic::Ordering;
+        let received = arriving.retrieval.received.load(Ordering::Relaxed);
+        let expected = arriving.retrieval.expected.load(Ordering::Relaxed);
+        let of = if expected > 0 { format!(" of {expected}") } else { String::new() };
+        let mut stop = false;
+        ui.horizontal(|ui| {
+            ui.label(format!("Loading {received}{of} images"));
+            stop = ui.small_button("Stop").clicked();
+        });
+        if stop {
+            app.stop_retrieval();
+            app.message = Some("Loading was stopped. Some images are missing.".into());
+        }
     }
     if let Some(message) = app.message.as_ref().filter(|_| !app.series.is_empty()) {
         ui.colored_label(WARNING, message);
