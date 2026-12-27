@@ -401,9 +401,9 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #viewer-settings { width: min(820px, calc(100vw - 2rem)); height: min(600px, calc(100dvh - 2rem)); padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: .65rem; background: var(--panel); color: var(--text); box-shadow: 0 1rem 3rem #000b; }
 #viewer-settings::backdrop { background: #000a; }
 .settings-layout { position: relative; display: grid; grid-template-columns: 190px minmax(0, 1fr); height: 100%; }
-.close-button { display: grid; place-items: center; width: 26px; min-height: 26px; padding: 0; border-color: transparent; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; }
-.close-button:hover { background: var(--control); color: var(--text); }
-#viewer-settings-close { position: absolute; top: 12px; right: 12px; }
+.close-button { display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0; border-color: #5a5a5a; background: #333; color: #fff; font-size: 20px; line-height: 1; }
+.close-button:hover:enabled { border-color: #888; background: #484848; }
+#viewer-settings-close { position: absolute; top: 8px; right: 8px; }
 .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 14px 8px; overflow: auto; border-right: 1px solid var(--line); background: #121212; }
 .settings-nav h2 { margin: 0 8px 10px; font-size: 14px; }
 .settings-nav button { position: relative; display: flex; flex: none; align-items: center; gap: 9px; min-height: 32px; padding: 4px 8px; border-color: transparent; background: transparent; text-align: left; white-space: nowrap; }
@@ -443,11 +443,11 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
   .settings-nav h2 { display: none; }
   .settings-row { flex-wrap: wrap; }
 }
-#update-notice { position: fixed; bottom: 16px; right: 16px; z-index: 100; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; max-width: min(272px, calc(100vw - 32px)); padding: 7px 7px 7px 11px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 22px #0006; }
+#update-notice { position: fixed; bottom: 16px; right: 16px; z-index: 100; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; max-width: min(272px, calc(100vw - 32px)); padding: 5px 5px 7px 11px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 22px #0006; }
 #update-notice[hidden] { display: none; }
 #update-notice-status { margin: 0; overflow-wrap: anywhere; }
-#update-notice .close-button { align-self: start; width: 20px; min-height: 20px; font-size: 15px; }
-.update-notice-actions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+#update-notice .close-button { align-self: start; width: 24px; min-height: 24px; font-size: 18px; }
+.update-notice-actions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; justify-content: flex-end; gap: 4px; padding-right: 2px; }
 .update-notice-actions[hidden] { display: none; }
 .update-notice-actions button { min-height: 24px; padding: 2px 7px; }
 #open-viewer-settings[data-update-available] { position: relative; }
