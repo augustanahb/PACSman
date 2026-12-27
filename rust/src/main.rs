@@ -26,7 +26,12 @@ struct OpenStudies(Mutex<HashMap<String, Vec<Study>>>);
 struct TransferViewers(Mutex<HashMap<String, String>>);
 
 fn window_builder<'a>(app: &'a AppHandle, label: &str, page: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()));
+    // The first flag is what Tauri passes itself. The second lets the viewer free a closed study's memory at once.
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --js-flags=--expose-gc");
+    builder
         .disable_drag_drop_handler()
         .use_https_scheme(true)
         .on_navigation(|url| url.host_str().is_some_and(|host| {

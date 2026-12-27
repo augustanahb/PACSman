@@ -207,7 +207,7 @@ const mprGpu = (() => {
     plan, release,
     setLimit(bytes) { limitBytes = bytes; if (held && !bytes) release(); },
     get ready() { return !!held?.ready; },
-    // A drag can then show full-size images too.
+    // Fast enough for every step of a scroll.
     quick(volume) { return !!held?.ready && drawMs < 12 && held.volume.deref() === volume; },
   };
 })();

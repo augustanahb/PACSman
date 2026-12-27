@@ -7,8 +7,7 @@ if (typeof document === "undefined") {
   let volume;
   onmessage = ({ data }) => {
     if (data.volume) volume = data.volume;
-    const plan = planObliqueMpr(volume, data.frame, data.plane, data.revision, data.preview, data.mode, data.thickness,
-      data.previewSamples, data.output);
+    const plan = planObliqueMpr(volume, data.frame, data.plane, data.revision, data.mode, data.thickness, data.output);
     for (let step; (step = Atomics.add(data.control, 0, 1)) < plan.steps;) {
       plan.run(step);
       Atomics.add(data.control, 1, 1);
@@ -44,11 +43,11 @@ const mprThreads = (() => {
     idle = setTimeout(release, 5000);
   }
 
-  function plan(volume, frame, plane, revision, preview, mode, thickness, previewSamples) {
+  function plan(volume, frame, plane, revision, moving, mode, thickness) {
     const chip = typeof mprGpu === "undefined" ? undefined : mprGpu;
-    const local = planObliqueMpr(volume, frame, plane, revision, preview && !chip?.quick(volume), mode, thickness, previewSamples);
+    const local = planObliqueMpr(volume, frame, plane, revision, mode, thickness);
     // The chip only draws while the view is moving. The image that stays on screen always comes from the processor.
-    const drawn = preview ? chip?.plan(volume, local, mode, thickness) : undefined;
+    const drawn = moving ? chip?.plan(volume, local, mode, thickness) : undefined;
     if (drawn) return drawn;
     if (!globalThis.crossOriginIsolated || limit < 1 || !(local.output.buffer instanceof SharedArrayBuffer) ||
         !(volume.slices[0].pixels.buffer instanceof SharedArrayBuffer)) return local;
@@ -61,7 +60,7 @@ const mprThreads = (() => {
     function run() {
       if (!started) {
         started = true;
-        post(volume, { frame: still, plane, revision, preview, mode, thickness, previewSamples, output, control });
+        post(volume, { frame: still, plane, revision, mode, thickness, output, control });
       }
       const step = Atomics.add(control, 0, 1);
       if (step >= steps) return;

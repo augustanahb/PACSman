@@ -359,32 +359,24 @@ function interpolateObliqueSlice(p, offset, nx, ny, fx, fy) {
   return a + fy * (b - a);
 }
 
-function obliqueMprImage(volume, frame, plane, revision, preview = false, mode = "slice", thickness = 0) {
-  const draw = planObliqueMpr(volume, frame, plane, revision, preview, mode, thickness);
+function obliqueMprImage(volume, frame, plane, revision, mode = "slice", thickness = 0) {
+  const draw = planObliqueMpr(volume, frame, plane, revision, mode, thickness);
   for (let step = 0; step < draw.steps; step++) draw.run(step);
   return draw.image();
 }
 
-// The same drawing split into small steps, so a heavy slab need not hold up input.
-function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = "slice", thickness = 0, previewSamples = Infinity, output) {
+// The same drawing split into small steps, so a heavy slab need not hold up input. It is always full size, also
+// during a drag: a coarser image can lose a 1 mm finding.
+function planObliqueMpr(volume, frame, plane, revision, mode = "slice", thickness = 0, output) {
   const { slices, min, max, reference, geometry, depth } = volume;
   const { rows, cols, spacing, dz } = geometry;
-  const { h, v, x, y, sx, sy, width: nativeWidth, height: nativeHeight } = frame.views[plane];
+  const { h, v, x, y, sx, sy, width, height } = frame.views[plane];
   const steps = [spacing[1], spacing[0], dz];
   const normal = frame.views[plane].n.map((value, i) => value / steps[i]);
   const count = mode === "slice" ? 1 : Math.max(1, Math.min(31, Math.round(thickness * Math.hypot(...normal))));
-  // Slow computers move a coarser image. The full resolution returns when the drag ends.
-  const previewPixels = Math.max(70000, Math.min(168000, previewSamples / count));
-  const factor = preview
-    ? Math.max(1, Math.max(nativeWidth, nativeHeight) / 768, Math.sqrt(nativeWidth * nativeHeight / previewPixels))
-    : 1;
-  const width = Math.max(1, Math.round(nativeWidth / factor));
-  const height = Math.max(1, Math.round(nativeHeight / factor));
-  const offsetX = (nativeWidth - width * factor) / 2;
-  const offsetY = (nativeHeight - height * factor) / 2;
-  const origin = frame.pivot.map((value, i) => (value + h[i] * (offsetX - x) * sx + v[i] * (offsetY - y) * sy) / steps[i]);
-  const dx = h.map((value, i) => value * sx * factor / steps[i]);
-  const dy = v.map((value, i) => value * sy * factor / steps[i]);
+  const origin = frame.pivot.map((value, i) => (value - h[i] * x * sx - v[i] * y * sy) / steps[i]);
+  const dx = h.map((value, i) => value * sx / steps[i]);
+  const dy = v.map((value, i) => value * sy / steps[i]);
   const data = output ?? mprArray(Uint16Array, width * height);
   const slope = Math.max(.001, (max - min) / 65535);
   const upper = Math.min(65535, Math.round((max - min) / slope));
@@ -467,8 +459,7 @@ function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = 
   }
   const image = () => ({
     imageId: "oblique:" + revision + ":" + plane, width, height, rows: height, columns: width,
-    rowPixelSpacing: sy * factor, columnPixelSpacing: sx * factor,
-    previewGeometry: factor > 1 ? { factor, offsetX, offsetY } : undefined,
+    rowPixelSpacing: sy, columnPixelSpacing: sx,
     getPixelData: () => data, sizeInBytes: data.byteLength,
     minPixelValue: 0, maxPixelValue: upper, slope, intercept: min, color: false, rgba: false,
     ...reference,

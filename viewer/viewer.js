@@ -713,12 +713,18 @@ function start() {
     return budgetRequest;
   }
 
+  // A closed study otherwise stays in memory until the browser engine decides to clean up. The next study then
+  // finds too little free memory, and its MPR falls back to reading slices again for every cut.
+  async function reclaimMemory() {
+    if (!desktopMemory || typeof window.gc !== "function") return;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await window.gc({ type: "major", execution: "async" });
+    await refreshCacheBudget();
+  }
+
   // Panes whose image is still behind the crosshair. Nothing may be measured on them.
   const pendingDraws = new Map();
   const drawNowLimit = 3e6; // voxel samples; larger slabs would noticeably stall input
-
-  // Voxel samples this computer can project in about 12 ms, for the image shown during a drag.
-  let previewSamples;
 
   function setPendingDraw(surface, job) {
     if (job) pendingDraws.set(surface, job);
@@ -751,13 +757,8 @@ function start() {
     const plan = request.plan(still);
     if (plan.cost <= drawNowLimit) {
       setPendingDraw(surface);
-      const start = performance.now();
       for (let step = 0; step < plan.steps; step++) plan.run(step);
       const image = plan.image();
-      // Keep the estimate fixed during a drag, so the preview size does not flicker.
-      if (plan.cost && (previewSamples === undefined || !image.previewGeometry)) {
-        previewSamples = plan.cost * 12 / Math.max(.1, performance.now() - start);
-      }
       request.show(image);
       if (image.fromChip) settleChipDraw(surface, request);
       return;
@@ -1872,6 +1873,7 @@ function start() {
     core.enable(viewport);
     viewport.classList.remove("has-image");
     updateControls(false);
+    void reclaimMemory();
   }
 
   function ctGeometry(items) {
@@ -3132,8 +3134,7 @@ function start() {
     const revision = ++obliqueRevision;
     for (const state of column.states) {
       if (state.surface.closest(".pane").hidden) continue;
-      if (changedPlanes && !changedPlanes.has(state.view) && !core.getImage(state.surface)?.previewGeometry &&
-          !core.getImage(state.surface)?.fromChip &&
+      if (changedPlanes && !changedPlanes.has(state.view) && !core.getImage(state.surface)?.fromChip &&
           !pendingDraws.has(state.surface)) {
         drawMeasurements(state.surface);
         continue;
@@ -3142,17 +3143,11 @@ function start() {
       const view = state.view;
       drawRotated(state.surface, {
         plan: still => mprThreads.plan(source, frame, view, revision, preview && !still,
-          state.projectionMode ?? "slice", comparisonSlab(state, column), previewSamples),
+          state.projectionMode ?? "slice", comparisonSlab(state, column)),
         current: () => column.oblique === frame && column.volume === source && state.view === view &&
           !!comparison?.columns.includes(column),
         show: image => {
-          const settings = comparisonSliceViewport(state.surface, image);
-          if (settings) {
-            const ratio = (image.previewGeometry?.factor ?? 1) / (core.getImage(state.surface).previewGeometry?.factor ?? 1);
-            settings.translation.x /= ratio;
-            settings.translation.y /= ratio;
-          }
-          presentImage(state.surface, image, settings);
+          presentImage(state.surface, image, comparisonSliceViewport(state.surface, image));
           drawMeasurements(state.surface);
         },
       });
@@ -4817,6 +4812,7 @@ function start() {
         releaseInactivePreloads(group);
         trimRetainedVolumes(fullBytes + reservedMprBytes());
         await refreshCacheBudget();
+        if (fullBytes > comparisonBudget + (keptSlices?.bytes ?? 0)) await reclaimMemory();
       }
       if (mprJobs.get(group) !== job || activeMprGroup() !== group) {
         if (runningMprJob === job) runningMprJob = null;
@@ -5220,16 +5216,11 @@ function start() {
   }
 
   function imagePoint(event, surface) {
-    const point = core.pageToPixel(surface, event.pageX, event.pageY);
-    const preview = core.getImage(surface)?.previewGeometry;
-    return preview ? { x: point.x * preview.factor + preview.offsetX, y: point.y * preview.factor + preview.offsetY } : point;
+    return core.pageToPixel(surface, event.pageX, event.pageY);
   }
 
   function nativeToCanvas(surface, point) {
-    const preview = core.getImage(surface)?.previewGeometry;
-    return core.pixelToCanvas(surface, preview ? {
-      x: (point.x - preview.offsetX) / preview.factor, y: (point.y - preview.offsetY) / preview.factor,
-    } : point);
+    return core.pixelToCanvas(surface, point);
   }
 
   function centerCrosshair() {
@@ -5374,15 +5365,11 @@ function start() {
   function displayOblique(surface, frame, plane, revision, preview) {
     const source = volume, mode = projectionMode;
     drawRotated(surface, {
-      plan: still => mprThreads.plan(source, frame, plane, revision, preview && !still, mode, thicknessFor(surface).slab, previewSamples),
+      plan: still => mprThreads.plan(source, frame, plane, revision, preview && !still, mode, thicknessFor(surface).slab),
       current: () => volume === source && oblique === frame && projectionMode === mode &&
         surface.closest(".pane").dataset.plane === plane,
       show: image => {
         const view = core.getViewport(surface);
-        const ratio = (image.previewGeometry?.factor ?? 1) / (core.getImage(surface)?.previewGeometry?.factor ?? 1);
-        view.scale *= ratio;
-        view.translation.x /= ratio;
-        view.translation.y /= ratio;
         view.pixelReplication = false;
         presentImage(surface, image, view);
       },
@@ -5599,11 +5586,7 @@ function start() {
   function ellipseHu(surface, ellipse) {
     const image = core.getImage(surface);
     if (!image || image.color || image.uncalibratedCt) return null;
-    const { factor = 1, offsetX = 0, offsetY = 0 } = image.previewGeometry || {};
-    const { x, y, rx, ry } = ellipseBounds({
-      start: { x: (ellipse.start.x - offsetX) / factor, y: (ellipse.start.y - offsetY) / factor },
-      end: { x: (ellipse.end.x - offsetX) / factor, y: (ellipse.end.y - offsetY) / factor },
-    });
+    const { x, y, rx, ry } = ellipseBounds(ellipse);
     if (!rx || !ry) return null;
     const pixels = image.getPixelData();
     let sum = 0, count = 0, min = Infinity, max = -Infinity;
