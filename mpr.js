@@ -329,7 +329,6 @@ function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = 
   if (reference.invert) data.fill(upper);
   const normal = frame.views[plane].n.map((value, i) => value / steps[i]);
   const count = mode === "slice" ? 1 : Math.max(1, Math.min(31, Math.round(thickness * Math.hypot(...normal))));
-  const valid = count > 1 ? new Uint8Array(data.length) : null;
   const [dxu, dxv, dxw] = dx, [dyu, dyv, dyw] = dy;
   const maxU = cols - 1, maxV = rows - 1, maxW = depth - 1;
   // Plain arrays per slice keep the pixel loop free of property lookups.
@@ -341,42 +340,69 @@ function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = 
     gains[z] = slice.slope;
     shifts[z] = slice.intercept;
   }
-  const mip = mode === "mip";
-  const band = 64, bands = Math.ceil(height / band);
+  // MinIP is a MIP of negated values, so one loop serves both.
+  const sign = mode === "minip" ? -1 : 1;
+  const band = Math.max(1, Math.min(8, Math.floor(65536 / (width * count))));
+  const line = new Float64Array(width);
   function run(step) {
-    const sample = Math.floor(step / bands), first = step % bands * band, end = Math.min(height, first + band);
-    const offset = (sample - (count - 1) / 2) * (thickness / count);
-    const ox = origin[0] + offset * normal[0], oy = origin[1] + offset * normal[1], oz = origin[2] + offset * normal[2];
-    for (let row = first; row < end; row++) {
-      let u = ox + dyu * row;
-      let v = oy + dyv * row;
-      let w = oz + dyw * row;
-      let pixel = row * width;
-      for (let col = 0; col < width; col++, pixel++, u += dxu, v += dxv, w += dxw) {
-        if (u < 0 || v < 0 || w < 0 || u > maxU || v > maxV || w > maxW) continue;
-        const ix = u | 0, iy = v | 0, iz = w | 0;
-        const fx = u - ix, fy = v - iy, fz = w - iz;
-        const at = iy * cols + ix;
-        const nx = ix < maxU ? 1 : 0;
-        const ny = iy < maxV ? cols : 0;
-        let p = planes[iz];
-        let a = p[at] + fx * (p[at + nx] - p[at]);
-        let b = p[at + ny] + fx * (p[at + ny + nx] - p[at + ny]);
-        let value = (a + fy * (b - a)) * gains[iz] + shifts[iz];
-        if (fz) {
-          p = planes[iz + 1];
-          a = p[at] + fx * (p[at + nx] - p[at]);
-          b = p[at + ny] + fx * (p[at + ny + nx] - p[at + ny]);
-          value += fz * ((a + fy * (b - a)) * gains[iz + 1] + shifts[iz + 1] - value);
-        }
-        let encoded = Math.round((value - min) / slope);
-        encoded = encoded < 0 ? 0 : encoded > 65535 ? 65535 : encoded;
-        if (valid === null) data[pixel] = encoded;
-        else {
-          if (valid[pixel] === 0 || (mip ? encoded > data[pixel] : encoded < data[pixel])) data[pixel] = encoded;
-          valid[pixel] = 1;
-        }
+    const end = Math.min(height, (step + 1) * band);
+    for (let row = step * band; row < end; row++) {
+      line.fill(-Infinity);
+      for (let sample = 0; sample < count; sample++) {
+        const offset = (sample - (count - 1) / 2) * (thickness / count);
+        projectObliqueRow(origin[0] + offset * normal[0] + dyu * row, origin[1] + offset * normal[1] + dyv * row,
+          origin[2] + offset * normal[2] + dyw * row);
       }
+      // Encoding keeps the order of values, so once per pixel is enough.
+      for (let col = 0, pixel = row * width; col < width; col++, pixel++) {
+        if (line[col] === -Infinity) continue;
+        const encoded = Math.round((line[col] * sign - min) / slope);
+        data[pixel] = encoded < 0 ? 0 : encoded > 65535 ? 65535 : encoded;
+      }
+    }
+  }
+  function projectObliqueRow(u0, v0, w0) {
+    // Find the part of the row inside the volume once instead of testing every pixel.
+    let from = 0, to = width - 1;
+    for (let i = 0; i < 3; i++) {
+      const start = i === 0 ? u0 : i === 1 ? v0 : w0, delta = dx[i], limit = i === 0 ? maxU : i === 1 ? maxV : maxW;
+      if (delta === 0) {
+        if (start < 0 || start > limit) return;
+        continue;
+      }
+      const a = -start / delta, b = (limit - start) / delta;
+      from = Math.max(from, Math.ceil(Math.min(a, b)) - 1);
+      to = Math.min(to, Math.floor(Math.max(a, b)) + 1);
+    }
+    const inside = col => {
+      const u = u0 + dxu * col, v = v0 + dxv * col, w = w0 + dxw * col;
+      return u >= 0 && v >= 0 && w >= 0 && u <= maxU && v <= maxV && w <= maxW;
+    };
+    // The estimate above is one pixel wide at each end, to allow for rounding.
+    while (from <= to && !inside(from)) from++;
+    while (from <= to && !inside(to)) to--;
+    for (let col = from; col <= to; col++) {
+      const u = u0 + dxu * col, v = v0 + dxv * col, w = w0 + dxw * col;
+      const ix = u | 0, iy = v | 0, iz = w | 0;
+      const fx = u - ix, fy = v - iy, fz = w - iz;
+      const at = iy * cols + ix;
+      const nx = ix < maxU ? 1 : 0;
+      const below = iy < maxV ? at + cols : at;
+      let p = planes[iz];
+      let a = p[at], b = p[below];
+      a += fx * (p[at + nx] - a);
+      b += fx * (p[below + nx] - b);
+      let value = (a + fy * (b - a)) * gains[iz] + shifts[iz];
+      if (fz > 0) {
+        p = planes[iz + 1];
+        a = p[at];
+        b = p[below];
+        a += fx * (p[at + nx] - a);
+        b += fx * (p[below + nx] - b);
+        value += fz * ((a + fy * (b - a)) * gains[iz + 1] + shifts[iz + 1] - value);
+      }
+      value *= sign;
+      if (value > line[col]) line[col] = value;
     }
   }
   const image = () => ({
@@ -387,7 +413,7 @@ function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = 
     minPixelValue: 0, maxPixelValue: upper, slope, intercept: min, color: false, rgba: false,
     ...reference,
   });
-  return { steps: count * bands, cost: width * height * count, run, image };
+  return { steps: Math.ceil(height / band), cost: width * height * count, run, image };
 }
 
 
