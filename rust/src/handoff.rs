@@ -112,6 +112,24 @@ pub async fn pacs_handoff_status(window: WebviewWindow, app: AppHandle, text: St
     Ok(())
 }
 
+/// The folder of the browser extension. Only the Windows installer puts it there.
+#[tauri::command]
+pub fn pacs_ris_extension(window: WebviewWindow, show: bool) -> Result<Option<String>, String> {
+    if !viewer_label(window.label()) {
+        return Err("Unknown PACSman viewer.".into());
+    }
+    let program = std::env::current_exe().map_err(message)?;
+    let Some(folder) = program.parent().map(|folder| folder.join("extension"))
+        .filter(|folder| folder.join("manifest.json").is_file()) else { return Ok(None) };
+    #[cfg(windows)]
+    if show {
+        std::process::Command::new("explorer.exe").arg(&folder).spawn().map_err(message)?;
+    }
+    #[cfg(not(windows))]
+    let _ = show;
+    Ok(Some(folder.to_string_lossy().into_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

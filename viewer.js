@@ -5967,6 +5967,20 @@ function start() {
     chooseDownloadLocation.onclick = () => updateDownloadLocation("choose");
     resetDownloadLocation.onclick = () => updateDownloadLocation("reset");
   }
+  window.pacsmanDesktop?.risExtension?.().then(folder => {
+    if (!folder) return;
+    byId("ris-extension-settings").hidden = false;
+    byId("ris-extension-path").textContent = folder;
+    const act = action => action().catch(error => {
+      settingsError.textContent = error.message;
+      settingsError.hidden = false;
+    });
+    byId("copy-ris-extension").onclick = event => act(async () => {
+      await navigator.clipboard.writeText(folder);
+      event.target.textContent = "Copied";
+    });
+    byId("show-ris-extension").onclick = () => act(() => window.pacsmanDesktop.risExtension(true));
+  }).catch(console.error);
   const detectPerformance = byId("auto-detect-performance");
   detectPerformance.hidden = !desktopMemory;
   detectPerformance.onclick = async () => {

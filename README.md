@@ -34,20 +34,24 @@ The portable EXE does not register the links. Uninstalling PACSman removes them.
 
 To try this without a real PACS, run `python desktop/mock_pacs.py` and add the server `127.0.0.1`, port `11113`, AE Title `DEMO_PACS`. Then open `pacsman-ris://open/SYNTH001` (one match), `DUP001` (two matches) or any other accession number (no match).
 
-### From a Brave extension, without prompts
+### From the browser extension, without prompts
 
-The installer also includes `pacsman-native-host.exe`, a native messaging host for one Brave extension. Brave starts it for a single message. It starts PACSman with the same link, replies and exits.
+The `extension` folder holds an extension for Brave and Chrome. It opens the studies behind **View Image** in the Synapse RIS worklist and report in PACSman. The Windows installer puts it in `%LOCALAPPDATA%\PACSman\extension` for the current user and never adds it to a browser. To use it, load it in the browser profile where you want it:
+
+1. In that profile, open `brave://extensions` or `chrome://extensions`, turn on **Developer mode** and leave it on.
+2. Click **Load unpacked** and select the folder. In PACSman, **Settings > RIS extension** can copy its path.
+3. Enter the address of your RIS in the tab that opens, click **Connect** and allow access. Or open the RIS, click the extension's icon and click **Connect**.
+
+The extension runs only on that address, and the address stays in the browser. PACSman updates replace the files. The extension reloads itself after the next study it opens, or when the browser restarts. Raise `version` in `extension/manifest.json` with every change to the folder, because the extension compares it to notice an update.
+
+The installer also includes `pacsman-native-host.exe`, a native messaging host for this extension. The browser starts it for a single message. It starts PACSman with the same link as above, replies and exits.
 
 - Host name: `io.github.augustanahb.pacsman`
 - Request: `{"action":"openStudy","accession":"TEST123"}`, up to 1,024 bytes
 - Success: `{"ok":true}`. PACSman was started or told about the study. PACSman itself shows progress and problems.
 - Failure: `{"ok":false,"error":"..."}` with `invalid_request`, `forbidden` or `launch_failed`
 
-Installing or updating PACSman registers the RIS extension, whose ID is `eomcogdfmoaikgjeppegalifcdaipcdc`. An unpacked extension gets that ID in every folder when its `manifest.json` has this public key:
-
-```json
-"key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA+1znt17iwCcU0UE0X0kSFhYthfCd2p3WpuOq/63dpSQeWBA1QF30WKq2D8m2+/Zu8iVEEYkR1qX/lPSoKi4G4ZioFV1qRbWMD0UAYTvOkVwPpAig4tO/yH05yneLeIvAukSfAoiiAfuPQbBPFyfxvmpK6hyJdWLQ7VFkPJRRbkoSUK5FIZIT/gtg5BE5gKz20QsZeUaM2zrl6qAr/elEC63X7C0yAfs2TlVGX4BKGcrX6VPXS/V1hOTjhYWXMTKi0TOqdj+tbgupeVEAmaIUNYJ5NIIDyxSDlDcvksoEELiWYWoJepTXndfUL5j6IZf7ZngvRYJ1Qqm/oI4kgZNaFwIDAQAB"
-```
+Installing or updating PACSman registers the extension's ID, `eomcogdfmoaikgjeppegalifcdaipcdc`. The public `key` in its manifest gives it that ID in every folder.
 
 Only one ID can use the host. To use another extension instead, pass `/BRAVEEXTENSION=<id>` to setup or run this:
 
