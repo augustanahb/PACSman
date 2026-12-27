@@ -146,9 +146,10 @@ async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, ma
       const showPreview = now >= nextPreview;
       if (showPreview) {
         Object.assign(result, { min, max, reference, loaded });
-        nextPreview = now + 200;
       }
       progress(loaded, depth, showPreview ? result : null);
+      // Redrawing the preview takes longer on slow computers, so give it at most a tenth of the time.
+      if (showPreview) nextPreview = now + Math.max(200, (performance.now() - now) * 10);
       await new Promise(resolve => setTimeout(resolve, 0));
       lastYield = performance.now();
     }
@@ -525,7 +526,15 @@ async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent,
   }
   if (!isCurrent()) return null;
   const slope = Math.max(.001, (max - min) / 65535);
-  return cuts.map(({ plane, index, width, values, coronal }) => {
+  const finished = [];
+  for (const { plane, index, width, values, coronal } of cuts) {
+    // Many large cuts can take a while, so let scrolling and drawing in between them.
+    if (performance.now() - lastYield >= 12) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (checkpoint) await checkpoint();
+      if (!isCurrent()) return null;
+      lastYield = performance.now();
+    }
     // Rescale in place: every pixel is read once, then overwritten.
     const data = wide ? new Uint16Array(values.length) : values;
     for (let row = 0; row < depth; row++) {
@@ -535,7 +544,7 @@ async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent,
         data[i] = Math.max(0, Math.min(65535, Math.round((sample * gain + intercept - min) / slope)));
       }
     }
-    return {
+    finished.push({
       plane, index,
       image: {
         imageId: "compare:" + plane + ":" + index, rows: depth, columns: width, height: depth, width,
@@ -544,8 +553,9 @@ async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent,
         minPixelValue: 0, maxPixelValue: Math.min(65535, Math.round((max - min) / slope)),
         slope, intercept: min, color: false, rgba: false, ...reference,
       },
-    };
-  });
+    });
+  }
+  return finished;
 }
 
 // Choose the cuts to read in one pass through a series that does not fit in memory.

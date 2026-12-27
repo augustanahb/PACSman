@@ -4648,7 +4648,8 @@ function start() {
       const ready = await readMprVolume(loadSlice, geometry, resources.map(item => item.id),
         current, (count, _, preview) => {
           job.count = count;
-          if (preview) {
+          // Redrawing the other planes would delay the axial pane while it is scrolling.
+          if (preview && (!job.preview || performance.now() - lastAxialRequest >= 1000)) {
             job.preview = preview;
             if (visible()) {
               previewVolume = null;
@@ -4662,6 +4663,7 @@ function start() {
         bytes: ready.slices.reduce((sum, slice) => sum + slice.pixels.byteLength, 0),
         borrowedCache: job.borrowedCache,
       });
+      if (visible()) await yieldToAxialScroll(visible);
       if (visible()) displayReadyMpr(ready);
     } catch (error) {
       if (visible()) {
