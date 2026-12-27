@@ -68,3 +68,17 @@ test("an unrotated oblique plane through a slice returns that slice", () => {
   const inside = [...pixels].filter(value => seen.has(value)).length;
   assert.ok(inside > pixels.length * 0.5, `${inside} of ${pixels.length}`);
 });
+
+test("drawing a rotated slab in steps gives the same pixels as drawing it at once", () => {
+  const source = volume([1, 0, 0, 0, 1, 0]);
+  const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
+  const view = frame.views.coronal, axis = [0.6, 0, 0.8];
+  for (const key of ["h", "v", "n"]) view[key] = context.rotateMprVector(view[key], axis, 0.4);
+  for (const mode of ["mip", "minip"]) {
+    const whole = context.obliqueMprImage(source, frame, "coronal", 1, false, mode, 6).getPixelData();
+    const draw = context.planObliqueMpr(source, frame, "coronal", 1, false, mode, 6);
+    assert.ok(draw.steps > 1 && draw.cost > whole.length);
+    for (let step = 0; step < draw.steps; step++) draw.run(step);
+    assert.deepStrictEqual([...draw.image().getPixelData()], [...whole]);
+  }
+});

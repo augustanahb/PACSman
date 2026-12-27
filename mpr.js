@@ -302,6 +302,13 @@ function interpolateObliqueSlice(p, offset, nx, ny, fx, fy) {
 }
 
 function obliqueMprImage(volume, frame, plane, revision, preview = false, mode = "slice", thickness = 0) {
+  const draw = planObliqueMpr(volume, frame, plane, revision, preview, mode, thickness);
+  for (let step = 0; step < draw.steps; step++) draw.run(step);
+  return draw.image();
+}
+
+// The same drawing split into small steps, so a heavy slab need not hold up input.
+function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = "slice", thickness = 0) {
   const { slices, min, max, reference, geometry, depth } = volume;
   const { rows, cols, spacing, dz } = geometry;
   const { h, v, x, y, sx, sy, width: nativeWidth, height: nativeHeight } = frame.views[plane];
@@ -335,10 +342,12 @@ function obliqueMprImage(volume, frame, plane, revision, preview = false, mode =
     shifts[z] = slice.intercept;
   }
   const mip = mode === "mip";
-  for (let sample = 0; sample < count; sample++) {
+  const band = 64, bands = Math.ceil(height / band);
+  function run(step) {
+    const sample = Math.floor(step / bands), first = step % bands * band, end = Math.min(height, first + band);
     const offset = (sample - (count - 1) / 2) * (thickness / count);
     const ox = origin[0] + offset * normal[0], oy = origin[1] + offset * normal[1], oz = origin[2] + offset * normal[2];
-    for (let row = 0; row < height; row++) {
+    for (let row = first; row < end; row++) {
       let u = ox + dyu * row;
       let v = oy + dyv * row;
       let w = oz + dyw * row;
@@ -370,14 +379,15 @@ function obliqueMprImage(volume, frame, plane, revision, preview = false, mode =
       }
     }
   }
-  return {
+  const image = () => ({
     imageId: "oblique:" + revision + ":" + plane, width, height, rows: height, columns: width,
     rowPixelSpacing: sy * factor, columnPixelSpacing: sx * factor,
     previewGeometry: factor > 1 ? { factor, offsetX, offsetY } : undefined,
     getPixelData: () => data, sizeInBytes: data.byteLength,
     minPixelValue: 0, maxPixelValue: upper, slope, intercept: min, color: false, rgba: false,
     ...reference,
-  };
+  });
+  return { steps: count * bands, cost: width * height * count, run, image };
 }
 
 

@@ -217,6 +217,7 @@ header { position: relative; z-index: 5; }
 .toolbar .layout-cells button { width: 22px; height: 22px; border-radius: 2px; padding: 0; }
 .layout-cells button.is-highlighted { background: #303b38; border-color: #7bc7b6; }
 .image-stage[data-layout] { grid-template-columns: repeat(var(--grid-columns), minmax(0, 1fr)); grid-template-rows: repeat(var(--grid-rows), minmax(0, 1fr)); }
+.pane.is-drawing::before { content: "Drawing…"; position: absolute; z-index: 3; top: .5rem; left: 50%; transform: translateX(-50%); padding: .1rem .5rem; border-radius: .3rem; background: #111720; color: #f4c662; font-size: 11px; pointer-events: none; }
 .pane.is-drop-target { outline: 2px solid var(--accent); outline-offset: -2px; }
 .grid-pane .empty-viewport { font-size: 10px; }
 .image-stage[data-layout="compare2"] { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: 2fr 1fr; }

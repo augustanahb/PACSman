@@ -680,7 +680,66 @@ function start() {
     return budgetRequest;
   }
 
+  // Panes whose image is still behind the crosshair. Nothing may be measured on them.
+  const pendingDraws = new Map();
+  const drawNowLimit = 3e6; // voxel samples; larger slabs would noticeably stall input
+
+  function setPendingDraw(surface, job) {
+    if (job) pendingDraws.set(surface, job);
+    else if (!pendingDraws.delete(surface)) return;
+    surface.closest(".pane").classList.toggle("is-drawing", !!job);
+  }
+
+  function shownImage(surface) {
+    return core.getEnabledElements().find(entry => entry.element === surface)?.image;
+  }
+
+  // request: plan() builds the drawing, current() says it is still wanted, show(image) presents it.
+  function drawRotated(surface, request) {
+    const plan = request.plan();
+    if (plan.cost <= drawNowLimit) {
+      setPendingDraw(surface);
+      for (let step = 0; step < plan.steps; step++) plan.run(step);
+      request.show(plan.image());
+      return;
+    }
+    const running = pendingDraws.get(surface);
+    // Let the running drawing finish so a long drag still updates; only the newest waits.
+    if (running) running.next = { request, plan };
+    else startDraw(surface, request, plan);
+  }
+
+  function startDraw(surface, request, plan) {
+    const job = { step: 0, shown: shownImage(surface) };
+    setPendingDraw(surface, job);
+    drawMeasurements(surface);
+    const tick = () => {
+      if (pendingDraws.get(surface) !== job) return;
+      if (!request.current() || shownImage(surface) !== job.shown) {
+        finishDraw();
+        return;
+      }
+      const until = performance.now() + 25;
+      do plan.run(job.step++);
+      while (job.step < plan.steps && performance.now() < until);
+      if (job.step < plan.steps) {
+        setTimeout(tick, 0);
+        return;
+      }
+      finishDraw(() => request.show(plan.image()));
+    };
+    function finishDraw(show) {
+      setPendingDraw(surface);
+      show?.();
+      // A newer drawing that was waiting starts now, on top of whatever is shown.
+      if (job.next?.request.current()) startDraw(surface, job.next.request, job.next.plan);
+      else if (shownImage(surface)) drawMeasurements(surface);
+    }
+    setTimeout(tick, 0);
+  }
+
   function presentImage(surface, image, settings) {
+    setPendingDraw(surface);
     if (sliceTextureBudget && !image.color) {
       if (grayscaleRenderer === undefined) {
         grayscaleRenderer = createSliceRenderer(core, (event, fields) => {
@@ -2822,19 +2881,29 @@ function start() {
     const revision = ++obliqueRevision;
     for (const state of column.states) {
       if (state.surface.closest(".pane").hidden) continue;
-      if (changedPlanes && !changedPlanes.has(state.view) && !core.getImage(state.surface)?.previewGeometry) {
+      if (changedPlanes && !changedPlanes.has(state.view) && !core.getImage(state.surface)?.previewGeometry &&
+          !pendingDraws.has(state.surface)) {
         drawMeasurements(state.surface);
         continue;
       }
-      const image = obliqueMprImage(column.volume, column.oblique, state.view, revision, preview,
-        state.projectionMode ?? "slice", comparisonSlab(state, column));
-      const settings = comparisonSliceViewport(state.surface, image);
-      if (settings) {
-        const ratio = (image.previewGeometry?.factor ?? 1) / (core.getImage(state.surface).previewGeometry?.factor ?? 1);
-        settings.translation.x /= ratio;
-        settings.translation.y /= ratio;
-      }
-      presentImage(state.surface, image, settings);
+      const { oblique: frame, volume: source } = column;
+      const view = state.view;
+      drawRotated(state.surface, {
+        plan: () => planObliqueMpr(source, frame, view, revision, preview,
+          state.projectionMode ?? "slice", comparisonSlab(state, column)),
+        current: () => column.oblique === frame && column.volume === source && state.view === view &&
+          !!comparison?.columns.includes(column),
+        show: image => {
+          const settings = comparisonSliceViewport(state.surface, image);
+          if (settings) {
+            const ratio = (image.previewGeometry?.factor ?? 1) / (core.getImage(state.surface).previewGeometry?.factor ?? 1);
+            settings.translation.x /= ratio;
+            settings.translation.y /= ratio;
+          }
+          presentImage(state.surface, image, settings);
+          drawMeasurements(state.surface);
+        },
+      });
       drawMeasurements(state.surface);
     }
     updateViewportOverlays();
@@ -4622,15 +4691,21 @@ function start() {
   }
 
   function displayOblique(surface, frame, plane, revision, preview) {
-    const view = core.getViewport(surface);
-    const oldFactor = core.getImage(surface)?.previewGeometry?.factor ?? 1;
-    const image = obliqueMprImage(volume, frame, plane, revision, preview, projectionMode, thicknessFor(surface).slab);
-    const ratio = (image.previewGeometry?.factor ?? 1) / oldFactor;
-    view.scale *= ratio;
-    view.translation.x /= ratio;
-    view.translation.y /= ratio;
-    view.pixelReplication = false;
-    presentImage(surface, image, view);
+    const source = volume, mode = projectionMode;
+    drawRotated(surface, {
+      plan: () => planObliqueMpr(source, frame, plane, revision, preview, mode, thicknessFor(surface).slab),
+      current: () => volume === source && oblique === frame && projectionMode === mode &&
+        surface.closest(".pane").dataset.plane === plane,
+      show: image => {
+        const view = core.getViewport(surface);
+        const ratio = (image.previewGeometry?.factor ?? 1) / (core.getImage(surface)?.previewGeometry?.factor ?? 1);
+        view.scale *= ratio;
+        view.translation.x /= ratio;
+        view.translation.y /= ratio;
+        view.pixelReplication = false;
+        presentImage(surface, image, view);
+      },
+    });
   }
 
   function renderOblique(except = "", preview = false) {
@@ -4777,6 +4852,7 @@ function start() {
   }
 
   function selectMeasurementAt(event, surface) {
+    if (pendingDraws.has(surface)) return;
     const label = measurementLabelAt(event, surface);
     if (label) {
       selectedMeasurement = label.line;
@@ -4817,6 +4893,7 @@ function start() {
     const { left, top } = surface.getBoundingClientRect();
     let nearest = 10;
     let handle;
+    if (pendingDraws.has(surface)) return handle;
     for (const line of measurements.get(measureKey(surface)) || []) {
       if (line.kind === "ellipse" || (selectedOnly && line !== selectedMeasurement)) continue;
       for (const end of ["start", "end"]) {
@@ -4954,6 +5031,10 @@ function start() {
     drawCrosshair(context, surface, width, height);
     drawComparisonReference(context, surface, width, height);
     drawViewportScale(context, surface, width, height);
+    if (pendingDraws.has(surface)) {
+      measurementLabels.delete(surface);
+      return;
+    }
     const key = measureKey(surface);
     const lines = measurements.get(key) || [];
     const labels = [];
@@ -5216,6 +5297,10 @@ function start() {
     const surface = pane?.contains(viewport) ? viewport
       : mprSurfaces.find(surface => pane?.contains(surface)) ?? activeSurface;
     if (!core.getImage(surface)) return;
+    if (pendingDraws.has(surface)) {
+      imageStatus.textContent = "Wait for the image to finish drawing before taking a snapshot.";
+      return;
+    }
     const canvas = core.getEnabledElement(surface).canvas;
     if (!canvas?.width || !canvas.height) return;
     const png = new Promise((resolve, reject) => canvas.toBlob(blob => {
@@ -5807,6 +5892,10 @@ function start() {
       const mode = label ? "measurement-label" : resize ? "measure" : handle ? (grid ? "comparison-guide" : "crosshair") : [activeTool, "level", rightDrag, "pan", "measure"][event.button];
       if (!mode || (mode === "ellipse" && byId("ellipse").disabled)) return;
       event.preventDefault();
+      if ((mode === "measure" || mode === "ellipse") && pendingDraws.has(surface)) {
+        imageStatus.textContent = "Wait for the image to finish drawing before measuring.";
+        return;
+      }
       surface.focus({ preventScroll: true });
       selectSurface(surface);
       const point = { x: event.clientX, y: event.clientY };
@@ -5920,6 +6009,7 @@ function start() {
           step(surface, slices);
         }
       } else if (dragging.measure) {
+        if (pendingDraws.has(surface)) return;
         dragging.measure[dragging.resizeEnd || "end"] = imagePoint(event, surface);
         drawMeasurements(surface);
       } else if (dragging.mode === "level") {
@@ -5968,6 +6058,11 @@ function start() {
       if (dragging.roll && dragging.moved) {
         cancelAnimationFrame(dragging.frame);
         rollVolume(dragging, event.clientX, event.clientY, false);
+      }
+      // A redraw that began during the gesture makes a new measurement meaningless.
+      if (dragging.measure && pendingDraws.has(surface)) {
+        if (!dragging.resizeEnd) imageStatus.textContent = "Measurement not added: the image was still drawing.";
+        dragging.measure = undefined;
       }
       if (dragging.measure) {
         const { start, end, kind } = dragging.measure;
