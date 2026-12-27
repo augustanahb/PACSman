@@ -495,14 +495,50 @@ function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = 
     let previousFrameAt = 0;
     let lastSample = -Infinity;
     let previousQuality;
-    function render(now) {
+    // Auto quality stays coarse while the view moves. Once it rests, the same view is drawn once at the
+    // sharpest level this graphics chip can finish quickly, judged by how long it took on the last frame.
+    const refineLimitMs = 250;
+    let refineTimer = 0;
+    let remeasured = false;
+    function refineWhenStill(drawn) {
+      const drawnAt = performance.now();
+      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (events.signal.aborted || gl.isContextLost()) return;
+        const elapsed = performance.now() - drawnAt;
+        const state = gl.clientWaitSync(fence, 0, 0);
+        if (state === gl.TIMEOUT_EXPIRED && elapsed < refineLimitMs) {
+          refineTimer = setTimeout(poll, 4);
+          return;
+        }
+        gl.deleteSync(fence);
+        if (state !== gl.ALREADY_SIGNALED && state !== gl.CONDITION_SATISFIED) return;
+        const longest = Math.max(canvas.clientWidth, canvas.clientHeight);
+        const work = ({ pixels, step }) => Math.min(longest, pixels) ** 2 / step;
+        const best = ["high", "balanced"].find(name => work(qualityLevels[name]) > work(qualityLevels[drawn]) &&
+          elapsed * work(qualityLevels[name]) / work(qualityLevels[drawn]) <= refineLimitMs);
+        if (best) {
+          refineTimer = setTimeout(() => {
+            if (!pointer && !frame) render(performance.now(), best);
+          }, Math.max(0, 150 - elapsed));
+        } else if (!remeasured) {
+          // The first frame also waits for the volume upload, so measure once more.
+          remeasured = true;
+          schedule();
+        }
+      };
+      refineTimer = setTimeout(poll, 0);
+    }
+    function render(now, refined) {
       const started = performance.now();
+      clearTimeout(refineTimer);
       frame = 0;
       const width = canvas.clientWidth, height = canvas.clientHeight;
       if (!width || !height) return;
       const tier = hardwareTier();
       const cap = tier === "low" ? 0 : tier === "high" ? 2 : 1;
-      if (quality.value === "auto") {
+      if (quality.value === "auto" && !refined) {
         autoLevel = Math.min(autoLevel, cap);
         const elapsed = now - lastFrame;
         const continuous = lastFrame > 0 && elapsed < 250;
@@ -517,7 +553,7 @@ function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = 
         }
         lastFrame = now;
       }
-      const effectiveQuality = quality.value === "auto" ? autoLevels[autoLevel] : quality.value;
+      const effectiveQuality = refined ?? (quality.value === "auto" ? autoLevels[autoLevel] : quality.value);
       const level = qualityLevels[effectiveQuality];
       const resolution = Math.min(1, level.pixels / Math.max(width, height));
       const targetWidth = Math.max(1, Math.round(width * resolution));
@@ -549,6 +585,7 @@ function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = 
       }
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       if (!gl.isContextLost()) canvas.classList.add("is-rendered");
+      if (quality.value === "auto" && !refined && !pointer && effectiveQuality !== "high") refineWhenStill(effectiveQuality);
       const qualityChanged = previousQuality !== effectiveQuality;
       if (qualityChanged || started - lastSample >= 1000) {
         const code = gl.getError();
@@ -569,6 +606,7 @@ function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = 
       drawOrientationCube(orientation, horizontal, upward, camera);
     }
     function schedule() {
+      clearTimeout(refineTimer);
       if (frame) return;
       frameRequested = performance.now();
       frame = requestAnimationFrame(render);
@@ -728,6 +766,7 @@ function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = 
       events.abort();
       observer.disconnect();
       cancelAnimationFrame(frame);
+      clearTimeout(refineTimer);
       gl.deleteTexture(texture);
       gl.deleteTexture(exclusionTexture);
       gl.deleteTexture(vascularTexture);

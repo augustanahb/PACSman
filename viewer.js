@@ -71,6 +71,16 @@ function start() {
   const archiveIds = new WeakMap();
   const releaseArchiveId = new FinalizationRegistry(id => archivedItems.delete(id));
 
+  function pixelRange(values) {
+    let min = values[0], max = min;
+    for (let i = 1; i < values.length; i++) {
+      const value = values[i];
+      if (value < min) min = value;
+      else if (value > max) max = value;
+    }
+    return [min, max];
+  }
+
   function nativeMonochromeImage(data, imageId) {
     const syntax = data?.string("x00020010");
     if (syntax !== "1.2.840.10008.1.2" && syntax !== "1.2.840.10008.1.2.1") return;
@@ -92,48 +102,66 @@ function start() {
         pixels.dataOffset + pixels.length > data.byteArray.byteLength ||
         data.elements.x00283000 || data.elements.x00283010 ||
         !["", "LINEAR"].includes(data.string("x00281056") ?? "")) return;
-    const raw = new DataView(data.byteArray.buffer, data.byteArray.byteOffset + pixels.dataOffset, byteCount);
     const signed = representation === 1;
-    const values = signed ? new Int16Array(count) : new Uint16Array(count);
-    const range = 2 ** stored;
-    let min = Infinity;
-    let max = -Infinity;
-    for (let i = 0; i < count; i++) {
-      const sample = (allocated === 8 ? raw.getUint8(i) : raw.getUint16(i * 2, true)) & (range - 1);
-      const value = signed && sample >= range / 2 ? sample - range : sample;
-      values[i] = value;
-      min = Math.min(min, value);
-      max = Math.max(max, value);
+    const offset = data.byteArray.byteOffset + pixels.dataOffset;
+    const PixelArray = allocated === 8 ? (signed ? Int8Array : Uint8Array) : signed ? Int16Array : Uint16Array;
+    // Read the samples where they lie in the file. A copy would double the memory of every slice.
+    let values = offset % PixelArray.BYTES_PER_ELEMENT ? undefined
+      : new PixelArray(data.byteArray.buffer, offset, count);
+    let min = Infinity, max = -Infinity;
+    if (values) [min, max] = pixelRange(values);
+    const lowest = signed ? -(2 ** (stored - 1)) : 0;
+    const highest = 2 ** (signed ? stored - 1 : stored) - 1;
+    if (!values || min < lowest || max > highest) {
+      // Unaligned samples, or other data in the unused high bits.
+      const raw = new DataView(data.byteArray.buffer, offset, byteCount);
+      const unused = 32 - stored;
+      values = new PixelArray(count);
+      for (let i = 0; i < count; i++) {
+        const sample = allocated === 8 ? raw.getUint8(i) : raw.getUint16(i * 2, true);
+        values[i] = signed ? sample << unused >> unused : sample << unused >>> unused;
+      }
+      [min, max] = pixelRange(values);
     }
     const slope = data.floatString("x00281053") || 1;
     const intercept = data.floatString("x00281052") || 0;
     const center = data.floatString("x00281050");
     const width = data.floatString("x00281051");
+    const windowed = Number.isFinite(center) && width > 0;
     return {
       data, imageId, rows, columns, width: columns, height: rows,
       rowPixelSpacing: data.floatString("x00280030", 0) || 1,
       columnPixelSpacing: data.floatString("x00280030", 1) || 1,
       slope, intercept, minPixelValue: min, maxPixelValue: max,
-      windowCenter: Number.isFinite(center) ? center : (min + max) * slope / 2 + intercept,
-      windowWidth: width > 0 ? width : Math.max(1, Math.abs((max - min) * slope)),
+      windowCenter: windowed ? center : (min + max) * slope / 2 + intercept,
+      windowWidth: windowed ? width : Math.max(1, Math.abs((max - min) * slope)),
       color: false, rgba: false, invert: photometric === "MONOCHROME1",
-      getPixelData: () => values, sizeInBytes: values.byteLength + data.byteArray.byteLength,
+      getPixelData: () => values,
+      sizeInBytes: data.byteArray.byteLength + (values.buffer === data.byteArray.buffer ? 0 : values.byteLength),
       render: core.rendering.grayscaleImage,
     };
   }
 
+  // Uncompressed grayscale, which is how PACS studies are stored, needs no decoder. Sending it through
+  // the decoder threads would copy each slice several times.
   function loadWadoSlice(id, read) {
     const options = read ? { loader: read } : undefined;
-    const load = loader.wadouri.loadImage(id, options);
-    if (!desktopMemory) return load;
-    return { ...load, decache: () => load.decache?.(), promise: load.promise.catch(error => {
-      const { url } = loader.wadouri.parseImageId(id);
-      const data = error?.dataSet ?? loader.wadouri.dataSetCacheManager.get(url);
-      const image = nativeMonochromeImage(data, id);
-      if (!image) throw error;
-      if (performanceLogging) recordPerformance("slice-native-decode", { ...imageErrorDetails(error) });
-      return image;
-    }) };
+    if (!desktopMemory) return loader.wadouri.loadImage(id, options);
+    const files = loader.wadouri.dataSetCacheManager;
+    const { url, frame } = loader.wadouri.parseImageId(id);
+    let held = false, released = false;
+    const promise = (async () => {
+      const data = await files.load(url, read ?? loader.internal.xhrRequest, id);
+      if (released) files.unload(url);
+      else held = true;
+      // The loader finds the file already open, and leaves releasing it to decache below.
+      return (!frame && nativeMonochromeImage(data, id)) || loader.wadouri.loadImage(id, options).promise;
+    })();
+    return { promise, decache() {
+      released = true;
+      if (held) files.unload(url);
+      held = false;
+    } };
   }
 
   function loadSliceImage(id) {
