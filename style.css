@@ -255,7 +255,7 @@ header { position: relative; z-index: 5; }
 #series-panel[data-series-view="list"] #series-list { grid-template-columns: minmax(0, 1fr); gap: 1px; }
 #series-panel[data-series-view="list"] .series-import-list { gap: 1px; }
 #series-panel[data-series-view="list"] :is(#series-list button, .series-import-row > button) {
-  grid-template-columns: 4ch minmax(0, 1fr);
+  grid-template-columns: 4ch 13px minmax(0, 1fr);
   gap: 5px;
   min-height: 24px;
   padding: 3px 4px;
@@ -271,7 +271,17 @@ header { position: relative; z-index: 5; }
 #series-panel[data-series-view="list"] :is(#series-list, .series-import-list) button > div { min-width: 0; }
 #series-panel[data-series-view="list"] :is(#series-list, .series-import-list) button strong,
 .series-study-heading { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#series-panel[data-series-view="list"] :is(#series-list, .series-import-list) button:not(:has(progress:not([hidden]))) > div > span { display: none; }
+#series-panel[data-series-view="list"] :is(#series-list, .series-import-list) button > div > span { display: none; }
+#series-panel[data-series-view="list"] li.series-row { position: relative; padding-left: 14px; }
+#series-panel[data-series-view="list"] li.series-row::before,
+#series-panel[data-series-view="list"] li.series-row::after { content: ""; position: absolute; left: 5px; pointer-events: none; }
+#series-panel[data-series-view="list"] li.series-row::before { top: 50%; width: 7px; border-top: 1px solid color-mix(in srgb, var(--muted) 55%, transparent); }
+#series-panel[data-series-view="list"] li.series-row::after { top: -3px; bottom: 0; border-left: 1px solid color-mix(in srgb, var(--muted) 55%, transparent); }
+#series-panel[data-series-view="list"] li.series-row:is(.is-last, :last-child)::after { bottom: 50%; }
+#series-panel:not([data-series-view="list"]) .series-tree-icon-series { display: none; }
+.series-study-heading { display: flex; align-items: center; gap: 5px; }
+.series-study-heading > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.series-tree-icon { flex: 0 0 auto; width: 12px; height: 12px; align-self: center; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
 #other-studies { margin-bottom: 6px; }
 #other-studies summary { margin: 4px 0; font-size: 11px; font-weight: 600; cursor: pointer; }
 #worklist-menu { background: #202c29; border-color: #415a53; }
@@ -293,7 +303,7 @@ header { position: relative; z-index: 5; }
 .series-actions svg { flex: 0 0 14px; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
 #series-list button.is-compare-selected:not(:disabled) { background: #20352e; border-color: var(--accent); }
 #series-list { display: grid; gap: 3px; margin: 0; }
-#series-list button { display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; background: transparent; }
+#series-list button { position: relative; display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; background: transparent; }
 #series-list button:hover { background: #202020; border-color: #464646; }
 #series-list button[aria-pressed="true"] { background: #262b29; color: var(--text); border-color: #57726a; }
 #series-list strong { display: block; overflow-wrap: anywhere; font-size: 11px; font-weight: 580; line-height: 1.2; }
@@ -571,18 +581,21 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 
 .series-import-list { display: grid; gap: 3px; list-style: none; margin: 0; padding: 0; }
 .series-import-list:empty, .series-import-list [hidden] { display: none; }
-.series-import-row > button { width: 100%; text-align: left; display: grid; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; }
+.series-import-row > button { position: relative; width: 100%; text-align: left; display: grid; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; }
 .series-import-row > button:disabled { opacity: 1; background: transparent; }
 .series-import-row > button:enabled:hover { border-color: var(--accent); }
 .series-import-list strong { display: block; font-size: 11px; font-weight: 580; line-height: 1.2; overflow-wrap: anywhere; }
 .series-import-list span { font-size: 10px; }
-.series-import-list progress, .pacs-series-progress { display: block; margin-top: 3px; width: 100%; height: 4px; accent-color: var(--accent); }
+.series-import-list progress, .pacs-series-progress { position: absolute; left: 0; right: 0; bottom: 0; display: block; width: 100%; height: 2px; margin: 0; border: 0; border-radius: 0; appearance: none; -webkit-appearance: none; background: #ffffff12; color: var(--accent); pointer-events: none; }
+:is(.series-import-list progress, .pacs-series-progress)::-webkit-progress-bar { background: #ffffff12; }
+:is(.series-import-list progress, .pacs-series-progress)::-webkit-progress-value { background: color-mix(in srgb, var(--accent) 60%, transparent); }
+:is(.series-import-list progress, .pacs-series-progress)::-moz-progress-bar { background: color-mix(in srgb, var(--accent) 60%, transparent); }
 
 :is(.series-import-list progress, .pacs-series-progress):indeterminate {
   appearance: none;
   border: 0;
   border-radius: 2px;
-  background: linear-gradient(var(--accent), var(--accent)) -60% 0 / 36% 100% no-repeat, var(--line);
+  background: linear-gradient(color-mix(in srgb, var(--accent) 60%, transparent), color-mix(in srgb, var(--accent) 60%, transparent)) -60% 0 / 36% 100% no-repeat, #ffffff12;
   animation: series-import-progress 1.25s linear infinite;
 }
 :is(.series-import-list progress, .pacs-series-progress):indeterminate::-webkit-progress-bar { background: transparent; }

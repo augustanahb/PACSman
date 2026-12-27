@@ -951,6 +951,18 @@ function start() {
     month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
   });
 
+  const seriesTreeIconPaths = {
+    folder: '<path d="M2 4.5a1 1 0 0 1 1-1h3.2l1.4 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/>',
+    series: '<rect x="2.5" y="4.5" width="8" height="8" rx="1.2"/><path d="M4.5 2.5H13v8.5"/>',
+  };
+  function seriesTreeIcon(kind) {
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("viewBox", "0 0 16 16");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("class", "series-tree-icon series-tree-icon-" + kind);
+    icon.innerHTML = seriesTreeIconPaths[kind];
+    return icon;
+  }
   function fillSeriesStudyHeading(heading, item) {
     heading.className = "series-study-heading";
     const isoDate = formatDate(value(item, "00080020"));
@@ -958,8 +970,11 @@ function start() {
     const dateLabel = Number.isFinite(date.getTime()) && date.toISOString().startsWith(isoDate + "T")
       ? seriesDateFormat.format(date) : "Unknown date";
     const title = value(item, "00081030") || "Untitled study";
-    heading.textContent = dateLabel + " - " + title;
-    heading.title = heading.textContent;
+    const label = dateLabel + " - " + title;
+    const text = document.createElement("span");
+    text.textContent = label;
+    heading.replaceChildren(seriesTreeIcon("folder"), text);
+    heading.title = label;
   }
 
   async function importFiles(files, fresh = false) {
@@ -1079,10 +1094,10 @@ function start() {
         button.type = "button";
         button.dataset.seriesNumber = number;
         button.disabled = true;
-        button.append(preview, caption);
+        button.append(preview, seriesTreeIcon("series"), caption);
         button.onclick = event => browseImportedSeries(key, event);
         row.append(button);
-        row.className = "series-import-row";
+        row.className = "series-import-row series-row";
         patientRows(item).append(row);
         entry = { count, items, bar, preview, button, total: 0, complete: false };
         loadingSeries.set(key, entry);
@@ -1675,6 +1690,7 @@ function start() {
       option.textContent = value(items[0], "0008103E") || value(items[0], "00181030") || "Series " + (number + 1);
       series.append(option);
       const row = document.createElement("li");
+      row.classList.add("series-row");
       if (pendingSeries?.has(displayedSeriesKey(item))) row.classList.add("series-import-duplicate");
       if (isAlwaysHiddenSeries(items)) row.hidden = true;
       else if (isExamSummary(items)) {
@@ -1717,7 +1733,7 @@ function start() {
         }
         caption.append(bar);
       }
-      button.append(thumb, caption);
+      button.append(thumb, seriesTreeIcon("series"), caption);
       if (!isAlwaysHiddenSeries(items)) {
         const completed = completedThumbnails?.get(displayedSeriesKey(item));
         if (completed) {
@@ -1749,6 +1765,8 @@ function start() {
         const heading = document.createElement("li");
         fillSeriesStudyHeading(heading, item);
         seriesList.append(heading);
+        const shown = rows.filter(row => !row.hidden);
+        shown.forEach((row, index) => row.classList.toggle("is-last", index === shown.length - 1));
         seriesList.append(...rows);
       }
     }
