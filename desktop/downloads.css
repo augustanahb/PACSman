@@ -6,7 +6,7 @@ h1, h2 { font-size: 1.1rem; margin: 0; }
 [role="toolbar"], .actions { display: flex; flex-wrap: wrap; gap: .3rem; }
 button { padding: .35rem .55rem; border: 1px solid #444; border-radius: .3rem; color: inherit; background: #252525; }
 button:enabled { cursor: pointer; }
-button:hover:enabled { background: #303e3c; }
+button:hover:enabled { background: #262b29; border-color: #464646; }
 button:disabled { opacity: .45; }
 main { overflow: auto; }
 #transfers { padding: .7rem; border-top: 1px solid #393939; max-height: 40vh; overflow: auto; }
@@ -38,8 +38,9 @@ main { overflow: auto; }
 }
 .study-table td { padding: .35rem .55rem; border-bottom: 1px solid #2b2b2b; max-width: 18rem; overflow: hidden; text-overflow: ellipsis; }
 .study-table tbody tr { cursor: default; }
-.study-table tbody tr:hover { background: #222b2a; }
-.study-table tbody tr[aria-selected="true"] { background: #25433e; }
+.study-table tbody tr:hover { background: #202020; }
+.study-table tbody tr[aria-selected="true"] { background: #262b29; }
+.study-table tbody tr[aria-selected="true"] td { box-shadow: inset 0 1px #57726a, inset 0 -1px #57726a; }
 .study-drag-selection { user-select: none; }
 .study-row-grip { padding-inline-end: .4rem; color: #aaa; cursor: grab; }
 .study-table tr:focus-visible { outline: 1px solid #82c5b8; outline-offset: -1px; }

@@ -60,7 +60,7 @@
   text-align: left;
   border-color: transparent;
 }
-.windows-titlebar #reference-options button:is(:hover, :focus-visible, [aria-pressed="true"]) { border-color: var(--accent); }
+.windows-titlebar #reference-options button:is(:hover, :focus-visible, [aria-pressed="true"]) { border-color: var(--selected-line); }
 
 .windows-titlebar .window-controls { grid-area: caption; display: flex; align-self: start; }
 .windows-titlebar .window-controls button {
