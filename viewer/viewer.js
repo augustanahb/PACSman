@@ -1640,6 +1640,10 @@ function start() {
           updateLayoutChoice();
           displaySeries([...additions.values()], entries.map(entry => entry.study), { compare: false });
           displayed = true;
+        } else if (additions.size && series.value === "" && !gridLayout && !stackItems.length) {
+          // A scout often arrives first, on its own. It is hidden, so nothing could be opened then.
+          const items = new Map([...additions, ...groups.flat().map(item => [value(item, "00080018"), item])]);
+          displaySeries([...items.values()], entries.map(entry => entry.study), { compare: false });
         } else if (displayed && (additions.size || settled)) {
           const selected = series.value === "" ? -1 : Number(series.value);
           const active = groups[selected];
