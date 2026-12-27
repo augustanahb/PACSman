@@ -19,7 +19,7 @@ const viewerPerformance = (() => {
   }
 
   function choose(snapshot, graphics, override, previous) {
-    const { totalBytes, availableBytes, logicalCores, viewers, adapters } = snapshot;
+    const { totalBytes, availableBytes, commitAvailableBytes, logicalCores, viewers, adapters } = snapshot;
     const renderer = graphics.renderer.toLowerCase();
     const adapter = adapters.find(item => renderer.includes(item.name.toLowerCase())) ??
       (adapters.length === 1 ? adapters[0] : undefined);
@@ -44,8 +44,15 @@ const viewerPerformance = (() => {
     // The reformat volume holds original pixels. Its limit is independent of the
     // cache tier when the machine has enough memory for a full-size volume.
     const availablePerViewer = availableBytes / Math.max(viewers, 1);
-    const availableForVolume = Math.min(availablePerViewer * .4, (availableBytes - 768 * mib) / Math.max(viewers, 1));
-    const mpr = Math.max(0, Math.min(1280 * mib, availableForVolume - ram / 4));
+    // A small volume still fits on a nearly full PC, and is far smoother than decoding every
+    // slice while scrolling. Leave 384 MiB free and take at most 512 MiB in that case.
+    const availableForVolume = Math.max(
+      Math.min(availablePerViewer * .4, (availableBytes - 768 * mib) / Math.max(viewers, 1)),
+      Math.min(512 * mib, (availableBytes - 384 * mib) / Math.max(viewers, 1)));
+    // Windows can refuse allocations while RAM is still free, so keep 1 GiB of commit in reserve.
+    const commitForVolume = commitAvailableBytes == null ? Infinity
+      : (commitAvailableBytes - 1024 * mib) / Math.max(viewers, 1);
+    const mpr = Math.max(0, Math.min(1280 * mib, availableForVolume - ram / 4, commitForVolume));
     const gpu = graphics.available ? Math.min(profile.gpuMiB * mib,
       desktopVram ? Math.floor(desktopVram / Math.max(viewers, 1) / 8) : profile.gpuMiB * mib) : 0;
     return { ...profile, requested, tier, pressure: effectivePressure, healthy, ram, mpr, gpu, adapter, logicalCores };
