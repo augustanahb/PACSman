@@ -93,6 +93,9 @@ TRANSFER_LOCK = RLock()
 STAGE_READS = {}
 STAGE_READ_DONE = Condition(TRANSFER_LOCK)
 TRANSFERS = {}
+# Folders kept from failed transfers, newest first, so that the received images stay viewable.
+PARTIAL_STAGES = {}
+PARTIAL_MARKER = "incomplete-study"
 VIEWER_INDEX_LIMIT = 10000
 DOWNLOAD_LOCK = RLock()
 DOWNLOAD_JOBS = {}
@@ -104,6 +107,9 @@ DOWNLOAD_SLOTS = BoundedSemaphore(DOWNLOAD_LIMIT)
 JOB_SLOTS = BoundedSemaphore(DOWNLOAD_LIMIT - 1)
 DOWNLOAD_RETRY_LOCK = Lock()
 LISTENER = {"server": None, "state": "off", "message": "Not started."}
+TRANSFER_LOG_NAME = "transfer-errors.log"
+TRANSFER_LOG_LINES = 200
+TRANSFER_LOG_LOCK = Lock()
 
 
 class Problem(Exception):
@@ -897,6 +903,43 @@ def study_access(study):
                 STUDY_LOCKS[study] = lock, users - 1
 
 
+def log_transfer_error(server, error, received, total):
+    """Record why a transfer failed. Entries never name the patient or study."""
+    # Only a Problem has a message written here; others can contain file paths.
+    detail = str(error) if isinstance(error, Problem) else type(error).__name__
+    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "protocol": server["retrieve"],
+             "received": received, "expected": total, "error": detail}
+    path = DATA / TRANSFER_LOG_NAME
+    try:
+        with TRANSFER_LOG_LOCK:
+            lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+            lines.append(json.dumps(entry, ensure_ascii=False))
+            path.write_text("\n".join(lines[-TRANSFER_LOG_LINES:]) + "\n", encoding="utf-8")
+    except (OSError, UnicodeError):
+        pass
+
+
+def keep_partial_stage(study, stage):
+    """Call with TRANSFER_LOCK held. The marker lets the app remove the folder when the study closes."""
+    try:
+        if not count_objects(stage):
+            return False
+        (stage / PARTIAL_MARKER).write_text(study, encoding="ascii")
+    except OSError:
+        return False
+    PARTIAL_STAGES.setdefault((study, stage.parent.name), []).insert(0, stage)
+    return True
+
+
+def discard_partial_stages(study, cache):
+    with TRANSFER_LOCK:
+        stages = PARTIAL_STAGES.pop((study, cache), [])
+        for stage in stages:
+            wait_for_stage_reads(stage)
+    for stage in stages:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
 def retrieve(study, patient, server, progress=lambda _: None, temporary=False, job=None):
     # Managed jobs take their slot before switching from Queued to Downloading.
     with (DOWNLOAD_SLOTS if job is None else nullcontext()), study_access(study):
@@ -1116,11 +1159,16 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
             if transfer:
                 transfer["stage"] = destination
         STUDY_DIRS[study] = destination
+        discard_partial_stages(study, root.name)
         return count, root.name
     finally:
         stage_to_remove = None
         with DOWNLOAD_LOCK, TRANSFER_LOCK:
-            if stage.exists() and (not job or job["state"] not in ("pausing", "paused")):
+            # Only a study being viewed is kept. A partial download must never look like a saved study.
+            if (transfer and job is None and replacing is None and temporary and SESSION_CACHE is not None
+                    and stage.exists() and keep_partial_stage(study, stage)):
+                transfer["partial"] = True
+            elif stage.exists() and (not job or job["state"] not in ("pausing", "paused")):
                 if transfer:
                     transfer["stage"] = None
                 if job:
@@ -1291,6 +1339,7 @@ def run_download_job(job):
         except Exception as error:
             with DOWNLOAD_LOCK:
                 if job["state"] == "running":
+                    log_transfer_error(job["server"], error, job["completed"], job.get("total"))
                     job.update(state="failed", error=str(error) if isinstance(error, Problem) else "PACS transfer failed.")
         finally:
             with DOWNLOAD_LOCK:
@@ -2022,11 +2071,17 @@ class Handler(BaseHTTPRequestHandler):
                     TRANSFERS[entry["study"], entry["cache"]] = {
                         "stage": None, "files": [], "headers": {},
                         "finished": entry["study"] in cached_results, "error": None,
+                        "partial": False, "total": None, "server": server["id"],
                     }
             emit({"preview": manifest})
         def retrieve_target(target):
             index, (study, patient) = target
+            received = total = None
             def report(event):
+                nonlocal received, total
+                received = event.get("received_instances", received)
+                # A failure response can count the same images twice, so keep the first total.
+                total = total or event.get("total")
                 emit({**event, "index": index})
             failure = None
             try:
@@ -2038,9 +2093,11 @@ class Handler(BaseHTTPRequestHandler):
                     instances, cache = retrieve(study, patient, server, report, temporary)
                 report({"instances": instances, "cache": cache})
             except Problem as error:
+                log_transfer_error(server, error, received, total)
                 failure = str(error)
                 report({"error": failure})
             except Exception as error:
+                log_transfer_error(server, error, received, total)
                 print(f"Batch retrieval error: {type(error).__name__}", flush=True)
                 failure = "Unexpected retrieval error."
                 report({"error": failure})
@@ -2049,8 +2106,11 @@ class Handler(BaseHTTPRequestHandler):
                     with TRANSFER_LOCK:
                         entry = manifest[index]
                         transfer = TRANSFERS[study, entry["cache"]]
-                        transfer.update(finished=True, error=failure)
-                        if failure:
+                        transfer.update(finished=True, error=failure, total=total)
+                        if transfer["partial"]:
+                            transfer["received"] = len({path.relative_to(stage) for stage in PARTIAL_STAGES[
+                                study, entry["cache"]] for path in stage.glob("*/*.dcm")})
+                        if failure and not transfer["partial"]:
                             transfer["headers"].clear()
         with ThreadPoolExecutor(max_workers=min(DOWNLOAD_LIMIT, len(targets))) as pool:
             for _ in pool.map(retrieve_target, enumerate(targets)):
@@ -2125,7 +2185,9 @@ class Handler(BaseHTTPRequestHandler):
                         transfer["headers"].clear()
                     hold_stage(stage)
                 snapshot = {"finished": finished, "error": transfer["error"],
-                            "reverse": transfer.get("reverse", False)}
+                            "reverse": transfer.get("reverse", False), "partial": transfer["partial"],
+                            "received": transfer.get("received", len(transfer["files"])), "total": transfer["total"],
+                            "server": transfer["server"]}
             if stage:
                 try:
                     items = [json.loads(header) if header is not None else metadata(stage.joinpath(*entry))
@@ -2164,21 +2226,26 @@ class Handler(BaseHTTPRequestHandler):
                 data = None
                 with TRANSFER_LOCK:
                     transfer = TRANSFERS.get((uid(study), cache_key))
-                    stage = transfer["stage"] if transfer and not transfer["finished"] else None
-                    if stage and series:
+                    active = transfer["stage"] if transfer and not transfer["finished"] else None
+                    stages = [active] if active else []
+                    stages += [stage for stage in PARTIAL_STAGES.get((uid(study), cache_key), []) if stage != active]
+                    if not series:
+                        active, stages = None, []
+                    for stage in stages:
                         hold_stage(stage)
-                    else:
-                        stage = None
-                if stage:
-                    try:
+                try:
+                    for stage in stages:
                         preview = stage / compact_uid(series) / (compact_uid(instance) + ".dcm")
                         if not extended_io_path(preview).is_file():
                             preview = stage / uid(series) / (uid(instance) + ".dcm")
-                        if not preview.is_file():
-                            raise Problem(404, "That image has not arrived yet.")
-                        data = extended_io_path(preview).read_bytes()
-                    finally:
+                        if extended_io_path(preview).is_file():
+                            data = extended_io_path(preview).read_bytes()
+                            break
+                finally:
+                    for stage in stages:
                         release_stage(stage)
+                if data is None and active:
+                    raise Problem(404, "That image has not arrived yet.")
                 if data is None:
                     data = extended_io_path(cached(study, series, instance, cache_key)[0]).read_bytes()
                 self.reply(200, "application/dicom", data)
