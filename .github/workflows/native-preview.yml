@@ -3,7 +3,7 @@ name: Build native preview
 
 on:
   push:
-    branches: [claude/project-thread-93jjlj]
+    branches: [rust, claude/project-thread-93jjlj]
     paths: ['native/**', '.github/workflows/native-preview.yml']
   workflow_dispatch:
 
