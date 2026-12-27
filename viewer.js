@@ -1860,10 +1860,66 @@ function start() {
     }
   }
 
+  const sourceImageOrderCache = new WeakMap();
+
+  function sourceImageOrder(items) {
+    if (sourceImageOrderCache.has(items)) return sourceImageOrderCache.get(items);
+    const instances = items.map(item => {
+      const raw = String(value(item, "00200013")).trim();
+      return /^[+-]?\d+$/.test(raw) ? Number(raw) : NaN;
+    });
+    let order;
+    if (instances.length && instances.every(Number.isSafeInteger) && new Set(instances).size === instances.length) {
+      const sorted = instances.map((instance, index) => ({ instance, index }))
+        .sort((a, b) => a.instance - b.instance);
+      const ranks = [];
+      sorted.forEach(({ index }, rank) => { ranks[index] = rank + 1; });
+      const increasing = ranks.every((rank, index) => rank === index + 1);
+      const decreasing = ranks.every((rank, index) => rank === ranks.length - index);
+      order = { ranks, first: sorted[0].index, direction: increasing ? 1 : decreasing ? -1 : 0 };
+    }
+    sourceImageOrderCache.set(items, order);
+    return order;
+  }
+
+  function cranialSourceOrder(items) {
+    const first = items[0];
+    return first && value(first, "00080060") === "CT" && isCranialSeries(first) ? sourceImageOrder(items) : undefined;
+  }
+
+  function sourceSliceLabel(items, position) {
+    const item = items[position];
+    const study = value(item, "0020000D");
+    const seriesNumber = value(item, "00200011");
+    const instance = value(item, "00200013");
+    const reference = seriesNumber === "" ? [] : ["S" + seriesNumber];
+    if (pacsLoadingStudies.has(study)) {
+      if (instance !== "") reference.push("Instance " + instance);
+      reference.push(items.length + " received");
+    } else {
+      const rank = sourceImageOrder(items)?.ranks[position];
+      reference.push((rank ? "Slice " + rank : "Stack slice " + (position + 1)) + " / " + items.length);
+      if (instance !== "" && Number(instance) !== rank) reference.push("Instance " + instance);
+    }
+    return reference.join(" · ");
+  }
+
+  // Keep volume indices in physical order. Map the input gesture at the pane
+  // boundary when a cranial source series has a verifiable instance order.
+  function sliceInputDirection(surface) {
+    const grid = gridPanes.get(surface.id);
+    if (grid ? grid.view !== "axial" || comparison?.byPane.get(grid)?.oblique : surface !== viewport || oblique) return -1;
+    const items = grid?.items ?? stackItems;
+    if (reversePacsStudies.has(value(items[0] ?? {}, "0020000D"))) return -1;
+    return cranialSourceOrder(items)?.direction || -1;
+  }
+
   function initialStackIndex(items, center = false) {
     const first = items[0] ?? {};
     const study = value(first, "0020000D");
     if (reversePacsStudies.has(study)) return items.length - 1;
+    const original = cranialSourceOrder(items);
+    if (original?.direction) return original.first;
     if (pacsLoadingStudies.has(study)) return 0;
     return center || value(first, "00080060") === "MR" ? Math.floor(items.length / 2) : 0;
   }
@@ -1913,7 +1969,8 @@ function start() {
     localUrls = [];
     stackItems = items;
     if (pacsLoadingStudies.has(value(items[0], "0020000D")) && !saved) {
-      stackScrollDirection = reversePacsStudies.has(value(items[0], "0020000D")) ? -1 : 1;
+      stackScrollDirection = reversePacsStudies.has(value(items[0], "0020000D")) ? -1
+        : cranialSourceOrder(items)?.direction || 1;
     }
     stack = items.map(item => {
       if (desktopMemory) return desktopImageId(item);
@@ -1947,7 +2004,9 @@ function start() {
       const displayed = await pending;
       if (ticket !== generation) return;
       if (displayed) {
-        imageStatus.textContent = `Slice ${requested + 1} could not be decoded. Showing original slice ${position + 1}.`;
+        const instance = value(stackItems[position], "00200013");
+        imageStatus.textContent = instance ? `Could not decode the requested image. Showing DICOM instance ${instance}.`
+          : "Could not decode the requested image. Showing a nearby image.";
         return;
       }
     }
@@ -2319,11 +2378,19 @@ function start() {
     alignmentStatus.textContent = "";
   }
 
+  function regionDescription(item) {
+    return ["00180015", "00081030", "0008103E", "00181030"].map(tag => value(item, tag)).join(" ");
+  }
+
+  function isCranialSeries(item) {
+    return /\b(head|brain|cranial|cranium|skull)\b/i.test(regionDescription(item));
+  }
+
   function registrationRegions(state) {
     if (!state.geometry) return [];
     const item = state.items[0];
-    const description = ["00180015", "00081030", "0008103E", "00181030"].map(tag => value(item, tag)).join(" ");
-    if (/\b(head|brain|cranial|cranium|skull)\b/i.test(description)) return ["head"];
+    if (isCranialSeries(item)) return ["head"];
+    const description = regionDescription(item);
     return [
       ["chest", /\b(chest|thorax|thoracic|lung|chestabdomen|chestabdomenpelvis|cap)\b/i],
       ["abdomen", /\b(abd|abdomen|abdominal|lumbar|abdomenpelvis|chestabdomen|chestabdomenpelvis|cap)\b/i],
@@ -3530,13 +3597,21 @@ function start() {
       if (onlyPlane && plane !== onlyPlane) continue;
       const grid = gridPanes.get(plane);
       if (grid && grid.surface.closest(".pane").hidden) continue;
-      const position = grid ? grid.displayedAxial ?? grid.index : plane === "axial" ? index : positions[plane];
+      const imageId = !grid && plane === "axial" ? core.getImage(viewport)?.imageId : undefined;
+      const visibleAxial = imageId && (imageId === stack[index] ? index : stack.indexOf(imageId));
+      const position = grid ? grid.displayedAxial ?? grid.index
+        : plane === "axial" ? visibleAxial >= 0 ? visibleAxial : index : positions[plane];
       const length = grid ? gridLength(grid) : plane === "axial" ? stack.length : planeLength(plane);
-      const seriesItem = grid ? grid.items[grid.view === "axial" ? position : 0] : stackItems[index];
+      const seriesItem = grid ? grid.items[grid.view === "axial" ? position : 0] : stackItems[plane === "axial" ? position : index];
       const metadata = grid ? seriesItem ?? grid.items[0] : studyMetadata;
       const description = seriesItem && (value(seriesItem, "0008103E") || value(seriesItem, "00181030"));
-      const sliceText = (grid ? comparison?.byPane.get(grid)?.oblique : oblique) ? "Oblique"
-        : length ? "Slice " + (position + 1) + " / " + length : "";
+      const comparisonColumn = comparison?.byPane.get(grid);
+      const originalAxial = (grid ? grid.view === "axial" : plane === "axial") &&
+        seriesItem && !(grid ? comparisonColumn?.volume && comparisonSlab(grid, comparisonColumn)
+          : thicknessFor(viewport).slab);
+      const sliceText = (grid ? comparisonColumn?.oblique : oblique) ? "Oblique"
+        : !length ? "" : originalAxial ? (grid || visibleAxial >= 0) ? sourceSliceLabel(grid?.items ?? stackItems, position) : ""
+        : "MPR slice " + (position + 1) + " / " + length;
       setText(count, sliceText + (grid && core.getImage(grid.surface)?.uncalibratedCt ? " · Uncalibrated" : ""));
       if (!metadata) {
         setText(patient, "");
@@ -5605,7 +5680,7 @@ function start() {
     surface.addEventListener("wheel", event => {
       if (!core.getImage(surface) || !event.deltaY) return;
       event.preventDefault();
-      const direction = -Math.sign(event.deltaY);
+      const direction = sliceInputDirection(surface) * Math.sign(event.deltaY);
       const paced = grid && comparison?.columns.length >= 3 && comparison.byPane.has(grid);
       wheel.wheelDelta = paced || !wheel.wheelFrame ? direction : wheel.wheelDelta + direction;
       if (wheel.wheelFrame) return;
@@ -5629,7 +5704,9 @@ function start() {
       if (!core.getImage(surface) || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
       event.preventDefault();
       selectSurface(surface);
-      step(surface, ["ArrowLeft", "ArrowDown"].includes(event.key) ? -1 : 1);
+      const delta = event.key === "ArrowDown" ? sliceInputDirection(surface)
+        : event.key === "ArrowUp" ? -sliceInputDirection(surface) : event.key === "ArrowLeft" ? -1 : 1;
+      step(surface, delta);
     });
     surface.addEventListener("pointerdown", event => {
       if (gridPanes.has(surface.id) && event.button === 0 && activeSurface !== surface) {
@@ -5754,7 +5831,7 @@ function start() {
           changeViewport(settings => { settings.rotation = (dragging.rotationStart + degrees + 720) % 360; }, surface);
         }
       } else if (dragging.mode === "scroll") {
-        dragging.remainder -= dy;
+        dragging.remainder += dy * sliceInputDirection(surface);
         const slices = Math.trunc(dragging.remainder / 8);
         if (slices) {
           dragging.remainder -= slices * 8;

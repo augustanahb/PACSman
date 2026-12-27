@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager, nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from itertools import chain
+from itertools import batched, chain, groupby
 from pathlib import Path
 from queue import Empty
 from threading import BoundedSemaphore, Event, Lock, RLock, Thread
@@ -628,7 +628,7 @@ def reverse_get_plan(study, patient, server):
         request.SeriesNumber = ""
         request.NumberOfSeriesRelatedInstances = ""
         series = [row for row in find(request) if getattr(row, "NumberOfSeriesRelatedInstances", None) != 0]
-        series.sort(key=lambda row: (getattr(row, "NumberOfSeriesRelatedInstances", None) == 1,
+        series.sort(key=lambda row: (getattr(row, "NumberOfSeriesRelatedInstances", None) in (1, 2),
                                      int(getattr(row, "SeriesNumber", None) or 0), str(row.SeriesInstanceUID)))
         for row in series:
             request = identifier(study, patient)
@@ -675,19 +675,21 @@ def retrieve_ordered_get(study, patient, server, stage, progress, receipt, trans
             with TRANSFER_LOCK:
                 transfer["reverse"] = True
             progress({"phase": "downloading"})
-            for series, instance in chain((first,), plan):
-                request = identifier(study, patient)
-                request.QueryRetrieveLevel = "IMAGE"
-                request.SeriesInstanceUID = series
-                request.SOPInstanceUID = instance
-                code = None
-                for status, _ in assoc.send_c_get(request, model):
-                    if receipt.stopped.is_set():
-                        raise Problem(409, "Download interrupted.")
-                    code = getattr(status, "Status", None)
-                path = stage / compact_uid(series) / (compact_uid(instance) + ".dcm")
-                if code != 0 or not path.is_file():
-                    return None
+            for series, entries in groupby(chain((first,), plan), key=lambda pair: pair[0]):
+                directory = stage / compact_uid(series)
+                for instances in batched((instance for _, instance in entries), 16):
+                    request = identifier(study, patient)
+                    request.QueryRetrieveLevel = "IMAGE"
+                    request.SeriesInstanceUID = series
+                    request.SOPInstanceUID = list(instances)
+                    code = None
+                    for status, _ in assoc.send_c_get(request, model):
+                        if receipt.stopped.is_set():
+                            raise Problem(409, "Download interrupted.")
+                        code = getattr(status, "Status", None)
+                    if code != 0 or not all((directory / (compact_uid(instance) + ".dcm")).is_file()
+                                            for instance in instances):
+                        return None
             return count_objects(stage)
         finally:
             if assoc.is_established and not receipt.stopped.is_set():
