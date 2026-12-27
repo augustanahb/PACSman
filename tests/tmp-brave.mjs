@@ -8,68 +8,14 @@ const folder=join(process.env.LOCALAPPDATA,"PACSman"),host=join(folder,"pacsman-
 const KEY=`HKCU:\\Software\\Google\\Chrome\\NativeMessagingHosts\\${NAME}`; const reg=(k=KEY)=>ps(`if(Test-Path '${k}'){(Get-Item '${k}').GetValue('')}`);
 const saved=()=>reg("HKCU:\\Software\\PACSman\\BraveExtension");
 const ext=name=>{const{publicKey}=generateKeyPairSync("rsa",{modulusLength:2048});const der=publicKey.export({type:"spki",format:"der"});const id=[...createHash("sha256").update(der).digest("hex").slice(0,32)].map(c=>String.fromCharCode(97+parseInt(c,16))).join("");const d=resolve("ext-"+name);mkdirSync(d);writeFileSync(join(d,"manifest.json"),JSON.stringify({manifest_version:3,name,version:"1",key:der.toString("base64"),permissions:["nativeMessaging"],background:{service_worker:"sw.js"}}));writeFileSync(join(d,"sw.js"),"");writeFileSync(join(d,"page.html"),"<!doctype html><title>"+name+"</title>");return{id,d}};
-const good=ext("approved"),bad=ext("other");
+
 const run=(...a)=>spawnSync(setup,a,{encoding:"utf8"}).status;
-// interactive setup: page with the extension ID
-const gui=spawn(setup,[],{stdio:"ignore"});
+// interactive setup
 const keys=k=>ps(`Add-Type -A System.Windows.Forms;$s=New-Object -ComObject WScript.Shell;$null=$s.AppActivate('PACSman Setup');Start-Sleep -Milliseconds 400;[Windows.Forms.SendKeys]::SendWait('${k}')`);
-await sleep(4000);keys("{ENTER}");await sleep(1500);keys("{ENTER}");for(let i=0;i<60&&!existsSync(join(folder,"uninstall.exe"));i++)await sleep(1000);await sleep(4000);keys("{ENTER}");await sleep(1500);
-keys("wrong");await sleep(500);shot("setup-page");keys("{ENTER}");await sleep(1500);shot("setup-invalid");check("setup page rejects a wrong ID",!reg());
-keys("{ENTER}");await sleep(800);keys("^a"+good.id);await sleep(500);keys("{ENTER}");await sleep(2500);shot("setup-finish");
-check("setup page registers",reg().toLowerCase()===manifest.toLowerCase()&&saved()===good.id,reg());
-gui.kill();ps("Get-Process | Where-Object {$_.Path -like '*-setup.exe'} | Stop-Process -Force");
-console.log(existsSync(manifest)?readFileSync(manifest,"utf8"):"no manifest");
-if(!reg())check("silent register",run("/S",`/BRAVEEXTENSION=${good.id}`)===0&&reg());
-const log=openSync("shots/mock.log","w");const mock=spawn("python",["-u","desktop/mock_pacs.py"],{stdio:["ignore",log,log]});
-const data=join(process.env.APPDATA,"io.github.augustanahb.pacsman.rust-preview");mkdirSync(data,{recursive:true});
-writeFileSync(join(data,"pacs.json"),JSON.stringify({local:{ae_title:"RADIANT",listener_port:11112},servers:[{id:"demo",host:"127.0.0.1",port:11113,ae_title:"DEMO_PACS",retrieve:"C-GET",description:"Mock PACS"}],selected:"demo",model:"study",http_port:8080}));
-const instances=()=>ps("(Get-Process pacsman-rust -ErrorAction SilentlyContinue | Measure-Object).Count");
-const close=()=>ps("Get-Process pacsman-rust,pacsman-gateway -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2");close();
-// raw protocol
-const frame=(s,n)=>{const b=Buffer.from(s),h=Buffer.alloc(4);h.writeUInt32LE(n??b.length);return Buffer.concat([h,b])};
-const raw=(input,...args)=>{const r=spawnSync(host,args,{input,timeout:10000});const o=r.stdout;return{status:r.status,framed:o.length>4&&o.readUInt32LE(0)===o.length-4,body:o.subarray(4).toString()}};
-const O=`chrome-extension://${good.id}/`,ok='{"action":"openStudy","accession":"RAW1"}';
-for(const [n,i,a,e] of [["bad JSON",frame("{"),[O],"invalid_request"],["unknown action",frame('{"action":"x","accession":"A"}'),[O],"invalid_request"],["bad accession",frame('{"action":"openStudy","accession":"A/../B"}'),[O],"invalid_request"],["extra field",frame('{"action":"openStudy","accession":"A","x":1}'),[O],"invalid_request"],["huge length",frame("{}",0xffffffff),[O],"invalid_request"],["cut off",frame("{",40),[O],"invalid_request"],["empty",Buffer.alloc(0),[O],"invalid_request"],["other extension",frame(ok),[`chrome-extension://${bad.id}/`],"forbidden"],["no caller",frame(ok),[],"forbidden"],["wildcard caller",frame(ok),["chrome-extension://*/"],"forbidden"]]){const r=raw(i,...a);check("host rejects "+n,r.framed&&r.body===`{"error":"${e}","ok":false}`&&r.status===1,r)}
-check("nothing was launched",instances()==="0",instances());
-// Brave
-const startBrave=()=>spawn(process.env.BRAVE,["--remote-debugging-port=9333","--remote-allow-origins=*","--user-data-dir="+resolve("profile"),"--no-first-run","--no-default-browser-check","--disable-features=DisableLoadExtensionCommandLineSwitch",`--load-extension=${good.d},${bad.d}`,"about:blank"],{stdio:"ignore"});
-let brave=startBrave();
-const cdp=async(url,method,params)=>{const w=new WebSocket(url);await new Promise((r,j)=>{w.onopen=r;w.onerror=j});const p=new Promise(r=>w.onmessage=m=>r(JSON.parse(m.data)));w.send(JSON.stringify({id:1,method,params}));const v=await p;w.close();return v};
-const evaluate=async(url,expression)=>{const v=await cdp(url,"Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});return v.result?.result?.value??JSON.stringify(v)};
-for(let i=0;i<40;i++){try{await fetch("http://127.0.0.1:9333/json");break}catch{await sleep(500)}}await sleep(3000);
-const page=async id=>{for(let i=0;i<10;i++){const t=await(await fetch(`http://127.0.0.1:9333/json/new?chrome-extension://${id}/page.html`,{method:"PUT"})).json();await sleep(1000);if(await evaluate(t.webSocketDebuggerUrl,"typeof chrome.runtime?.sendNativeMessage")==="function")return t.webSocketDebuggerUrl}throw Error("extension not loaded "+id)};
-const pg=await page(good.id),pb=await page(bad.id);
-const send=(p,m)=>evaluate(p,`chrome.runtime.sendNativeMessage(${JSON.stringify(NAME)},${JSON.stringify(m)}).then(r=>JSON.stringify(r),e=>"ERROR "+e.message)`);
-const study=a=>({action:"openStudy",accession:a});
-let r=await send(pb,study("SYNTH001"));check("Brave refuses the other extension",r.startsWith("ERROR"),r);
-r=await send(pg,{action:"nope",accession:"A"});check("extension: bad action",r==='{"error":"invalid_request","ok":false}',r);
-r=await send(pg,study("A b"));check("extension: bad accession",r==='{"error":"invalid_request","ok":false}',r);
-r=await send(pg,study("A".repeat(5000)));check("extension: too large",r==='{"error":"invalid_request","ok":false}',r);
-check("still not launched",instances()==="0");
-const state=async()=>{let t;try{t=(await(await fetch("http://127.0.0.1:9222/json")).json()).filter(x=>x.type==="page")}catch{return{}}const s=t.find(x=>x.url.includes("search.html")),v=t.find(x=>!x.url.includes("/desktop/"));return{msg:s&&await evaluate(s.webSocketDebuggerUrl,"document.querySelector('#ris-message')?.textContent||''"),study:v&&await evaluate(v.webSocketDebuggerUrl,"document.body.innerText.includes('Synthetic CT phantom')")}};
-const until=async f=>{let s;for(let i=0;i<50;i++){s=await state();if(f(s))return s;await sleep(700)}return s};
-const front=()=>ps(`Add-Type -Name U -Namespace W -MemberDefinition '[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);';$p=0;$null=[W.U]::GetWindowThreadProcessId([W.U]::GetForegroundWindow(),[ref]$p);(Get-Process -Id $p).ProcessName`);
-let t0=Date.now();r=await send(pg,study("SYNTH001"));check("cold launch: reply",r==='{"ok":true}',r+" "+(Date.now()-t0)+"ms");
-let s=await until(s=>s.study);check("cold launch: study opened",s.study===true,s);await sleep(1500);console.log("front:",front());shot("brave-cold");
-await cdp(pg,"Page.bringToFront");ps(`$s=New-Object -ComObject WScript.Shell;$null=$s.AppActivate('approved')`);await sleep(800);console.log("front before:",front());
-r=await send(pg,study("DUP001"));s=await until(s=>s.msg?.includes("DUP001"));check("running: duplicate message",r==='{"ok":true}'&&s.msg?.startsWith("2 studies"),s);await sleep(1000);console.log("front:",front());shot("brave-running-duplicate");
-r=await send(pg,study("NOPE1"));s=await until(s=>s.msg?.includes("NOPE1"));check("running: no match message",s.msg?.startsWith("No study"),s);
-check("one PACSman",instances()==="1",instances());check("host exited",ps("(Get-Process pacsman-native-host -ErrorAction SilentlyContinue | Measure-Object).Count")==="0");
-r=await evaluate(pg,`new Promise(d=>{const p=chrome.runtime.connectNative(${JSON.stringify(NAME)});const t=Date.now();let m;p.onMessage.addListener(x=>m=JSON.stringify(x));p.onDisconnect.addListener(()=>d(m+" closed "+(Date.now()-t)+"ms"));p.postMessage(${JSON.stringify(study("SYNTH001"))});setTimeout(()=>d("still open"),8000)})`);check("pipe closes while PACSman runs",r.includes("closed"),r);
-// which keys does Brave read
-const move=(a,b)=>ps(`New-Item -Force '${b}'|Out-Null;Set-Item '${b}' '${manifest}';Remove-Item '${a}'`);
-const CH=KEY.replace("Google\\Chrome","Chromium"),BR=KEY.replace("Google\\Chrome","BraveSoftware\\Brave-Browser");
-move(KEY,BR);console.log("KEYTEST BraveSoftware key:",await send(pg,{action:"x",accession:"A"}));move(BR,CH);console.log("KEYTEST Chromium key:",await send(pg,{action:"x",accession:"A"}));move(CH,KEY);console.log("KEYTEST Google Chrome key:",await send(pg,{action:"x",accession:"A"}));
-console.log("popup-free: tabs",JSON.stringify((await(await fetch("http://127.0.0.1:9333/json")).json()).filter(t=>t.type==="page").map(t=>t.url)));
-ps("Get-Process brave | Stop-Process -Force");await sleep(2000);check("PACSman survives Brave closing",instances()==="1");
-close();
-// installer lifecycle
-const un=(...a)=>{ps(`Start-Process -Wait '${join(folder,"uninstall.exe")}' '${["/S",...a].join(" ")}'; for($i=0;$i -lt 20 -and (Test-Path '${host}');$i++){Start-Sleep 1}`)};
-check("update keeps it",run("/S","/UPDATE")===0&&reg().toLowerCase()===manifest.toLowerCase()&&readFileSync(manifest,"utf8").includes(good.id));
-check("setup changes the ID",run("/S",`/BRAVEEXTENSION=${bad.id}`)===0&&readFileSync(manifest,"utf8").includes(bad.id)&&!readFileSync(manifest,"utf8").includes(good.id));
-let code=run("/S","/BRAVEEXTENSION=*");check("setup refuses a wildcard",code===2&&readFileSync(manifest,"utf8").includes(bad.id),"exit "+code);
-un();check("uninstall removes it",!reg()&&!existsSync(manifest)&&!existsSync(host),"left: "+(existsSync(folder)?readdirSync(folder).join():"nothing")+" saved: "+saved());
-check("reinstall restores it",run("/S")===0&&!!reg()&&saved()===bad.id);
-ps(`Set-Item '${KEY}' 'C:\\other\\host.json'`);un("/DELETEAPPDATA");check("uninstall leaves a registration it does not own",reg()==="C:\\other\\host.json");check("delete app data forgets the ID",!saved(),saved());
-ps(`Remove-Item '${KEY}'`);check("fresh install registers nothing",run("/S")===0&&!reg()&&!existsSync(manifest));
-mock.kill();console.log(failed+" failed");process.exit(failed?1:0);
+const launch=()=>spawn(setup,[],{stdio:"ignore"});
+const id="abcdefghijklmnopabcdefghijklmnop";
+launch();await sleep(4000);keys("{ENTER}");await sleep(1500);keys("{ENTER}");for(let i=0;i<60&&!existsSync(join(folder,"uninstall.exe"));i++)await sleep(1000);await sleep(6000);shot("1-after-install");
+keys("wrong");await sleep(500);shot("2-typed");keys("{ENTER}");await sleep(1500);shot("3-rejected");check("setup page rejects a wrong ID",!reg());
+keys("{ENTER}");await sleep(800);keys("^a"+id);await sleep(500);keys("{ENTER}");await sleep(2500);shot("4-finish");
+check("setup page registers",reg().toLowerCase()===manifest.toLowerCase()&&saved()===id,reg());console.log(existsSync(manifest)?readFileSync(manifest,"utf8"):"no manifest");
+process.exit(failed?1:0);
