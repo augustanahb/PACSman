@@ -36,6 +36,8 @@ pictures a second it trails longer instead of making one jump.
 
 ## Build and test
 
+Building needs Rust, a C++ compiler and CMake (for JPEG-LS).
+
     cargo build --release
     cargo test --release                                  # needs Node, to compare with the current viewer's code
     cargo run --release --example synthetic -- <folder>   # makes a study of invented images
