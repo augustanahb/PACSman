@@ -954,6 +954,7 @@ function start() {
   const firstImagePanes = new Set();
   const loadingPanel = byId("dicom-loading");
   let pacsMprPlaceholder = false;
+  let mprProgressAt = -Infinity;
   const mprLoadingIndicators = mprSurfaces.map(surface => {
     const indicator = document.createElement("div");
     indicator.className = "grid-loading mpr-loading";
@@ -967,6 +968,7 @@ function start() {
     return { indicator, progress, label };
   });
   function setLoading(task, text, completed, total) {
+    if (task === "mpr" && loading.get(task)?.completed !== completed) mprProgressAt = performance.now();
     if (text) loading.set(task, { text, completed, total });
     else loading.delete(task);
     updateLoadingPanel();
@@ -1562,8 +1564,14 @@ function start() {
       while (pacsTransfer === transfer && states.some(state => !state.finished)) {
         const pending = states.filter(state => !state.finished);
         const snapshots = await Promise.all(pending.map(async state => {
-          const data = await json(studyUrl(state.study, state.cache) + "/progress?offset=" + state.offset);
-          return { state, ...data };
+          const items = [];
+          let data;
+          // Catch up in one go. Each round below may wait for a pause in scrolling, and MPR starts after the last.
+          do {
+            data = await json(studyUrl(state.study, state.cache) + "/progress?offset=" + (state.offset + items.length));
+            items.push(...data.items);
+          } while (data.items.length >= 128 && !data.finished && pacsTransfer === transfer);
+          return { state, ...data, items };
         }));
         if (pacsTransfer !== transfer) return;
         const checked = performance.now();
@@ -1588,7 +1596,8 @@ function start() {
         }
         updateSeriesProgress(checked);
         // Adding images rebuilds the series list, so wait for a pause in scrolling, up to 3 seconds.
-        for (const held = performance.now(); displayed && additions.size &&
+        // Once everything has arrived MPR can start, so don't wait then.
+        for (const held = performance.now(); displayed && additions.size && states.some(state => !state.finished) &&
              performance.now() - lastSliceRequest < 400 && performance.now() - held < 3000;) {
           await new Promise(resolve => setTimeout(resolve, 100));
           if (pacsTransfer !== transfer) return;
@@ -4112,7 +4121,8 @@ function start() {
     try {
       if (!immediate) await new Promise(resolve => requestAnimationFrame(resolve));
       if (ticket !== generation) return;
-      const ready = volume || previewVolume;
+      // A build that follows a transfer keeps its preview hidden, but its slices can be shown already.
+      const ready = volume || previewVolume || mprJobs.get(activeMprGroup())?.preview;
       if (desktopMemory && preserve && !ready?.slices[index]) loadSlicesAhead(position, stride);
       const { slab } = thicknessFor(viewport);
       let image = slab
@@ -4577,7 +4587,7 @@ function start() {
   function showMprJobProgress(job) {
     mprMessage = runningMprJob === job
       ? "Building MPR · " + job.count + " / " + job.geometry.items.length : "MPR queued…";
-    setLoading("mpr", mprMessage, job.count, job.geometry.items.length);
+    setLoading("mpr", mprMessage + (runningMprJob === job ? " · Scrolling paused" : ""), job.count, job.geometry.items.length);
     if (!pacsMprPlaceholder && job.preview && previewVolume !== job.preview) {
       previewVolume = job.preview;
       drawMprPanes(true);
@@ -4770,7 +4780,7 @@ function start() {
     volumeLoading = false;
     mprMessage = "";
     setPacsMprPlaceholder(false);
-    setLoading("mpr", "Preparing MPR…", 0, mprCuts.depth);
+    setLoading("mpr", "Preparing MPR… · Scrolling paused", 0, mprCuts.depth);
     drawMprPanes(false);
     labelMprCuts();
     if (crosshairEnabled) centerCrosshair();
@@ -4860,7 +4870,7 @@ function start() {
     let failure;
     try {
       const cuts = await readComparisonCuts(load, source.geometry, resources.map(item => item.id), batch, current, (done, total) => {
-        if (loading.has("mpr")) setLoading("mpr", "Preparing MPR…", done, total);
+        if (loading.has("mpr")) setLoading("mpr", "Preparing MPR… · Scrolling paused", done, total);
         else if (urgent) labelMprCuts(Math.round(done / total * 100));
       }, mprConcurrency, () => yieldToAxialScroll(current));
       if (cuts && current()) {
@@ -4942,7 +4952,14 @@ function start() {
     imageStatus.textContent = loading.has("mpr") && !volume ? "" : mprMessage;
   }
 
+  // Scrolling would compete with the MPR build for the same images and memory, so it waits until the
+  // views are ready. If the build makes no progress for 3 seconds, scrolling works again.
+  function mprBlocksScrolling() {
+    return loading.has("mpr") && performance.now() - mprProgressAt < 3000;
+  }
+
   function step(surface, delta, immediate = false) {
+    if (!gridPanes.has(surface.id) && mprBlocksScrolling()) return;
     lastSliceRequest = performance.now();
     if (performanceLogging) {
       const previous = core.getImage(surface);
