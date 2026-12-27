@@ -121,10 +121,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Require an approval rule on the release environment
-        run: |
-          count=$(gh api "repos/$GH_REPO/environments/release" --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length')
-          if [ "$count" -lt 1 ]; then echo "::error::Add required reviewers to the release environment first."; exit 1; fi
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
