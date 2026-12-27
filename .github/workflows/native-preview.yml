@@ -1,0 +1,48 @@
+# Builds the separate native preview. It never publishes a release and is not part of the installer.
+name: Build native preview
+
+on:
+  push:
+    branches: [claude/project-thread-93jjlj]
+    paths: ['native/**', '.github/workflows/native-preview.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: rustup default 1.100.1
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: native-${{ runner.os }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: native-${{ runner.os }}-${{ hashFiles('native/Cargo.lock') }}-
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - name: Open and scroll a synthetic study
+        shell: pwsh
+        run: |
+          cargo run --release --locked --example synthetic -- "$env:RUNNER_TEMP/ct" 200 512 1
+          $app = Start-Process target/release/pacsman-native.exe -ArgumentList '--measure', "$env:RUNNER_TEMP/report.json", "$env:RUNNER_TEMP/ct" -PassThru
+          if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'The preview did not finish.' }
+          Get-Content "$env:RUNNER_TEMP/report.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PACSman-Native-Preview-Windows-x64
+          path: native/target/release/pacsman-native.exe
+          if-no-files-found: error

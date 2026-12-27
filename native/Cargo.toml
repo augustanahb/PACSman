@@ -1,0 +1,45 @@
+[package]
+name = "pacsman-native"
+version = "0.1.0"
+edition = "2024"
+description = "PACSman Native preview: a DICOM viewer without a web engine. Not for diagnosis."
+publish = false
+
+[lib]
+name = "pacsman_native"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pacsman-native"
+path = "src/main.rs"
+
+[dependencies]
+dicom-core = "0.10"
+dicom-dictionary-std = "0.10"
+dicom-encoding = "0.10"
+dicom-object = "0.10"
+dicom-pixeldata = { version = "0.10", default-features = false, features = ["native", "openjp2"] }
+dicom-transfer-syntax-registry = "0.10"
+dicom-ul = "0.10"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11"] }
+memmap2 = "0.9"
+rayon = "1"
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+serde_json = "1"
+tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+# Direct3D 12, for PCs whose OpenGL driver is missing.
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30.0", default-features = false, features = ["dx12", "wgsl", "std"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+panic = "unwind"
+strip = true
+
+[profile.dev]
+opt-level = 2
