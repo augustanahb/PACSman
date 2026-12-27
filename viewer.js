@@ -801,6 +801,9 @@ function start() {
   const inferredSurviews = new Set();
   let layoutHistory = [];
   let restoredPlanes;
+  // Where each series was left: the image on screen and, for MPR, the other two planes.
+  const seriesPlaces = new Map();
+  let lastViewedItem;
   let stack = [];
   let stackItems = [];
   let index = 0;
@@ -1781,6 +1784,8 @@ function start() {
     stackItems = [];
     groups = [];
     layoutHistory = [];
+    seriesPlaces.clear();
+    lastViewedItem = undefined;
     stopLiveComparison();
     inferredSurviews.clear();
     index = 0;
@@ -2184,6 +2189,24 @@ function start() {
     return center || value(first, "00080060") === "MR" ? Math.floor(items.length / 2) : 0;
   }
 
+  function rememberPlace(item) {
+    const key = displayedSeriesKey(item);
+    seriesPlaces.set(key, { ...seriesPlaces.get(key), sop: value(item, "00080018") });
+    lastViewedItem = item;
+  }
+
+  function rememberedIndex(items) {
+    const place = seriesPlaces.get(displayedSeriesKey(items[0]));
+    return place ? items.findIndex(item => value(item, "00080018") === place.sop) : -1;
+  }
+
+  // A series opens where it was left. The first time, it opens at the level of the image it replaces.
+  function openingIndex(items, fallback, from = lastViewedItem) {
+    const left = rememberedIndex(items);
+    if (left >= 0) return left;
+    return (isJoinedSeries(items) ? undefined : matchingSliceIndex(items, from)) ?? fallback;
+  }
+
   function usesMprByDefault(items) {
     // Building the MPR volume costs hundreds of MB, so smaller PCs wait until it is chosen.
     // An 8 GB PC reports a little under 8 GiB, so the line sits at 6.
@@ -2242,9 +2265,9 @@ function start() {
       if (resource.url) localUrls.push(resource.url);
       return resource.id;
     });
-    restoredPlanes = saved?.views;
+    restoredPlanes = saved?.views ?? seriesPlaces.get(displayedSeriesKey(items[0]))?.planes;
     const firstImage = show(savedIndex(restoredPlanes?.axial, items, items.length,
-      initialStackIndex(items, preferMpr && currentGeometry)), false, restoredPlanes?.axial);
+      openingIndex(items, initialStackIndex(items, preferMpr && currentGeometry))), false, restoredPlanes?.axial);
     const selection = generation;
     void firstImage.then(async displayed => {
       if (selection !== generation) return;
@@ -2426,6 +2449,8 @@ function start() {
     const items = geometry?.items || orderSeries(groups[group]).items;
     column.axialWindow = seriesDicomWindow(items);
     column.frame = value(items[0], "00200052");
+    const [previous] = column.states;
+    const from = (previous.view === "axial" && previous.items[previous.index]) || lastViewedItem;
     for (const state of column.states) {
       state.revision++;
       cancelAnimationFrame(state.wheelFrame);
@@ -2443,7 +2468,8 @@ function start() {
       if (retained) state.view = retained.view;
       state.cutIndex = null;
       state.restoredView = saved?.views[state.view];
-      state.index = savedIndex(saved?.views[state.view], items, gridLength(state), retained?.index ?? comparisonStartIndex(state));
+      state.index = savedIndex(saved?.views[state.view], items, gridLength(state), retained?.index ??
+        (state.view === "axial" ? openingIndex(items, comparisonStartIndex(state), from) : comparisonStartIndex(state)));
       const surface = state.surface;
       surface.closest(".pane").hidden = state !== column.states[0] && !geometry;
       if (!keepImage || state !== column.states[0]) {
@@ -3246,13 +3272,15 @@ function start() {
     state.revision++;
     for (const url of state.urls.values()) URL.revokeObjectURL(url);
     state.urls.clear();
+    const from = (state.view === "axial" && state.items[state.index]) || lastViewedItem;
     state.group = group;
     state.view = "axial";
     state.geometry = ctGeometry(groups[group]);
     state.items = state.geometry?.items || orderSeries(groups[group]).items;
     if (saved?.primary && state.geometry) state.view = saved.primary;
     state.restoredView = saved?.views[state.view];
-    state.index = savedIndex(saved?.views[state.view], state.items, gridLength(state), initialStackIndex(state.items));
+    state.index = savedIndex(saved?.views[state.view], state.items, gridLength(state),
+      openingIndex(state.items, initialStackIndex(state.items), from));
     updateGridLabel(state);
     if (state.surface === activeSurface) {
       series.value = String(group);
@@ -3266,6 +3294,7 @@ function start() {
     if (!state.items.length) return;
     if (position !== state.index) state.scrollDirection = Math.sign(position - state.index);
     state.index = position;
+    if (state.view === "axial") rememberPlace(state.items[position]);
     if (!preserve) firstImagePanes.add(state);
     const column = comparison?.byPane.get(state);
     const regularAxialScroll = !column && state.view === "axial" && preserve;
@@ -3747,7 +3776,7 @@ function start() {
           !candidates.some(candidate => candidate.group === group) && !seriesPreload.get(group)?.warmed);
         if (peer) {
           const { items } = orderSeries(peer);
-          candidates.push({ items, position: initialStackIndex(items, usesMprByDefault(peer)), group: peer, inactive: true });
+          candidates.push({ items, position: openingIndex(items, initialStackIndex(items, usesMprByDefault(peer))), group: peer, inactive: true });
         }
       }
       for (const { items, position, group, inactive, foreground, direction = -1 } of candidates) {
@@ -4038,6 +4067,7 @@ function start() {
     const stride = Math.max(1, Math.abs(position - index));
     if (preserve && position !== index) stackScrollDirection = Math.sign(position - index);
     index = position;
+    rememberPlace(item);
     if (!preserve || !core.getImage(viewport)) firstImagePending = true;
     if (!core.getImage(viewport)) {
       updateControls(false);
@@ -4405,6 +4435,10 @@ function start() {
   }
 
   function resetMpr() {
+    const place = stackItems.length && seriesPlaces.get(displayedSeriesKey(stackItems[0]));
+    if (place && (volume || previewVolume || mprCuts)) {
+      place.planes = { coronal: { index: positions.coronal }, sagittal: { index: positions.sagittal } };
+    }
     setPacsMprPlaceholder(false);
     restoredPlanes = undefined;
     exitVolumeRendering();
@@ -5611,6 +5645,13 @@ function start() {
       const slot = layoutHistory.findIndex(saved => saved.group === entry.group);
       if (slot < 0) layoutHistory.unshift(entry);
       else layoutHistory[slot] = entry;
+    }
+    // Series no longer on screen may have been scrolled since they were saved here.
+    for (const saved of layoutHistory) {
+      if (entries.includes(saved) || !saved.views.axial) continue;
+      const items = orderSeries(groups[saved.group]).items;
+      const left = rememberedIndex(items);
+      if (left >= 0) saved.views.axial = { ...saved.views.axial, index: left, item: items[left] };
     }
     return selected ?? entries[0];
   }

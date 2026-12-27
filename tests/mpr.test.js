@@ -6,7 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const context = vm.createContext({ Math, Int16Array, Uint16Array, Uint8Array, Int8Array, Int32Array, Float32Array, Float64Array,
-  Array, Map, Promise, performance, setTimeout, dicomValue: () => "", seriesDicomWindow: () => undefined, isGrayscaleImage: () => true });
+  Array, Map, Promise, performance, setTimeout, dicomValue: (item, tag) => item?.[tag]?.Value?.[0] ?? "", seriesDicomWindow: () => undefined, isGrayscaleImage: () => true });
 vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "mpr.js"), "utf8"), context);
 
 const cols = 23, rows = 19, depth = 11;
@@ -278,4 +278,26 @@ test("a thin series still fits in memory on a nearly full 8 GB PC", () => {
     assert.ok(budget(available) <= (available - 384) * mib, String(available));
     assert.ok(budget(available, 2) * 2 <= (available - 384) * mib, String(available));
   }
+});
+
+test("a series opens at the level of the image it replaces", () => {
+  const stack = (levels, { frame = "1.2", axes = [1, 0, 0, 0, 1, 0], x = 0 } = {}) => levels.map(z => ({
+    "00200052": { Value: [frame] }, "00200037": { Value: axes }, "00200032": { Value: [x, 0, z] },
+    "00280010": { Value: [101] }, "00280011": { Value: [101] }, "00280030": { Value: [1, 1] } }));
+  const range = (count, step, start = 0) => Array.from({ length: count }, (_, i) => start + i * step);
+  const [from] = stack([50]);
+  const match = (items, source = from) => context.matchingSliceIndex(items, source);
+  assert.strictEqual(match(stack(range(100, 1))), 50);
+  assert.strictEqual(match(stack(range(30, 5), { x: -40 })), 10);
+  assert.strictEqual(match(stack(range(100, 1).reverse())), 49);
+  // Repeated levels, as in diffusion or dynamic MR, use the first one.
+  assert.strictEqual(match(stack([40, 40, 50, 50, 60, 60])), 2);
+  // A 3 degree tilt about x moves the middle of the image by 50 * sin(3), not its corner.
+  const tilt = 3 * Math.PI / 180;
+  assert.strictEqual(match(stack(range(100, 1), { axes: [1, 0, 0, 0, Math.cos(tilt), Math.sin(tilt)] })), 47);
+  assert.strictEqual(match(stack(range(20, 5, 200))), undefined, "outside the stack");
+  assert.strictEqual(match(stack(range(100, 1), { frame: "9.9" })), undefined, "other frame of reference");
+  assert.strictEqual(match(stack(range(100, 1), { axes: [1, 0, 0, 0, 0, -1] })), undefined, "other orientation");
+  assert.strictEqual(match(stack(range(100, 1), { frame: "" }), stack([50], { frame: "" })[0]), undefined, "no frame");
+  assert.strictEqual(context.matchingSliceIndex(stack(range(100, 1)), undefined), undefined, "nothing on screen yet");
 });
