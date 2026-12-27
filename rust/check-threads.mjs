@@ -1,9 +1,8 @@
 // Start the built Windows app and check that rotated views can use worker threads in it.
 import { spawn } from "node:child_process";
 
-const port = 9333;
-const app = spawn(process.argv[2], { stdio: "ignore",
-  env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
+const port = 9333; // Set by the workflow.
+const app = spawn(process.argv[2], { stdio: "ignore" });
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function check() {
@@ -33,13 +32,13 @@ async function check() {
 }
 
 try {
-  let page;
+  let page, targets;
   for (let attempt = 0; attempt < 60 && !page; attempt++) {
     await wait(1000);
-    const targets = await fetch(`http://127.0.0.1:${port}/json`).then(response => response.json(), () => []);
+    targets = await fetch(`http://127.0.0.1:${port}/json`).then(response => response.json(), () => []);
     page = targets.find(target => target.type === "page" && target.url.includes("tauri.localhost"));
   }
-  if (!page) throw Error("The app did not open a viewer.");
+  if (!page) throw Error(`No viewer was found. App exit code: ${app.exitCode}. Pages: ${JSON.stringify(targets.map(target => target.url))}`);
   await wait(5000);
   const socket = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });

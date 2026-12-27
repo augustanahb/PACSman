@@ -83,7 +83,15 @@ jobs:
       - name: Check worker threads in the Windows app
         if: runner.os == 'Windows'
         timeout-minutes: 4
-        run: node rust/check-threads.mjs rust/target/x86_64-pc-windows-msvc/release/pacsman-rust.exe
+        # This runner is an administrator, so WebView2 only accepts browser flags from a machine policy.
+        run: |
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $policy -Force | Out-Null
+          Set-ItemProperty $policy 'pacsman-rust.exe' '--remote-debugging-port=9333'
+          node rust/check-threads.mjs rust/target/x86_64-pc-windows-msvc/release/pacsman-rust.exe
+          $result = $LASTEXITCODE
+          Remove-Item $policy -Recurse
+          exit $result
       - name: Build the per-user Windows installer
         if: runner.os == 'Windows'
         working-directory: rust
