@@ -74,6 +74,7 @@ CACHE_MUTATION_LOCK = Lock()
 STUDY_LOCKS = {}
 TRANSFER_LOCK = RLock()
 TRANSFERS = {}
+VIEWER_INDEX_LIMIT = 10000
 DOWNLOAD_LOCK = RLock()
 DOWNLOAD_JOBS = {}
 DOWNLOAD_LIMIT = 4
@@ -410,7 +411,7 @@ def compact_uid(value):
     return sha256(uid(value).encode("ascii")).hexdigest()[:16]
 
 
-def store_object(ds, file_meta, study, stage):
+def store_object(ds, file_meta, study, stage, header=None):
     """Write one received object into the staging folder; return the C-STORE status."""
     try:
         ds.file_meta = file_meta
@@ -427,7 +428,10 @@ def store_object(ds, file_meta, study, stage):
                 temporary.replace(path)
                 transfer = TRANSFERS.get((study, stage.parent.name))
                 if new and transfer and transfer["stage"] == stage:
-                    transfer["files"].append((directory.name, path.name))
+                    file = (directory.name, path.name)
+                    transfer["files"].append(file)
+                    if header is not None and len(transfer["headers"]) < VIEWER_INDEX_LIMIT:
+                        transfer["headers"][file] = header
         finally:
             temporary.unlink(missing_ok=True)
         return 0
@@ -460,10 +464,15 @@ def record_received(event, study, stage, receipt):
         size = event.request.DataSet.getbuffer().nbytes
         if not receipt.receive_limit(size):
             return 0xA700
-    status = store_object(dataset, event.file_meta, study, stage)
+    with TRANSFER_LOCK:
+        transfer = TRANSFERS.get((study, stage.parent.name))
+        preview = (transfer is not None and transfer["stage"] == stage and
+                   len(transfer["headers"]) < VIEWER_INDEX_LIMIT)
+    header = viewer_header(dataset) if preview or (receipt is not None and receipt.image_index is not None) else None
+    status = store_object(dataset, event.file_meta, study, stage, header)
     if status == 0 and receipt is not None:
         receipt.record(event.request.DataSet.getbuffer().nbytes, compact_uid(dataset.SOPInstanceUID))
-        receipt.index_image(dataset)
+        receipt.index_image(dataset, header)
     return status
 
 
@@ -481,22 +490,15 @@ class TransferStats:
         self.received_instances = received_instances
         self.receive_limit = receive_limit
 
-    def index_image(self, dataset):
+    def index_image(self, dataset, header):
         with self.lock:
             if self.image_index is None:
                 return
-            if len(self.image_index) >= 10000:
+            if len(self.image_index) >= VIEWER_INDEX_LIMIT or header is None:
                 self.image_index = None
                 return
-            try:
-                fields = Dataset()
-                for tag in VIEWER_METADATA_TAGS:
-                    if tag in dataset:
-                        fields.add(dataset[tag])
-                key = (str(dataset.SeriesInstanceUID), str(dataset.SOPInstanceUID))
-                self.image_index[key] = fields.to_json_dict()
-            except (ValueError, TypeError):
-                self.image_index = None
+            key = (str(dataset.SeriesInstanceUID), str(dataset.SOPInstanceUID))
+            self.image_index[key] = header
 
     def save_index(self, directory, count):
         with self.lock:
@@ -1239,6 +1241,17 @@ VIEWER_METADATA_TAGS = [
 ]
 
 
+def viewer_header(dataset):
+    fields = Dataset()
+    try:
+        for tag in VIEWER_METADATA_TAGS:
+            if tag in dataset:
+                fields.add(dataset[tag])
+        return fields.to_json_dict()
+    except (ValueError, TypeError):
+        return None
+
+
 VIEWER_INDEX_NAME = "viewer-metadata-v1.json"
 
 
@@ -1809,7 +1822,8 @@ class Handler(BaseHTTPRequestHandler):
             with TRANSFER_LOCK:
                 for entry in manifest:
                     TRANSFERS[entry["study"], entry["cache"]] = {
-                        "stage": None, "files": [], "finished": entry["study"] in cached_results, "error": None,
+                        "stage": None, "files": [], "headers": {},
+                        "finished": entry["study"] in cached_results, "error": None,
                     }
             emit({"preview": manifest})
         def retrieve_target(target):
@@ -1838,6 +1852,8 @@ class Handler(BaseHTTPRequestHandler):
                         entry = manifest[index]
                         transfer = TRANSFERS[study, entry["cache"]]
                         transfer.update(finished=True, error=failure)
+                        if failure:
+                            transfer["headers"].clear()
         with ThreadPoolExecutor(max_workers=min(DOWNLOAD_LIMIT, len(targets))) as pool:
             for _ in pool.map(retrieve_target, enumerate(targets)):
                 pass
@@ -1904,8 +1920,12 @@ class Handler(BaseHTTPRequestHandler):
                 if stage:
                     files = transfer["files"]
                     window = files[position:position + 128]
-                    items = [metadata(stage / series / file) for series, file in window]
+                    headers = transfer["headers"]
+                    items = [headers[entry] if entry in headers else metadata(stage.joinpath(*entry))
+                             for entry in window]
                     finished = finished and position + len(window) >= len(files)
+                    if finished:
+                        headers.clear()
                 elif transfer["finished"] and not transfer["error"]:
                     items = [metadata(path) for path in cached(study, cache_key=cache_key)]
                 else:
