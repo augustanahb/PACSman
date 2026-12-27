@@ -149,6 +149,39 @@ async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, ma
   return Object.assign(result, { min, max, reference, complete: true });
 }
 
+// The slice of a stack nearest to another image's level in the patient. Undefined unless both share a
+// frame of reference and orientation and the stack reaches that level.
+function matchingSliceIndex(items, from) {
+  const plane = item => {
+    const axes = (item?.["00200037"]?.Value ?? []).map(Number);
+    const position = (item?.["00200032"]?.Value ?? []).map(Number);
+    if (axes.length !== 6 || position.length !== 3 || ![...axes, ...position].every(Number.isFinite)) return null;
+    const row = axes.slice(0, 3), column = axes.slice(3);
+    return { row, column, position, normal: mprCross(row, column) };
+  };
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const frame = from && dicomValue(from, "00200052");
+  const source = frame && plane(from);
+  if (!source || items.length < 2) return undefined;
+  // Slightly tilted stacks still match, so compare at the middle of the image rather than its corner.
+  const spacing = (from["00280030"]?.Value ?? []).map(Number);
+  const across = (Number(dicomValue(from, "00280011")) - 1) * spacing[1] / 2 || 0;
+  const down = (Number(dicomValue(from, "00280010")) - 1) * spacing[0] / 2 || 0;
+  const center = source.position.map((start, i) => start + source.row[i] * across + source.column[i] * down);
+  let nearest, lowest = Infinity, highest = -Infinity;
+  for (let i = 0; i < items.length; i++) {
+    const target = dicomValue(items[i], "00200052") === frame && plane(items[i]);
+    // Within about 5 degrees counts as the same orientation.
+    if (!target || Math.abs(dot(target.normal, source.normal)) < .996) return undefined;
+    const offset = dot(target.normal, target.position) - dot(target.normal, center);
+    lowest = Math.min(lowest, offset);
+    highest = Math.max(highest, offset);
+    if (!nearest || Math.abs(offset) < nearest.distance - .001) nearest = { index: i, distance: Math.abs(offset) };
+  }
+  const gap = (highest - lowest) / (items.length - 1);
+  return lowest <= gap && highest >= -gap ? nearest.index : undefined;
+}
+
 function mprAxialImage(volume, position, imageId) {
   const { pixels, ...properties } = volume.slices[position];
   const { rows, cols, spacing } = volume.geometry;
