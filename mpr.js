@@ -70,6 +70,12 @@ function axialGeometry(items) {
   return { items: slices.map(slice => slice.item), rows, cols, spacing, axes, dz, origin: firstPos };
 }
 
+// Shared memory lets worker threads read a volume without copying it.
+function mprArray(Type, length) {
+  return globalThis.crossOriginIsolated && typeof SharedArrayBuffer === "function"
+    ? new Type(new SharedArrayBuffer(length * Type.BYTES_PER_ELEMENT)) : new Type(length);
+}
+
 async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, maxBytes = 768 * 1024 * 1024, concurrency = 1, checkpoint) {
   const defaultVoi = seriesDicomWindow(geometry.items);
   const { rows, cols } = geometry;
@@ -98,8 +104,10 @@ async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, ma
       if (bytes > maxBytes) throw Error(limitError);
       const slope = image.slope ?? 1;
       const intercept = image.intercept ?? 0;
+      const copy = mprArray(pixels.constructor, pixels.length);
+      copy.set(pixels);
       slices[i] = {
-        pixels: pixels.slice(), slope, intercept,
+        pixels: copy, slope, intercept,
         minPixelValue: image.minPixelValue, maxPixelValue: image.maxPixelValue,
         windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
         modalityLUT: image.modalityLUT, voiLUT: image.voiLUT,
@@ -345,7 +353,7 @@ function obliqueMprImage(volume, frame, plane, revision, preview = false, mode =
 }
 
 // The same drawing split into small steps, so a heavy slab need not hold up input.
-function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = "slice", thickness = 0, previewSamples = Infinity) {
+function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = "slice", thickness = 0, previewSamples = Infinity, output) {
   const { slices, min, max, reference, geometry, depth } = volume;
   const { rows, cols, spacing, dz } = geometry;
   const { h, v, x, y, sx, sy, width: nativeWidth, height: nativeHeight } = frame.views[plane];
@@ -364,10 +372,10 @@ function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = 
   const origin = frame.pivot.map((value, i) => (value + h[i] * (offsetX - x) * sx + v[i] * (offsetY - y) * sy) / steps[i]);
   const dx = h.map((value, i) => value * sx * factor / steps[i]);
   const dy = v.map((value, i) => value * sy * factor / steps[i]);
-  const data = new Uint16Array(width * height);
+  const data = output ?? mprArray(Uint16Array, width * height);
   const slope = Math.max(.001, (max - min) / 65535);
   const upper = Math.min(65535, Math.round((max - min) / slope));
-  if (reference.invert) data.fill(upper);
+  if (reference.invert && !output) data.fill(upper);
   const [dxu, dxv, dxw] = dx, [dyu, dyv, dyw] = dy;
   const maxU = cols - 1, maxV = rows - 1, maxW = depth - 1;
   // Plain arrays per slice keep the pixel loop free of property lookups.
@@ -452,7 +460,7 @@ function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = 
     minPixelValue: 0, maxPixelValue: upper, slope, intercept: min, color: false, rgba: false,
     ...reference,
   });
-  return { steps: Math.ceil(height / band), cost: width * height * count, run, image };
+  return { steps: Math.ceil(height / band), cost: width * height * count, output: data, run, image };
 }
 
 

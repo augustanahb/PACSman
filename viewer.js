@@ -727,6 +727,7 @@ function start() {
     const tick = () => {
       if (pendingDraws.get(surface) !== job) return;
       if (!request.current() || shownImage(surface) !== job.shown) {
+        plan.stop?.();
         finishDraw();
         return;
       }
@@ -3055,7 +3056,7 @@ function start() {
       const { oblique: frame, volume: source } = column;
       const view = state.view;
       drawRotated(state.surface, {
-        plan: () => planObliqueMpr(source, frame, view, revision, preview,
+        plan: () => mprThreads.plan(source, frame, view, revision, preview,
           state.projectionMode ?? "slice", comparisonSlab(state, column), previewSamples),
         current: () => column.oblique === frame && column.volume === source && state.view === view &&
           !!comparison?.columns.includes(column),
@@ -4427,6 +4428,7 @@ function start() {
     setLoading("first-image");
     alignmentStatus.textContent = "";
     volume = null;
+    mprThreads.release();
     projectionMode = "slice";
     thicknessOverrides.clear();
     previewVolume = null;
@@ -5126,7 +5128,7 @@ function start() {
   function displayOblique(surface, frame, plane, revision, preview) {
     const source = volume, mode = projectionMode;
     drawRotated(surface, {
-      plan: () => planObliqueMpr(source, frame, plane, revision, preview, mode, thicknessFor(surface).slab, previewSamples),
+      plan: () => mprThreads.plan(source, frame, plane, revision, preview, mode, thicknessFor(surface).slab, previewSamples),
       current: () => volume === source && oblique === frame && projectionMode === mode &&
         surface.closest(".pane").dataset.plane === plane,
       show: image => {

@@ -152,6 +152,36 @@ test("a slow computer drags a coarser rotated image and still finishes at full r
   assert.strictEqual(size(false, 1), 512 * 512);
 });
 
+test("a rotated view is complete even when its worker threads never answer", () => {
+  let posted = 0, stopped = 0;
+  class Worker { postMessage() { posted++; } terminate() { stopped++; } }
+  const shared = vm.createContext({ performance, setTimeout, clearTimeout, Worker, crossOriginIsolated: true, document: {},
+    navigator: { hardwareConcurrency: 8 } });
+  for (const file of ["mpr.js", "mpr-threads.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8") + "\nthis.threads = globalThis.document && (typeof mprThreads === 'object' && mprThreads);", shared);
+  }
+  const source = volume([1, 0, 0, 0, 1, 0]);
+  const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
+  const expected = context.obliqueMprImage(source, frame, "coronal", 1, false, "mip", 6).getPixelData();
+  source.slices = source.slices.map(slice => {
+    const pixels = shared.mprArray(vm.runInContext("Int16Array", shared), slice.pixels.length);
+    pixels.set(slice.pixels);
+    return { ...slice, pixels };
+  });
+  const plan = shared.threads.plan(source, frame, "coronal", 1, false, "mip", 6);
+  for (let step = 0; step < plan.steps; step++) plan.run(step);
+  assert.deepStrictEqual([...plan.image().getPixelData()], [...expected]);
+  assert.strictEqual(posted, 3);
+
+  // A thread that claims a step and then dies must not leave a gap.
+  const broken = shared.threads.plan(source, frame, "coronal", 1, false, "mip", 6);
+  Worker.prototype.postMessage = ({ control }) => Atomics.add(control, 0, 1);
+  for (let step = 0; step < broken.steps; step++) broken.run(step);
+  assert.deepStrictEqual([...broken.image().getPixelData()], [...expected]);
+  shared.threads.release();
+  assert.strictEqual(stopped, 3);
+});
+
 test("drawing a rotated slab in steps gives the same pixels as drawing it at once", () => {
   const source = volume([1, 0, 0, 0, 1, 0]);
   const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
