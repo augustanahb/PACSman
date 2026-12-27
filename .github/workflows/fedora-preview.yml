@@ -24,14 +24,14 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
           python -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt
       - run: npm run bundle:gateway
-      - run: node rust-preview/stage-viewer.mjs --linux-toolbar
+      - run: node rust/stage-viewer.mjs --linux-toolbar
       - name: Build RPM
-        working-directory: rust-preview
+        working-directory: rust
         run: npx --yes --package @tauri-apps/cli@2.13.0 tauri build --bundles rpm
       - name: Stage RPM
         run: |
           mkdir -p fedora-dist
-          cp rust-preview/target/release/bundle/rpm/*.rpm fedora-dist/PACSman-Fedora-x86_64.rpm
+          cp rust/target/release/bundle/rpm/*.rpm fedora-dist/PACSman-Fedora-x86_64.rpm
       - name: Install and smoke-test on Fedora
         run: |
           docker run --rm -v "$PWD/fedora-dist:/packages:ro" fedora:43 bash -euc '

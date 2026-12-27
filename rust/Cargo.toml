@@ -1,5 +1,5 @@
 [package]
-name = "pacsman-rust-preview"
+name = "pacsman-rust"
 version = "0.2.59"
 edition = "2024"
 

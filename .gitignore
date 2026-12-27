@@ -5,5 +5,5 @@ __pycache__/
 pacs.json
 /build/
 /dist/
-/rust-preview/target/
-/rust-preview/viewer-assets/
+/rust/target/
+/rust/viewer-assets/

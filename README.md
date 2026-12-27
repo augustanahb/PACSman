@@ -16,11 +16,11 @@ Use Node.js 24, Rust (stable, with the `x86_64-pc-windows-msvc` target on Window
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt
 npm run bundle:gateway
-node rust-preview/stage-viewer.mjs
-cargo build --manifest-path rust-preview/Cargo.toml --release --locked
+node rust/stage-viewer.mjs
+cargo build --manifest-path rust/Cargo.toml --release --locked
 ```
 
-The release executable is `rust-preview/target/release/pacsman-rust-preview.exe`. If Python is configured elsewhere, run the PyInstaller step with that interpreter.
+The release executable is `rust/target/release/pacsman-rust.exe`. If Python is configured elsewhere, run the PyInstaller step with that interpreter.
 
 ## Search and Downloads
 
@@ -34,7 +34,7 @@ The Python gateway listens on loopback and accepts HTTP requests carrying the cu
 ## Windows update packages
 
 Keep the full portable EXE on every GitHub release. To add a delta from a supported
-previous release, run `rust-preview/sign-portable-update.ps1` with both published
+previous release, run `rust/sign-portable-update.ps1` with both published
 EXEs and their versions, then attach all three generated files to the target
 release. Repeat for each previous version you want to support. The script uses the
 DPAPI-protected release signing key in `%LOCALAPPDATA%\PACSman`. The first release

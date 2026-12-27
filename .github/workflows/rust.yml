@@ -51,29 +51,29 @@ jobs:
           architecture: ${{ matrix.arch }}
       - run: python -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt
       - run: npm run bundle:gateway
-      - run: node rust-preview/stage-viewer.mjs
+      - run: node rust/stage-viewer.mjs
       - run: rustup target add ${{ matrix.target }}
       - name: Build the Windows app
         if: runner.os == 'Windows'
-        run: cargo build --manifest-path rust-preview/Cargo.toml --release --target x86_64-pc-windows-msvc
+        run: cargo build --manifest-path rust/Cargo.toml --release --locked --target x86_64-pc-windows-msvc
       - name: Stage the standalone Windows executable
         if: runner.os == 'Windows'
         run: |
           New-Item -ItemType Directory rust-dist | Out-Null
-          Copy-Item rust-preview/target/x86_64-pc-windows-msvc/release/pacsman-rust-preview.exe "rust-dist/PACSman-Windows-x64-Portable.exe"
+          Copy-Item rust/target/x86_64-pc-windows-msvc/release/pacsman-rust.exe "rust-dist/PACSman-Windows-x64-Portable.exe"
       - name: Build the per-user Windows installer
         if: runner.os == 'Windows'
-        working-directory: rust-preview
+        working-directory: rust
         run: npx --yes --package @tauri-apps/cli@2.13.0 tauri bundle --bundles nsis --target x86_64-pc-windows-msvc
       - name: Verify silent Windows setup upgrade
         if: runner.os == 'Windows'
         run: |
-          $version = (Get-Content rust-preview/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $version = (Get-Content rust/tauri.conf.json -Raw | ConvertFrom-Json).version
           $previous = @{ '0.2.31'='0.2.30'; '0.2.33'='0.2.32' }[$version]
           if (!$previous) { exit 0 }
           $seed = Join-Path $env:RUNNER_TEMP 'previous-pacsman-setup.exe'
           $location = Join-Path $env:RUNNER_TEMP 'PACSmanInstallProbe'
-          $setup = Get-ChildItem rust-preview/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $setup = Get-ChildItem rust/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           Invoke-WebRequest "https://github.com/augustanahb/PACSman/releases/download/v$previous/PACSman-Windows-x64-Setup.exe" -OutFile $seed
           function Invoke-ProbeSetup([string]$Path, [string[]]$Flags) {
             $start = [Diagnostics.ProcessStartInfo]::new($Path)
@@ -84,11 +84,12 @@ jobs:
             if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) { throw "Setup failed: $Path" }
           }
           Invoke-ProbeSetup $seed @('/S', "/D=$location")
-          $original = Join-Path $location 'pacsman-rust-preview.exe'
-          if ((Get-Item -LiteralPath $original).VersionInfo.ProductVersion -ne $previous) { throw 'Initial install did not finish' }
+          $seeded = Join-Path $location 'pacsman-rust-preview.exe'
+          $original = Join-Path $location 'pacsman-rust.exe'
+          if ((Get-Item -LiteralPath $seeded).VersionInfo.ProductVersion -ne $previous) { throw 'Initial install did not finish' }
           Invoke-ProbeSetup $setup.FullName @('/S', '/UPDATE', '/R', "/D=$location")
           if ((Get-Item -LiteralPath $original).VersionInfo.ProductVersion -ne $version) { throw 'Installed EXE was not upgraded' }
-          $reopened = Get-Process -Name 'pacsman-rust-preview' -ErrorAction SilentlyContinue | Where-Object Path -eq $original
+          $reopened = Get-Process -Name 'pacsman-rust' -ErrorAction SilentlyContinue | Where-Object Path -eq $original
           if (!$reopened) { throw 'The updated viewer did not reopen' }
           $reopened | Stop-Process
           Write-Output "Windows Setup installed $previous, silently upgraded it to $version, and reopened the viewer."
@@ -96,7 +97,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           name: PACSman-Rust-Windows-Installer
-          path: rust-preview/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          path: rust/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
           compression-level: 0
       - uses: actions/upload-artifact@v7
