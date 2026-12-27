@@ -31,7 +31,7 @@ viewer does, and that adds no false rims along edges. The zoom in the corner is 
 below 100% the screen has too few pixels for the image, so small findings lose contrast. Enlarge the pane or zoom in.
 
 Scrolling shows every image in turn, one per screen refresh. It passes over images only when a very fast wheel
-is more than 15 images ahead.
+is more than 30 images ahead.
 
 ## Build and test
 

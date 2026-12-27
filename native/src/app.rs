@@ -135,7 +135,7 @@ struct Preview {
 
 /// Scrolling shows every image in turn, one per screen refresh. Only when more than this many are waiting
 /// does it take larger steps, so that the picture does not trail far behind a very fast wheel.
-const BACKLOG: usize = 15;
+const BACKLOG: usize = 30;
 
 /// Images still to scroll through.
 struct Pending {
