@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -21,6 +22,7 @@ ROOT_UID = "1.2.826.0.1.3680043.10.543.7"
 TOKEN = "t" * 64
 STUDIES = {}
 FAILING = set()
+PARTIAL = {}  # Study UID: images sent before the transfer fails
 
 
 def instance(study, series, number, storage=sop.CTImageStorage):
@@ -55,8 +57,8 @@ def get(event):
     study = event.identifier.StudyInstanceUID
     selected = STUDIES.get(study, [])
     yield len(selected)
-    for ds in selected:
-        if study in FAILING:
+    for sent, ds in enumerate(selected):
+        if study in FAILING or sent == PARTIAL.get(study):
             yield 0xC000, None
             return
         yield 0xFF00, ds
@@ -219,6 +221,61 @@ class GatewayTests(unittest.TestCase):
         snapshot = json.loads(self.call(f"/dicomweb/cache/{cache}/studies/{study}/progress?offset=0"))
         self.assertTrue(snapshot["finished"])
         self.assertEqual(len(snapshot["items"]), 3)
+
+    def open_progressively(self, study):
+        output = self.call("/api/retrieve", {"server": "demo", "temporary": True, "progressive": True,
+                                             "studies": [{"study": study, "patient": "DEMO"}]})
+        cache = json.loads(output.splitlines()[0])["preview"][0]["cache"]
+        return cache, json.loads(self.call(f"/dicomweb/cache/{cache}/studies/{study}/progress?offset=0"))
+
+    def image(self, study, cache, number):
+        return self.call(f"/dicomweb/cache/{cache}/studies/{study}/series/{study}.1/instances/{study}.1.{number}/file")
+
+    def test_failed_open_keeps_received_images_until_a_retry_succeeds(self):
+        study = ROOT_UID + ".9"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 6)]
+        PARTIAL[study] = 3
+        cache, snapshot = self.open_progressively(study)
+        self.assertTrue(snapshot["finished"] and snapshot["partial"], snapshot)
+        self.assertIn("0xC000", snapshot["error"])
+        self.assertEqual((len(snapshot["items"]), snapshot["received"], snapshot["server"]), (3, 3, "demo"))
+        self.assertGreater(len(self.image(study, cache, 3)), 512)
+        # The incomplete copy must not count as a saved study.
+        with self.assertRaises(urllib.error.HTTPError) as missing:
+            self.images(study, cache)
+        missing.exception.close()
+
+        # A retry that receives less does not lose what arrived before.
+        PARTIAL[study] = 1
+        _, snapshot = self.open_progressively(study)
+        self.assertEqual((snapshot["partial"], snapshot["received"]), (True, 3), snapshot)
+        self.assertGreater(len(self.image(study, cache, 3)), 512)
+
+        del PARTIAL[study]
+        _, snapshot = self.open_progressively(study)
+        self.assertEqual((snapshot["error"], snapshot["partial"], len(snapshot["items"])), (None, False, 5))
+        self.assertGreater(len(self.image(study, cache, 5)), 512)
+        self.assertEqual(list((self.folder / "session").rglob("incomplete-study")), [])
+
+    def test_failed_download_is_not_kept(self):
+        study = ROOT_UID + ".10"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 6)]
+        PARTIAL[study] = 3
+        final, _ = self.retrieve(study, False)
+        self.assertIn("0xC000", final["error"])
+        self.assertEqual(list((self.folder / "temp").rglob("incomplete-study")), [])
+
+    def test_transfer_errors_are_logged_without_patient_details(self):
+        study = ROOT_UID + ".11"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+        PARTIAL[study] = 2
+        self.open_progressively(study)
+        log = (self.folder / "data" / "transfer-errors.log").read_text(encoding="utf-8")
+        entry = json.loads(log.splitlines()[-1])
+        self.assertEqual(entry["protocol"], "C-GET")
+        self.assertIn("0xC000", entry["error"])
+        for private in (study, "SYNTHETIC", '"DEMO"'):
+            self.assertNotIn(private, log)
 
 
 if __name__ == "__main__":

@@ -89,9 +89,26 @@ impl GatewayState {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => failure = Some(message(error)),
             }
+            if let Err(error) = remove_partial_transfers(&session_cache.path().join(&entry.cache), &entry.study) {
+                failure = Some(message(error));
+            }
         }
         failure.map_or(Ok(()), Err)
     }
+}
+
+/// The gateway keeps the images of a failed transfer in a folder marked with the study.
+/// A transfer that is still running has no marker, so it is left alone.
+fn remove_partial_transfers(cache: &std::path::Path, study: &str) -> std::io::Result<()> {
+    let Ok(folders) = std::fs::read_dir(cache) else { return Ok(()) };
+    let mut result = Ok(());
+    for folder in folders.flatten().map(|entry| entry.path()) {
+        if std::fs::read_to_string(folder.join("incomplete-study")).is_ok_and(|marked| marked == study)
+            && let Err(error) = std::fs::remove_dir_all(&folder) {
+            result = Err(error);
+        }
+    }
+    result
 }
 
 pub fn message(error: impl std::fmt::Display) -> String {
@@ -256,5 +273,26 @@ fn start(app: &AppHandle, session_cache: &std::path::Path) -> Result<Gateway, St
             let _ = child.wait();
             Err("The bundled PACS gateway did not start.".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removes_only_the_closed_partial_study() {
+        let cache = tempfile::tempdir().unwrap();
+        for (folder, marker) in [("incoming-a", Some("1.2.3")), ("incoming-b", Some("1.2.34")), ("incoming-c", None)] {
+            std::fs::create_dir(cache.path().join(folder)).unwrap();
+            if let Some(marker) = marker {
+                std::fs::write(cache.path().join(folder).join("incomplete-study"), marker).unwrap();
+            }
+        }
+        remove_partial_transfers(cache.path(), "1.2.3").unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(cache.path()).unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["incoming-b", "incoming-c"]);
     }
 }

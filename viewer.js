@@ -1053,6 +1053,8 @@ function start() {
     text.textContent = label;
     heading.replaceChildren(seriesTreeIcon("folder"), text);
     heading.title = label;
+    heading.dataset.study = value(item, "0020000D");
+    markIncompleteHeading(heading);
   }
 
   async function importFiles(files, fresh = false) {
@@ -1421,12 +1423,101 @@ function start() {
     }
   }
 
-  async function browsePacsTransfer(entries, append) {
+  // Studies whose transfer failed after some images arrived. The gateway keeps those images.
+  const incompleteStudies = new Map();
+
+  function markIncompleteHeading(heading) {
+    heading.querySelector(".series-incomplete")?.remove();
+    if (!incompleteStudies.has(heading.dataset.study)) return;
+    const tag = document.createElement("small");
+    tag.className = "series-incomplete";
+    tag.textContent = "Incomplete";
+    heading.append(tag);
+  }
+
+  function showIncompleteStudies() {
+    const banner = byId("incomplete-studies");
+    banner.replaceChildren(...[...incompleteStudies].map(([study, details]) => {
+      const row = document.createElement("div");
+      const text = document.createElement("div");
+      const title = document.createElement("strong");
+      const reason = document.createElement("p");
+      const retry = document.createElement("button");
+      row.className = "incomplete-study";
+      const item = groups.find(items => value(items[0], "0020000D") === study)?.[0];
+      const label = incompleteStudies.size > 1 && item
+        ? [formatDate(value(item, "00080020")), value(item, "00081030")].filter(Boolean).join(" ") : "";
+      const amount = details.total > details.received
+        ? `${details.received} of ${details.total} images received` : "some images may be missing";
+      title.textContent = "Incomplete study" + (label ? " (" + label + ")" : "") + ": " + amount;
+      reason.textContent = details.retrying ? "Retrying the transfer…" : details.error;
+      retry.type = "button";
+      retry.textContent = "Retry";
+      // A second transfer would stop this window from following the first one.
+      retry.disabled = [...incompleteStudies.values()].some(other => other.retrying);
+      retry.onclick = () => retryIncompleteStudy(study);
+      text.append(title, reason);
+      row.append(text, retry);
+      return row;
+    }));
+    banner.hidden = !incompleteStudies.size;
+    seriesList.querySelectorAll(".series-study-heading").forEach(markIncompleteHeading);
+  }
+
+  async function retryIncompleteStudy(study) {
+    const details = incompleteStudies.get(study);
+    const item = groups.find(items => value(items[0], "0020000D") === study)?.[0];
+    if (!details || !item) return;
+    if (pacsTransfer) {
+      imageStatus.textContent = "Wait for the current transfer to finish, then retry.";
+      return;
+    }
+    details.retrying = true;
+    showIncompleteStudies();
+    try {
+      const response = await window.pacsmanDesktop.request("/api/retrieve", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ server: details.server, temporary: true, progressive: true,
+          studies: [{ study, patient: String(value(item, "00100020") || "") }] }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error || "The PACS transfer could not be retried.");
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending = "";
+      let following;
+      let failure;
+      for (;;) {
+        const { value: chunk, done } = await reader.read();
+        if (done) break;
+        const lines = (pending + chunk).split("\n");
+        pending = lines.pop();
+        for (const line of lines.filter(Boolean)) {
+          const event = JSON.parse(line);
+          if (event.error) failure = event.error;
+          if (event.preview && !following && !pacsTransfer && incompleteStudies.get(study) === details) {
+            following = browsePacsTransfer(event.preview, true, true);
+            following.catch(() => {}); // Reported below, once the transfer has ended.
+          }
+        }
+      }
+      await following;
+      if (incompleteStudies.get(study) === details) {
+        throw new Error(failure || "The retry did not finish. Try again.");
+      }
+    } catch (error) {
+      if (incompleteStudies.get(study) !== details) return;
+      details.error = error.message;
+      details.retrying = false;
+      showIncompleteStudies();
+    }
+  }
+
+  async function browsePacsTransfer(entries, append, retry = false) {
     const transfer = {};
     pacsTransfer = transfer;
     pacsLoadingStudies.clear();
     seriesArrivals.clear();
-    const existing = new Set(append ? groups.map(items => value(items[0], "0020000D")) : []);
+    // A retry adds the missing images to the study already on screen.
+    const existing = new Set(append && !retry ? groups.map(items => value(items[0], "0020000D")) : []);
     const states = entries.filter(({ study }) => !existing.has(study))
       .map(entry => ({ ...entry, offset: 0, finished: false }));
     for (const { study } of states) pacsLoadingStudies.add(study);
@@ -1444,7 +1535,8 @@ function start() {
         const checked = performance.now();
         const additions = new Map();
         let settled = false;
-        for (const { state, items, finished, error, reverse } of snapshots) {
+        const outcomes = [];
+        for (const { state, items, finished, error, reverse, partial, received, total, server } of snapshots) {
           if (reverse) reversePacsStudies.add(state.study);
           state.offset += items.length;
           state.finished = finished;
@@ -1452,7 +1544,7 @@ function start() {
             settled = true;
             pacsLoadingStudies.delete(state.study);
           }
-          if (error) transferError = error;
+          if (finished) outcomes.push({ study: state.study, error, partial, received, total, server });
           noteUnshownImages(items);
           for (const item of items.filter(isDisplayImage)) {
             cachedImageSources.set(item, state.cache);
@@ -1506,6 +1598,15 @@ function start() {
             prepareMpr();
           }
         }
+        for (const { study, error, partial, received, total, server } of outcomes) {
+          const previous = incompleteStudies.get(study);
+          if (!error) incompleteStudies.delete(study);
+          else if ((partial || previous) && groups.some(items => value(items[0], "0020000D") === study)) {
+            incompleteStudies.set(study, { error, server, received: Math.max(received, previous?.received ?? 0),
+              total: total ?? previous?.total });
+          } else transferError = error;
+        }
+        if (outcomes.length) showIncompleteStudies();
         imageStatus.textContent = transferError || "";
         updateSeriesProgress(checked);
         if (pacsLoadingStudies.size) await new Promise(resolve => setTimeout(resolve, 1000));
@@ -1650,6 +1751,8 @@ function start() {
       pacsLoadingStudies.clear();
       reversePacsStudies.clear();
     }
+    incompleteStudies.clear();
+    showIncompleteStudies();
     clearMprCache();
     for (const surface of surfaces) setEnhancement(surface, 0);
     measurements.clear();
