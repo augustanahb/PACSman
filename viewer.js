@@ -1860,31 +1860,23 @@ function start() {
     }
   }
 
-  const sourceImageOrderCache = new WeakMap();
+  const sourceImageRanksCache = new WeakMap();
 
-  function sourceImageOrder(items) {
-    if (sourceImageOrderCache.has(items)) return sourceImageOrderCache.get(items);
+  function sourceImageRanks(items) {
+    if (sourceImageRanksCache.has(items)) return sourceImageRanksCache.get(items);
     const instances = items.map(item => {
       const raw = String(value(item, "00200013")).trim();
       return /^[+-]?\d+$/.test(raw) ? Number(raw) : NaN;
     });
-    let order;
+    let ranks;
     if (instances.length && instances.every(Number.isSafeInteger) && new Set(instances).size === instances.length) {
       const sorted = instances.map((instance, index) => ({ instance, index }))
         .sort((a, b) => a.instance - b.instance);
-      const ranks = [];
+      ranks = [];
       sorted.forEach(({ index }, rank) => { ranks[index] = rank + 1; });
-      const increasing = ranks.every((rank, index) => rank === index + 1);
-      const decreasing = ranks.every((rank, index) => rank === ranks.length - index);
-      order = { ranks, first: sorted[0].index, direction: increasing ? 1 : decreasing ? -1 : 0 };
     }
-    sourceImageOrderCache.set(items, order);
-    return order;
-  }
-
-  function cranialSourceOrder(items) {
-    const first = items[0];
-    return first && value(first, "00080060") === "CT" && isCranialSeries(first) ? sourceImageOrder(items) : undefined;
+    sourceImageRanksCache.set(items, ranks);
+    return ranks;
   }
 
   function sourceSliceLabel(items, position) {
@@ -1897,29 +1889,20 @@ function start() {
       if (instance !== "") reference.push("Instance " + instance);
       reference.push(items.length + " received");
     } else {
-      const rank = sourceImageOrder(items)?.ranks[position];
+      const rank = sourceImageRanks(items)?.[position];
       reference.push((rank ? "Slice " + rank : "Stack slice " + (position + 1)) + " / " + items.length);
       if (instance !== "" && Number(instance) !== rank) reference.push("Instance " + instance);
     }
     return reference.join(" · ");
   }
 
-  // Keep volume indices in physical order. Map the input gesture at the pane
-  // boundary when a cranial source series has a verifiable instance order.
-  function sliceInputDirection(surface) {
-    const grid = gridPanes.get(surface.id);
-    if (grid ? grid.view !== "axial" || comparison?.byPane.get(grid)?.oblique : surface !== viewport || oblique) return -1;
-    const items = grid?.items ?? stackItems;
-    if (reversePacsStudies.has(value(items[0] ?? {}, "0020000D"))) return -1;
-    return cranialSourceOrder(items)?.direction || -1;
-  }
-
   function initialStackIndex(items, center = false) {
     const first = items[0] ?? {};
     const study = value(first, "0020000D");
     if (reversePacsStudies.has(study)) return items.length - 1;
-    const original = cranialSourceOrder(items);
-    if (original?.direction) return original.first;
+    if (value(first, "00080060") === "CT" && isCranialSeries(first) && axialPositionOrder(items)) {
+      return items.length - 1;
+    }
     if (pacsLoadingStudies.has(study)) return 0;
     return center || value(first, "00080060") === "MR" ? Math.floor(items.length / 2) : 0;
   }
@@ -1969,8 +1952,7 @@ function start() {
     localUrls = [];
     stackItems = items;
     if (pacsLoadingStudies.has(value(items[0], "0020000D")) && !saved) {
-      stackScrollDirection = reversePacsStudies.has(value(items[0], "0020000D")) ? -1
-        : cranialSourceOrder(items)?.direction || 1;
+      stackScrollDirection = reversePacsStudies.has(value(items[0], "0020000D")) || isCranialSeries(items[0]) ? -1 : 1;
     }
     stack = items.map(item => {
       if (desktopMemory) return desktopImageId(item);
@@ -3521,9 +3503,34 @@ function start() {
       .sort((a, b) => a.z - b.z).map(({ item }) => item);
   }
 
+  // Patient-space Z increases toward the head. Axial navigation can use it
+  // even for stacks whose spacing or gantry tilt rules out regular MPR.
+  function axialPositionOrder(items) {
+    if (items.length < 2) return null;
+    const orientation = items[0]["00200037"]?.Value?.map(Number) ?? [];
+    if (orientation.length !== 6 || !orientation.every(Number.isFinite)) return null;
+    const [rx, ry, , cx, cy] = orientation;
+    if (Math.abs(rx * cy - ry * cx) < .5) return null;
+    const slices = [];
+    for (const item of items) {
+      const axes = item["00200037"]?.Value;
+      const position = item["00200032"]?.Value;
+      if (axes?.length !== 6 || !orientation.every((axis, i) => Math.abs(axis - Number(axes[i])) < .001) ||
+          position?.length !== 3 || !position.every(coordinate => coordinate != null &&
+            String(coordinate).trim() && Number.isFinite(Number(coordinate)))) {
+        return null;
+      }
+      slices.push({ item, z: Number(position[2]) });
+    }
+    slices.sort((a, b) => a.z - b.z);
+    return slices.every(({ z }, i) => i === 0 || z - slices[i - 1].z > .001)
+      ? slices.map(({ item }) => item) : null;
+  }
+
   function orderSeries(group) {
     const source = axialGeometry(group);
-    const items = source?.items ?? group.slice().sort((a, b) =>
+    const spatial = source?.items ?? (value(group[0], "00080060") === "CT" ? axialPositionOrder(group) : null);
+    const items = spatial ?? group.slice().sort((a, b) =>
       Number(value(a, "00200013")) - Number(value(b, "00200013")) ||
       value(a, "00080018").localeCompare(value(b, "00080018")));
     const geometry = source && group.every(item => value(item, "00080060") === "CT") ? source : null;
@@ -5680,7 +5687,7 @@ function start() {
     surface.addEventListener("wheel", event => {
       if (!core.getImage(surface) || !event.deltaY) return;
       event.preventDefault();
-      const direction = sliceInputDirection(surface) * Math.sign(event.deltaY);
+      const direction = -Math.sign(event.deltaY);
       const paced = grid && comparison?.columns.length >= 3 && comparison.byPane.has(grid);
       wheel.wheelDelta = paced || !wheel.wheelFrame ? direction : wheel.wheelDelta + direction;
       if (wheel.wheelFrame) return;
@@ -5704,9 +5711,7 @@ function start() {
       if (!core.getImage(surface) || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
       event.preventDefault();
       selectSurface(surface);
-      const delta = event.key === "ArrowDown" ? sliceInputDirection(surface)
-        : event.key === "ArrowUp" ? -sliceInputDirection(surface) : event.key === "ArrowLeft" ? -1 : 1;
-      step(surface, delta);
+      step(surface, ["ArrowLeft", "ArrowDown"].includes(event.key) ? -1 : 1);
     });
     surface.addEventListener("pointerdown", event => {
       if (gridPanes.has(surface.id) && event.button === 0 && activeSurface !== surface) {
@@ -5831,7 +5836,7 @@ function start() {
           changeViewport(settings => { settings.rotation = (dragging.rotationStart + degrees + 720) % 360; }, surface);
         }
       } else if (dragging.mode === "scroll") {
-        dragging.remainder += dy * sliceInputDirection(surface);
+        dragging.remainder -= dy;
         const slices = Math.trunc(dragging.remainder / 8);
         if (slices) {
           dragging.remainder -= slices * 8;
