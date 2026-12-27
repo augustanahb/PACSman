@@ -11,6 +11,7 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
   let entries = [];
   let revision = 0;
   let busy = false;
+  const sliceCounts = new Intl.NumberFormat();
 
   async function jsonRequest(url, options) {
     const response = await desktop.request(url, options);
@@ -100,10 +101,13 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
     list.replaceChildren(...visible.map(entry => {
       const row = document.createElement("li");
       const button = document.createElement("button");
+      const caption = document.createElement("span");
       const title = document.createElement("strong");
       const detail = document.createElement("small");
+      caption.className = "other-study-caption";
       title.textContent = entry.title;
       detail.textContent = [entry.when, entry.modality].filter(Boolean).join(" · ");
+      caption.append(title, detail);
       button.title = entry.title;
       button.type = "button";
       button.setAttribute("aria-pressed", String(entry === selected));
@@ -129,7 +133,13 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
           context.show(null, button);
         }
       };
-      button.append(title, detail);
+      button.append(caption);
+      if (Number.isSafeInteger(entry.instances) && entry.instances > 0) {
+        const count = document.createElement("small");
+        count.className = "other-study-count";
+        count.textContent = sliceCounts.format(entry.instances) + (entry.instances === 1 ? " slice" : " slices");
+        button.append(count);
+      }
       row.append(button);
       return row;
     }));
@@ -169,6 +179,7 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
         .map(item => ({ study: studyField(item, "0020000D"), patient: id, server, when: studyDateTime(item),
           date: studyDate(item), modality: (item["00080061"]?.Value || []).join(", "),
           title: studyField(item, "00081030") || "DICOM study",
+          instances: Number(item.instances ?? studyField(item, "00201208")),
           name: studyField(item, "00100010")?.Alphabetic?.replaceAll("^", " ").trim() || "" }))
         .sort((a, b) => (b.when > a.when) - (b.when < a.when));
       paint();
