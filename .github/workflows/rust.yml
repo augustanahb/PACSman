@@ -3,7 +3,6 @@ name: Build PACSman Rust
 on:
   push:
     branches: [rust]
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -108,9 +107,31 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # A release happens when the version on rust is newer than the latest release.
+  version:
+    if: github.ref == 'refs/heads/rust'
+    runs-on: ubuntu-24.04
+    outputs:
+      new: ${{ steps.compare.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(node -p "require('./rust/tauri.conf.json').version")
+          latest=$(gh release view --json tagName --jq .tagName)
+          from=${latest#v}
+          if [ "$from" != "$version" ] && [ "$(printf '%s\n%s\n' "$from" "$version" | sort -V | tail -1)" = "$version" ]; then
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: package
+    if: needs.version.outputs.new == 'true'
+    needs: [version, package]
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -126,9 +147,7 @@ jobs:
           persist-credentials: false
       - name: Collect the build and the previous release
         run: |
-          version=${GITHUB_REF_NAME#v}
-          built=$(node -p "require('./rust/tauri.conf.json').version")
-          [ "$version" = "$built" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $built."; exit 1; }
+          version=$(node -p "require('./rust/tauri.conf.json').version")
           previous=$(gh release view --json tagName --jq .tagName)
           from=${previous#v}
           [ "$from" != "$version" ] && [ "$(printf '%s\n%s\n' "$from" "$version" | sort -V | tail -1)" = "$version" ] ||
@@ -151,5 +170,5 @@ jobs:
           node rust/verify-update.mjs release
       - name: Publish the release
         run: |
-          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --latest --title "PACSman $VERSION" --generate-notes \
+          gh release create "v$VERSION" release/* --target "$GITHUB_SHA" --latest --title "PACSman $VERSION" --generate-notes \
             --notes "The MP4 encoder includes FFmpeg 7.1. Its source and license texts are available in the source archive below."
