@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/png" href="./desktop/icons/pacsman.png">
-<link rel="stylesheet" href="./style.css?v=0.2.33">
+<link rel="stylesheet" href="./style.css?v=series-sidebar">
 <script defer src="./core.js"></script>
 <script defer src="./parser.js"></script>
 <script defer src="./loader.js"></script>
@@ -16,7 +16,7 @@
 <script defer src="./viewer-preferences.js?v=0.2.14"></script>
 <script defer src="./viewer-performance.js"></script>
 <script defer src="./slice-renderer.js"></script>
-<script defer src="./viewer.js?v=full-resolution"></script>
+<script defer src="./viewer.js?v=series-sidebar"></script>
 <script defer src="./reference.js?v=reference-folders"></script>
 </head>
 <body>
@@ -274,8 +274,24 @@
   <summary>Other Studies</summary>
   <ul></ul>
 </details>
+<div class="series-list-heading">
+  <h2 id="series-title">Series</h2>
+  <div class="series-view-controls" role="group" aria-label="Series view">
+    <button id="series-view-list" type="button" aria-label="List view" title="List view" aria-pressed="true" aria-controls="series-panel">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h1M4 12h1M4 18h1"/></svg>
+    </button>
+    <button id="series-view-thumbnails" type="button" aria-label="Thumbnails view" title="Thumbnails view" aria-pressed="false" aria-controls="series-panel">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m4 16 5-5 4 4 3-3 4 4"/><circle cx="16" cy="8" r="1"/></svg>
+    </button>
+    <button id="series-disclosure" type="button" aria-label="Collapse series" title="Collapse series" aria-expanded="true" aria-controls="series-panel">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+  </div>
+</div>
+<div id="series-panel" data-series-view="list" aria-labelledby="series-title">
 <ul id="series-list" aria-label="DICOM series"></ul>
 <select id="series" hidden></select>
+</div>
 </div>
 <div id="sidebar-transfers" hidden>
 <button type="button" id="sidebar-transfer" class="sidebar-transfer" aria-label="Open Downloads" title="Open Downloads">

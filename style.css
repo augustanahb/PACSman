@@ -245,6 +245,33 @@ header { position: relative; z-index: 5; }
 .study-details summary { color: var(--muted); font-size: 10px; cursor: pointer; }
 .study-details dl { margin-top: .35rem; font-size: 11px; }
 .series-sidebar-content { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.series-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 0; margin-bottom: 3px; }
+.series-list-heading h2 { margin: 0; padding-left: 2px; font-size: 11px; font-weight: 650; }
+.series-view-controls { display: flex; gap: 3px; }
+.series-view-controls button { display: grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; color: var(--muted); }
+.series-view-controls button[aria-pressed="true"] { color: var(--text); border-color: #57726a; background: #262b29; }
+.series-view-controls svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+#series-disclosure[aria-expanded="true"] svg { transform: rotate(180deg); }
+#series-panel[data-series-view="list"] #series-list { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+#series-panel[data-series-view="list"] .series-import-list { gap: 1px; }
+#series-panel[data-series-view="list"] :is(#series-list button, .series-import-row > button) {
+  grid-template-columns: 4ch minmax(0, 1fr);
+  gap: 5px;
+  min-height: 24px;
+  padding: 3px 4px;
+}
+#series-panel[data-series-view="list"] :is(#series-list button, .series-import-row > button)::before {
+  content: attr(data-series-number);
+  align-self: start;
+  padding-top: 1px;
+  color: var(--muted);
+  font-size: 10px;
+}
+#series-panel[data-series-view="list"] .series-thumb { display: none; }
+#series-panel[data-series-view="list"] :is(#series-list, .series-import-list) button > div { min-width: 0; }
+#series-panel[data-series-view="list"] :is(#series-list, .series-import-list) button strong,
+.series-study-heading { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#series-panel[data-series-view="list"] :is(#series-list, .series-import-list) button:not(:has(progress:not([hidden]))) > div > span { display: none; }
 #other-studies { margin-bottom: 6px; }
 #other-studies summary { margin: 4px 0; font-size: 11px; font-weight: 600; cursor: pointer; }
 #worklist-menu { background: #202c29; border-color: #415a53; }
@@ -285,7 +312,7 @@ header { position: relative; z-index: 5; }
 
 /* PACS server picker and settings dialog */
 .worklist-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: .55rem; }
-.series-study-heading { grid-column: 1 / -1; padding: 6px 4px; border-top: 1px solid var(--line); font-size: 11px; }
+.series-study-heading { grid-column: 1 / -1; padding: 5px 4px; border-top: 1px solid var(--line); font-size: 11px; font-weight: 600; }
 .worklist-heading h2 { margin: 0; }
 .worklist-heading button { display: grid; place-items: center; width: 30px; min-height: 28px; padding: 0; }
 .worklist-heading button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }

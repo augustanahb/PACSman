@@ -749,6 +749,33 @@ function start() {
   const downloadsMenu = byId("downloads-menu");
 
   const seriesList = byId("series-list");
+  const seriesPanel = byId("series-panel");
+  const seriesListView = byId("series-view-list");
+  const seriesThumbnailsView = byId("series-view-thumbnails");
+  const seriesDisclosure = byId("series-disclosure");
+  const seriesViewPreference = "pacsman.series-sidebar-view";
+
+  function setSeriesView(view) {
+    const list = view !== "thumbnails";
+    seriesPanel.dataset.seriesView = list ? "list" : "thumbnails";
+    seriesListView.setAttribute("aria-pressed", String(list));
+    seriesThumbnailsView.setAttribute("aria-pressed", String(!list));
+  }
+
+  try { setSeriesView(localStorage.getItem(seriesViewPreference)); } catch {}
+  seriesListView.onclick = () => chooseSeriesView("list");
+  seriesThumbnailsView.onclick = () => chooseSeriesView("thumbnails");
+  function chooseSeriesView(view) {
+    setSeriesView(view);
+    try { localStorage.setItem(seriesViewPreference, view); } catch {}
+  }
+  seriesDisclosure.onclick = () => {
+    seriesPanel.hidden = !seriesPanel.hidden;
+    seriesDisclosure.setAttribute("aria-expanded", String(!seriesPanel.hidden));
+    const label = seriesPanel.hidden ? "Expand series" : "Collapse series";
+    seriesDisclosure.setAttribute("aria-label", label);
+    seriesDisclosure.title = label;
+  };
   const otherStudies = window.pacsmanDesktop?.managedDownloads && typeof createOtherStudies === "function"
     ? createOtherStudies(window.pacsmanDesktop, text => { imageStatus.textContent = text; },
       showSidebarTransfer, monitorDownloads) : null;
@@ -920,6 +947,21 @@ function start() {
     importFiles(droppedFiles(event.dataTransfer), true);
   });
 
+  const seriesDateFormat = new Intl.DateTimeFormat("en-US", {
+    month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
+  });
+
+  function fillSeriesStudyHeading(heading, item) {
+    heading.className = "series-study-heading";
+    const isoDate = formatDate(value(item, "00080020"));
+    const date = new Date(isoDate + "T00:00:00Z");
+    const dateLabel = Number.isFinite(date.getTime()) && date.toISOString().startsWith(isoDate + "T")
+      ? seriesDateFormat.format(date) : "Unknown date";
+    const title = value(item, "00081030") || "Untitled study";
+    heading.textContent = dateLabel + " - " + title;
+    heading.title = heading.textContent;
+  }
+
   async function importFiles(files, fresh = false) {
     if (importing) return;
     cancelCachedOpen();
@@ -975,20 +1017,16 @@ function start() {
 
     function studyRows(patient, item) {
       const uid = value(item, "0020000D");
-      let study = patient.studies.get(uid);
-      if (study) return study.rows;
+      const existingRows = patient.studies.get(uid);
+      if (existingRows) return existingRows;
       const group = document.createElement("li");
       const heading = document.createElement("div");
-      heading.className = "series-study-heading";
-      heading.textContent = [formatDate(value(item, "00080020")), value(item, "00081030")]
-        .filter(Boolean).join(" · ") || "Study details unavailable";
+      fillSeriesStudyHeading(heading, item);
       const rows = document.createElement("ul");
       rows.className = "series-import-list";
       group.append(heading, rows);
       patient.list.append(group);
-      study = { heading, rows };
-      patient.studies.set(uid, study);
-      for (const entry of patient.studies.values()) entry.heading.hidden = patient.studies.size === 1;
+      patient.studies.set(uid, rows);
       return rows;
     }
 
@@ -1039,6 +1077,7 @@ function start() {
         caption.append(title, count, bar);
         const button = document.createElement("button");
         button.type = "button";
+        button.dataset.seriesNumber = number;
         button.disabled = true;
         button.append(preview, caption);
         button.onclick = event => browseImportedSeries(key, event);
@@ -1662,9 +1701,11 @@ function start() {
       thumb.setAttribute("aria-hidden", "true");
       title.textContent = option.textContent;
       const numberLabel = value(items[0], "00200011");
+      button.dataset.seriesNumber = numberLabel;
       detail.textContent = [value(items[0], "00080060"), numberLabel === "" ? "" : "S" + numberLabel,
         items.length + (items.length === 1 ? " image" : " images")].filter(Boolean).join(" · ");
       caption.append(title, detail);
+      button.title = [title.textContent, detail.textContent].filter(Boolean).join(" · ");
       const expected = Number(value(item, "00201209"));
       if (pacsLoadingStudies.has(uid) && !(expected > 0 && items.length >= expected)) {
         const bar = document.createElement("progress");
@@ -1705,13 +1746,9 @@ function start() {
         seriesList.append(row);
       }
       for (const { item, rows } of patient.studies.values()) {
-        if (patient.studies.size > 1) {
-          const heading = document.createElement("li");
-          heading.className = "series-study-heading";
-          heading.textContent = [formatDate(value(item, "00080020")), value(item, "00081030")]
-            .filter(Boolean).join(" · ") || "Study details unavailable";
-          seriesList.append(heading);
-        }
+        const heading = document.createElement("li");
+        fillSeriesStudyHeading(heading, item);
+        seriesList.append(heading);
         seriesList.append(...rows);
       }
     }
