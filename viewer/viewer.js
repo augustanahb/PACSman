@@ -2114,7 +2114,7 @@ function start() {
       if (!current()) break;
       const moving = await boneMask(column.states[0], current, regional);
       if (!current()) break;
-      const worker = new Worker(new URL("./registration-worker.js?v=align-position", document.baseURI));
+      const worker = new Worker(new URL("./viewer/registration-worker.js?v=align-position", document.baseURI));
       job.worker = worker;
       try {
         const transform = await new Promise((resolve, reject) => {
