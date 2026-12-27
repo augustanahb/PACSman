@@ -391,7 +391,7 @@ function start() {
     };
     setInterval(() => {
       const consolePanel = byId("performance-console");
-      if (!consolePanel.open || byId("viewer-settings").hidden) return;
+      if (!consolePanel.open || !byId("viewer-settings").open) return;
       const lines = byId("performance-console-lines");
       const text = performanceEvents().slice(-18).map(({atMs, event, ...fields}) =>
         `${atMs.toFixed(1)}  ${event}  ${JSON.stringify(fields)}`).join("\n");
@@ -692,8 +692,8 @@ function start() {
         }
         const profileLabel = tier[0].toUpperCase() + tier.slice(1);
         byId("performance-tier-status").textContent = profileLabel + (pressure ? " · memory pressure" : "");
-        const label = byId("performance-tier-status");
-        label.title = [adapter?.name || graphicsProbe.renderer, Math.round(hardware.totalBytes / (1024 * mib)) + " GB RAM",
+        byId("performance-in-use").hidden = false;
+        byId("performance-hardware").textContent = [adapter?.name || graphicsProbe.renderer, Math.round(hardware.totalBytes / (1024 * mib)) + " GB RAM",
           hardware.logicalCores + " logical cores", adapter?.dedicatedBytes ? Math.round(adapter.dedicatedBytes / mib) + " MiB dedicated VRAM" : ""]
           .filter(Boolean).join(" · ");
         const profileKey = [tier, requested, ram, gpu, pressure].join("/");
@@ -6044,94 +6044,87 @@ function start() {
 
   const settings = byId("viewer-settings");
   const settingsButton = byId("open-viewer-settings");
-  const settingsForm = settings.querySelector("form");
   const settingsError = settings.querySelector(".settings-error");
   const version = document.querySelector('meta[name="pacsman-version"]')?.content;
-  if (version) {
-    byId("settings-version").textContent = `v${version}`;
-    byId("settings-version").hidden = false;
+  const settingsNav = settings.querySelector(".settings-nav");
+  const preferenceFields = [...settings.querySelectorAll("[name]")].filter(field => field.name in preferences);
+  const settingsSection = name => settingsNav.querySelector(`[data-section="${name}"]`);
+
+  function showSettingsError(error) {
+    settingsError.textContent = error?.message ?? "";
+    settingsError.hidden = !error;
   }
+
+  function showSettingsSection(name) {
+    showSettingsError();
+    for (const button of settingsNav.querySelectorAll("button")) {
+      if (button.dataset.section === name) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    }
+    for (const section of settings.querySelectorAll(".settings-content > section")) {
+      section.hidden = section.dataset.section !== name;
+    }
+    if (name === "downloads") void updateDownloadLocation();
+    if (name === "pacs") void window.pacsSettings.show();
+  }
+
+  if (version) {
+    byId("settings-version").textContent = version;
+    settingsSection("updates").hidden = false;
+  }
+  if (window.pacsSettings) settingsSection("pacs").hidden = false;
   if (window.pacsmanDesktop?.portableUpdate) {
-    byId("portable-update-settings").hidden = false;
+    settingsSection("updates").hidden = false;
+    byId("update-buttons").hidden = byId("full-download").hidden = false;
     const status = byId("portable-update-status");
     const notice = byId("update-notice");
     const noticeStatus = byId("update-notice-status");
-    const now = byId("update-now");
-    const later = byId("update-later");
-    const check = document.createElement("button");
+    const noticeActions = notice.querySelector(".update-notice-actions");
+    const now = byId("settings-update-now");
+    const check = byId("check-update");
     let updating = false;
-    let dismissTimer;
-    function stopDismiss() {
-      clearTimeout(dismissTimer);
-      notice.classList.remove("is-fading");
-    }
     async function applyUpdate() {
       if (updating) return;
-      updating = now.disabled = later.disabled = true;
-      status.textContent = noticeStatus.textContent = "Downloading the signed update. PACSman will restart when it is ready.";
+      updating = now.disabled = check.disabled = noticeActions.hidden = true;
+      status.textContent = noticeStatus.textContent = "Downloading update...";
       try {
         await window.pacsmanDesktop.portableUpdate(false);
       } catch (error) {
         status.textContent = noticeStatus.textContent = error.message;
+        // Report the failure even if the notice was closed during the download.
+        notice.hidden = settings.open;
       } finally {
-        updating = now.disabled = later.disabled = false;
+        updating = now.disabled = check.disabled = noticeActions.hidden = false;
       }
     }
     async function checkForUpdate(manual = false) {
       if (check.disabled || updating) return;
-      stopDismiss();
       check.disabled = true;
-      if (manual) {
-        noticeStatus.textContent = "Checking for updates…";
-        now.hidden = true;
-        later.textContent = "Dismiss";
-        notice.hidden = false;
-      }
+      if (manual) status.textContent = "Checking for updates…";
       try {
         const available = await window.pacsmanDesktop.checkUpdate();
         if (updating) return;
         if (available) {
           noticeStatus.textContent = status.textContent = `PACSman ${available} is available.`;
-          settingsButton.setAttribute("data-update-available", "");
+          for (const button of [settingsButton, settingsSection("updates")]) button.setAttribute("data-update-available", "");
           settingsButton.setAttribute("aria-label", "Settings, update available");
           now.hidden = false;
-          later.textContent = "Update later";
-          notice.hidden = false;
+          if (!manual) notice.hidden = false;
         } else if (manual) {
-          noticeStatus.textContent = "PACSman is up to date.";
-          dismissTimer = setTimeout(() => {
-            notice.classList.add("is-fading");
-            dismissTimer = setTimeout(() => {
-              notice.hidden = true;
-              stopDismiss();
-            }, 220);
-          }, 2200);
+          status.textContent = "PACSman is up to date.";
         }
       } catch (error) {
-        if (manual) noticeStatus.textContent = error.message;
+        if (manual) status.textContent = error.message;
       } finally {
-        check.disabled = false;
+        check.disabled = updating;
       }
     }
-    now.onclick = applyUpdate;
-    later.onclick = () => {
-      stopDismiss();
-      notice.hidden = true;
-    };
-    if (version && window.pacsmanDesktop.checkUpdate) {
-      check.id = "settings-version";
-      check.type = "button";
-      check.textContent = `v${version}`;
-      check.title = "Check for updates";
-      check.setAttribute("aria-label", `Version ${version}. Check for updates`);
-      check.onclick = () => checkForUpdate(true);
-      byId("settings-version").replaceWith(check);
-      void checkForUpdate();
-    }
-    byId("download-full-exe").onclick = () => window.pacsmanDesktop.portableUpdate(true)
-      .catch(error => { status.textContent = error.message; });
+    byId("update-now").onclick = now.onclick = applyUpdate;
+    byId("update-later").onclick = byId("update-notice-close").onclick = () => { notice.hidden = true; };
+    check.onclick = () => checkForUpdate(true);
+    void checkForUpdate();
+    byId("download-full-exe").onclick = () => window.pacsmanDesktop.portableUpdate(true).catch(showSettingsError);
   }
-  const downloadLocationSettings = byId("download-location-settings");
   const downloadLocationPath = byId("download-location-path");
   const chooseDownloadLocation = byId("choose-download-location");
   const resetDownloadLocation = byId("reset-download-location");
@@ -6142,7 +6135,7 @@ function start() {
     if (downloadLocationBusy) return;
     downloadLocationBusy = true;
     chooseDownloadLocation.disabled = resetDownloadLocation.disabled = true;
-    settingsError.hidden = true;
+    showSettingsError();
     try {
       const location = change === undefined ? await json("/api/download-location")
         : await window.pacsmanDesktop.setDownloadLocation(change === "reset");
@@ -6151,8 +6144,7 @@ function start() {
         downloadLocationCustom = location.custom;
       }
     } catch (error) {
-      settingsError.textContent = error.message;
-      settingsError.hidden = false;
+      showSettingsError(error);
     } finally {
       downloadLocationBusy = false;
       chooseDownloadLocation.disabled = false;
@@ -6161,21 +6153,15 @@ function start() {
   }
 
   if (window.pacsmanDesktop?.setDownloadLocation) {
-    downloadLocationSettings.hidden = false;
-    downloadLocationSettings.addEventListener("toggle", () => {
-      if (downloadLocationSettings.open) void updateDownloadLocation();
-    });
+    settingsSection("downloads").hidden = false;
     chooseDownloadLocation.onclick = () => updateDownloadLocation("choose");
     resetDownloadLocation.onclick = () => updateDownloadLocation("reset");
   }
   window.pacsmanDesktop?.risExtension?.().then(folder => {
     if (!folder) return;
-    byId("ris-extension-settings").hidden = false;
+    settingsSection("ris").hidden = false;
     byId("ris-extension-path").textContent = folder;
-    const act = action => action().catch(error => {
-      settingsError.textContent = error.message;
-      settingsError.hidden = false;
-    });
+    const act = action => action().catch(showSettingsError);
     byId("copy-ris-extension").onclick = event => act(async () => {
       await navigator.clipboard.writeText(folder);
       event.target.textContent = "Copied";
@@ -6183,10 +6169,9 @@ function start() {
     byId("show-ris-extension").onclick = () => act(() => window.pacsmanDesktop.risExtension(true));
   }).catch(console.error);
   const detectPerformance = byId("auto-detect-performance");
-  detectPerformance.hidden = !desktopMemory;
   detectPerformance.onclick = async () => {
     detectPerformance.disabled = true;
-    settingsError.hidden = true;
+    showSettingsError();
     try {
       await budgetRequest;
       graphicsProbe = undefined;
@@ -6195,48 +6180,47 @@ function start() {
       try {
         if (!await refreshCacheBudget()) throw new Error("Hardware detection is unavailable.");
         viewerPreferences.save(preferences);
-        settingsForm.elements.namedItem("performanceTier").value = "auto";
+        fillPreferences();
       } catch (error) {
         preferences = previous;
         await refreshCacheBudget();
         throw error;
       }
     } catch (error) {
-      settingsError.textContent = error.message;
-      settingsError.hidden = false;
+      showSettingsError(error);
     } finally {
       detectPerformance.disabled = false;
     }
   };
 
-  function positionSettings() {
-    const header = settingsButton.closest("header");
-    settings.style.setProperty("--settings-top", header.getBoundingClientRect().bottom + 4 + "px");
+  function fillPreferences() {
+    for (const field of preferenceFields) {
+      if (field.type === "checkbox") field.checked = preferences[field.name];
+      else field.value = preferences[field.name];
+    }
   }
 
-  function closeSettings(focus = false) {
-    settings.hidden = true;
-    settingsButton.setAttribute("aria-expanded", "false");
-    if (focus) settingsButton.focus();
+  // Unsaved PACS changes keep the screen open. Every other setting applies as it is changed.
+  function closeSettings() {
+    if (window.pacsSettings?.unsaved()) {
+      showSettingsSection("pacs");
+      window.pacsSettings.remind();
+    } else settings.close();
   }
 
   settingsButton.onclick = () => {
-    if (!settings.hidden) { closeSettings(); return; }
-    for (const [name, value] of Object.entries(preferences)) {
-      const field = settingsForm.elements.namedItem(name);
-      if (!field) continue;
-      if (typeof value === "boolean") field.checked = value;
-      else field.value = value;
-    }
-    settingsError.hidden = true;
-    positionSettings();
-    settings.hidden = false;
-    settingsButton.setAttribute("aria-expanded", "true");
-    settingsForm.querySelector("summary").focus({preventScroll: true});
+    fillPreferences();
+    showSettingsSection(settingsNav.querySelector("[aria-current]").dataset.section);
+    settings.showModal();
+    settingsNav.querySelector("[aria-current]").focus();
+  };
+  settingsNav.onclick = event => {
+    const button = event.target.closest("button");
+    if (button) showSettingsSection(button.dataset.section);
   };
   byId("enable-performance-log").onclick = event => {
     enablePerformanceLogging();
-    event.currentTarget.textContent = "Recording performance";
+    event.currentTarget.textContent = "Recording";
     event.currentTarget.disabled = true;
     void refreshCacheBudget();
   };
@@ -6257,38 +6241,37 @@ function start() {
     }
     setTimeout(() => { button.textContent = "Copy log"; }, 2000);
   };
-  settingsForm.querySelector("[data-cancel]").onclick = () => closeSettings(true);
+  byId("viewer-settings-close").onclick = closeSettings;
   settings.addEventListener("keydown", event => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeSettings(true);
-    }
-  });
-  document.addEventListener("pointerdown", event => {
-    if (!settings.hidden && !settings.contains(event.target) && !settingsButton.contains(event.target)) closeSettings();
-  });
-  window.addEventListener("resize", () => { if (!settings.hidden) positionSettings(); });
-  settingsForm.onsubmit = event => {
+    if (event.key !== "Escape") return;
     event.preventDefault();
-    const data = new FormData(settingsForm);
-    const next = {
-      layout: data.get("layout"), exportFormat: data.get("exportFormat"), performanceTier: data.get("performanceTier"),
-      crosshair: data.has("crosshair"), annotations: data.has("annotations"),
-    };
+    event.stopPropagation();
+    closeSettings();
+  });
+  settings.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeSettings();
+  });
+  settings.addEventListener("pointerdown", event => {
+    if (event.target === settings) closeSettings();
+  });
+  settings.addEventListener("change", event => {
+    const field = event.target;
+    if (!preferenceFields.includes(field)) return;
+    const next = { ...preferences, [field.name]: field.type === "checkbox" ? field.checked : field.value };
+    showSettingsError();
     try {
       viewerPreferences.save(next);
     } catch {
-      settingsError.textContent = "Could not save settings on this device.";
-      settingsError.hidden = false;
+      fillPreferences();
+      showSettingsError(new Error("Could not save settings on this device."));
       return;
     }
     preferences = next;
-    void refreshCacheBudget();
-    annotationToggle.setAttribute("aria-pressed", next.annotations);
-    if (crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
-    closeSettings(true);
-  };
+    if (field.name === "performanceTier") void refreshCacheBudget();
+    if (field.name === "annotations") annotationToggle.setAttribute("aria-pressed", next.annotations);
+    if (field.name === "crosshair" && crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
+  });
   function setTool(tool) {
     if (tool === "measure" && activeTool !== "measure") toolBeforeRuler = activeTool;
     activeTool = tool;

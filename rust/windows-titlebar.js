@@ -13,7 +13,6 @@ if (window.pacsmanWindowsTitlebar || document.documentElement.classList.contains
       button.title = "Download";
     }
   }
-  settings.querySelector("svg").innerHTML = '<circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/>';
   references.append(settings);
   header.append(references);
 

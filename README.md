@@ -36,7 +36,7 @@ The release executable is `rust/target/release/pacsman-rust.exe`. If Python is c
 
 ## Search and Downloads
 
-Open **Search**, then use the settings cog to enter the PACS host, port, remote AE Title, workstation AE Title, and retrieval protocol. Use **Verify** to test the connection. C-MOVE requires a return destination registered on the PACS for this workstation and an available listener port. The app stores its own settings and cache. **Downloads** reopens cached studies and manages that cache.
+Open **Settings > PACS connection**, or use the cog in **Search**, to enter the PACS host, port, remote AE Title, workstation AE Title, and retrieval protocol. Use **Verify** to test the connection. C-MOVE requires a return destination registered on the PACS for this workstation and an available listener port. The app stores its own settings and cache. **Downloads** reopens cached studies and manages that cache.
 
 ## Open a study from the RIS
 
