@@ -179,9 +179,11 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
         .map(item => ({ study: studyField(item, "0020000D"), patient: id, server, when: studyDateTime(item),
           date: studyDate(item), modality: (item["00080061"]?.Value || []).join(", "),
           title: studyField(item, "00081030") || "DICOM study",
-          instances: Number(item.instances ?? studyField(item, "00201208")),
+          instances: Number(String(item.instances ?? studyField(item, "00201208")) || NaN),
           name: studyField(item, "00100010")?.Alphabetic?.replaceAll("^", " ").trim() || "" }))
         .sort((a, b) => (b.when > a.when) - (b.when < a.when));
+      // Hide studies the PACS reports as empty. A missing count is unknown, so those stay.
+      entries = entries.filter(entry => entry.instances !== 0);
       paint();
     } catch {
       if (ticket === revision) patientId = undefined;
