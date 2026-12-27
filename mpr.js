@@ -241,6 +241,10 @@ function mprImage(volume, plane, position) {
   const slope = Math.max(.001, (max - min) / 65535);
   const upper = Math.min(65535, Math.round((max - min) / slope));
   const data = new Uint16Array(width * depth);
+  // One row of the cut is a straight walk through a source slice.
+  const flipped = axes[coronal ? 0 : 4] < 0;
+  const stride = (coronal ? 1 : cols) * (flipped ? -1 : 1);
+  const start = (coronal ? position * cols : position) + (flipped ? (width - 1) * -stride : 0);
   for (let row = 0; row < depth; row++) {
     const source = slices[depth - 1 - row];
     if (!source) {
@@ -249,10 +253,10 @@ function mprImage(volume, plane, position) {
     }
     const gain = source.slope / slope;
     const offset = (source.intercept - min) / slope;
-    for (let col = 0; col < width; col++) {
-      const x = coronal ? (axes[0] > 0 ? col : cols - 1 - col) : position;
-      const y = coronal ? position : (axes[4] > 0 ? col : rows - 1 - col);
-      data[row * width + col] = Math.max(0, Math.min(65535, Math.round(source.pixels[y * cols + x] * gain + offset)));
+    const pixels = source.pixels;
+    for (let at = start, out = row * width, end = out + width; out < end; out++, at += stride) {
+      const encoded = Math.round(pixels[at] * gain + offset);
+      data[out] = encoded < 0 ? 0 : encoded > 65535 ? 65535 : encoded;
     }
   }
   const image = {
@@ -308,18 +312,22 @@ function obliqueMprImage(volume, frame, plane, revision, preview = false, mode =
 }
 
 // The same drawing split into small steps, so a heavy slab need not hold up input.
-function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = "slice", thickness = 0) {
+function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = "slice", thickness = 0, previewSamples = Infinity) {
   const { slices, min, max, reference, geometry, depth } = volume;
   const { rows, cols, spacing, dz } = geometry;
   const { h, v, x, y, sx, sy, width: nativeWidth, height: nativeHeight } = frame.views[plane];
+  const steps = [spacing[1], spacing[0], dz];
+  const normal = frame.views[plane].n.map((value, i) => value / steps[i]);
+  const count = mode === "slice" ? 1 : Math.max(1, Math.min(31, Math.round(thickness * Math.hypot(...normal))));
+  // Slow computers move a coarser image. The full resolution returns when the drag ends.
+  const previewPixels = Math.max(70000, Math.min(168000, previewSamples / count));
   const factor = preview
-    ? Math.max(1, Math.max(nativeWidth, nativeHeight) / 768, Math.sqrt(nativeWidth * nativeHeight / 168000))
+    ? Math.max(1, Math.max(nativeWidth, nativeHeight) / 768, Math.sqrt(nativeWidth * nativeHeight / previewPixels))
     : 1;
   const width = Math.max(1, Math.round(nativeWidth / factor));
   const height = Math.max(1, Math.round(nativeHeight / factor));
   const offsetX = (nativeWidth - width * factor) / 2;
   const offsetY = (nativeHeight - height * factor) / 2;
-  const steps = [spacing[1], spacing[0], dz];
   const origin = frame.pivot.map((value, i) => (value + h[i] * (offsetX - x) * sx + v[i] * (offsetY - y) * sy) / steps[i]);
   const dx = h.map((value, i) => value * sx * factor / steps[i]);
   const dy = v.map((value, i) => value * sy * factor / steps[i]);
@@ -327,8 +335,6 @@ function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = 
   const slope = Math.max(.001, (max - min) / 65535);
   const upper = Math.min(65535, Math.round((max - min) / slope));
   if (reference.invert) data.fill(upper);
-  const normal = frame.views[plane].n.map((value, i) => value / steps[i]);
-  const count = mode === "slice" ? 1 : Math.max(1, Math.min(31, Math.round(thickness * Math.hypot(...normal))));
   const [dxu, dxv, dxw] = dx, [dyu, dyv, dyw] = dy;
   const maxU = cols - 1, maxV = rows - 1, maxW = depth - 1;
   // Plain arrays per slice keep the pixel loop free of property lookups.

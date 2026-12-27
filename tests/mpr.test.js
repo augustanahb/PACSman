@@ -120,6 +120,38 @@ test("rotated MIP, MinIP and slices match a plain per-voxel projection", () => {
   }
 });
 
+test("coronal and sagittal cuts match the source voxels", () => {
+  for (const axes of [[1, 0, 0, 0, 1, 0], [-1, 0, 0, 0, -1, 0]]) {
+    const source = { ...volume(axes), complete: true };
+    for (const plane of ["coronal", "sagittal"]) {
+      const image = context.mprImage(source, plane, 7);
+      const pixels = image.getPixelData();
+      for (let row = 0; row < depth; row++) {
+        for (let col = 0; col < image.width; col++) {
+          const x = plane === "coronal" ? (axes[0] < 0 ? cols - 1 - col : col) : 7;
+          const y = plane === "coronal" ? 7 : (axes[4] < 0 ? rows - 1 - col : col);
+          const slice = source.slices[depth - 1 - row];
+          const expected = slice.pixels[y * cols + x] * slice.slope + slice.intercept;
+          const shown = pixels[row * image.width + col] * image.slope + image.intercept;
+          assert.ok(Math.abs(shown - expected) <= image.slope, `${plane} ${row},${col}: ${shown} vs ${expected}`);
+        }
+      }
+    }
+  }
+});
+
+test("a slow computer drags a coarser rotated image and still finishes at full resolution", () => {
+  const large = { ...volume([1, 0, 0, 0, 1, 0]), geometry: { cols: 512, rows: 512, spacing: [0.7, 0.8], axes: [1, 0, 0, 0, 1, 0], dz: 1.3 } };
+  const frame = context.makeObliqueMpr(large, { x: 256, y: 256, z: 5 });
+  const size = (preview, samples) => {
+    const { width, height } = context.planObliqueMpr(large, frame, "axial", 1, preview, "mip", 6, samples).image();
+    return width * height;
+  };
+  assert.ok(Math.abs(size(true, Infinity) - 168000) < 1000);
+  assert.ok(Math.abs(size(true, 1) - 70000) < 1000);
+  assert.strictEqual(size(false, 1), 512 * 512);
+});
+
 test("drawing a rotated slab in steps gives the same pixels as drawing it at once", () => {
   const source = volume([1, 0, 0, 0, 1, 0]);
   const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });

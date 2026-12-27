@@ -686,6 +686,9 @@ function start() {
   const pendingDraws = new Map();
   const drawNowLimit = 3e6; // voxel samples; larger slabs would noticeably stall input
 
+  // Voxel samples this computer can project in about 12 ms, for the image shown during a drag.
+  let previewSamples;
+
   function setPendingDraw(surface, job) {
     if (job) pendingDraws.set(surface, job);
     else if (!pendingDraws.delete(surface)) return;
@@ -701,8 +704,14 @@ function start() {
     const plan = request.plan();
     if (plan.cost <= drawNowLimit) {
       setPendingDraw(surface);
+      const start = performance.now();
       for (let step = 0; step < plan.steps; step++) plan.run(step);
-      request.show(plan.image());
+      const image = plan.image();
+      // Keep the estimate fixed during a drag, so the preview size does not flicker.
+      if (previewSamples === undefined || !image.previewGeometry) {
+        previewSamples = plan.cost * 12 / Math.max(.1, performance.now() - start);
+      }
+      request.show(image);
       return;
     }
     const running = pendingDraws.get(surface);
@@ -2915,7 +2924,7 @@ function start() {
       const view = state.view;
       drawRotated(state.surface, {
         plan: () => planObliqueMpr(source, frame, view, revision, preview,
-          state.projectionMode ?? "slice", comparisonSlab(state, column)),
+          state.projectionMode ?? "slice", comparisonSlab(state, column), previewSamples),
         current: () => column.oblique === frame && column.volume === source && state.view === view &&
           !!comparison?.columns.includes(column),
         show: image => {
@@ -4927,7 +4936,7 @@ function start() {
   function displayOblique(surface, frame, plane, revision, preview) {
     const source = volume, mode = projectionMode;
     drawRotated(surface, {
-      plan: () => planObliqueMpr(source, frame, plane, revision, preview, mode, thicknessFor(surface).slab),
+      plan: () => planObliqueMpr(source, frame, plane, revision, preview, mode, thicknessFor(surface).slab, previewSamples),
       current: () => volume === source && oblique === frame && projectionMode === mode &&
         surface.closest(".pane").dataset.plane === plane,
       show: image => {
