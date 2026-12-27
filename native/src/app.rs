@@ -133,9 +133,14 @@ struct Preview {
     pixels: Vec<Color32>,
 }
 
-/// Scrolling shows every image in turn, one per screen refresh. Only when more than this many are waiting
-/// does it take larger steps, so that the picture does not trail far behind a very fast wheel.
-const BACKLOG: usize = 30;
+/// Seconds the picture may trail behind the wheel. Scrolling shows every image in turn while it can keep up
+/// within this time. Behind a faster wheel it takes steps of two or three, evenly, instead of one jump.
+const TRAIL: f64 = 0.13;
+
+/// How many images to move at once, with this many waiting.
+fn stride(left: usize, pace: f64) -> usize {
+    left.div_ceil(((TRAIL / pace) as usize).clamp(1, 20))
+}
 
 /// Images still to scroll through.
 struct Pending {
@@ -191,8 +196,12 @@ pub struct App {
     pub show_hidden: bool,
     /// How long the last rotated drawing took, to choose the resolution during a drag.
     pending: Option<Pending>,
+    /// When scrolling last moved, and the usual seconds between moves.
+    moved: Option<Instant>,
+    pace: f64,
     /// Images passed over without being shown, because the wheel was faster than the screen.
     pub skipped: usize,
+    pub largest_step: usize,
     pub scratch: Vec<[u8; 4]>,
     pub memory: (Instant, u64),
     pub measuring: Option<crate::measuring::Measuring>,
@@ -240,7 +249,10 @@ impl App {
             downloads: None,
             show_hidden: false,
             pending: None,
+            moved: None,
+            pace: 1.0 / 60.0,
             skipped: 0,
+            largest_step: 0,
             scratch: Vec::new(),
             memory: (Instant::now(), 0),
             measuring: None,
@@ -690,17 +702,24 @@ impl App {
 
     /// Runs once per screen refresh.
     pub fn advance_scroll(&mut self) {
-        let Some(Pending { pane, steps, wheel }) = self.pending.take() else { return };
+        let Some(Pending { pane, steps, wheel }) = self.pending.take() else {
+            self.moved = None;
+            return;
+        };
         let Some(shown) = self.panes.get(pane) else { return };
         self.context.request_repaint();
         let left = steps.unsigned_abs();
         // Wait for an image that is still loading instead of passing over it.
-        if left <= BACKLOG && !self.shows_image(shown) {
+        if stride(left, self.pace) == 1 && !self.shows_image(shown) {
             self.pending = Some(Pending { pane, steps, wheel });
             return;
         }
-        let now = left.div_ceil(BACKLOG);
+        if let Some(moved) = self.moved.replace(Instant::now()) {
+            self.pace += (moved.elapsed().as_secs_f64().min(0.5) - self.pace) * 0.2;
+        }
+        let now = stride(left, self.pace);
         self.skipped += now - 1;
+        self.largest_step = self.largest_step.max(now);
         let now = now as isize * steps.signum();
         self.step(pane, now, wheel);
         if steps != now {
@@ -1075,6 +1094,44 @@ impl eframe::App for App {
             } else {
                 self.context.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stride;
+
+    /// Turns the wheel by 30 notches and returns the steps taken and the seconds until it settles.
+    fn burst(notches_per_second: f64, frames_per_second: f64) -> (Vec<usize>, f64) {
+        let (mut left, mut sent, mut steps) = (0, 0, Vec::new());
+        let mut settled = 0.0;
+        for frame in 0.. {
+            let time = f64::from(frame) / frames_per_second;
+            let due = ((time * notches_per_second) as usize + 1).min(30);
+            left += due - sent;
+            sent = due;
+            if left == 0 && sent == 30 {
+                return (steps, settled - 29.0 / notches_per_second);
+            }
+            let step = stride(left, 1.0 / frames_per_second);
+            left -= step.min(left);
+            steps.push(step);
+            settled = time;
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn scrolling_neither_jumps_nor_trails() {
+        // An ordinary fast flick shows every image.
+        assert!(burst(60.0, 60.0).0.iter().all(|step| *step == 1));
+        for (notches, frames, largest) in [(120.0, 60.0, 3), (180.0, 60.0, 4), (60.0, 30.0, 4), (180.0, 144.0, 2)] {
+            let (steps, late) = burst(notches, frames);
+            assert!(steps.iter().all(|step| *step <= largest), "{notches}/s at {frames} frames/s: {steps:?}");
+            assert!(steps.windows(2).all(|pair| pair[0].abs_diff(pair[1]) <= 1), "{notches}/s at {frames} frames/s: {steps:?}");
+            assert!(late < 0.26, "{notches}/s at {frames} frames/s settles after {late:.2} s");
+            println!("{notches}/s at {frames} frames/s: {steps:?}, {late:.2} s");
         }
     }
 }

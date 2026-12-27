@@ -10,8 +10,11 @@ use serde_json::json;
 
 use crate::{app::App, mpr::{Mode, rotate}, system};
 
-/// Wheel notches in a burst, how many arrive per frame, and the pause that follows.
+/// Wheel notches in a burst, and the pause that follows.
 const BURST: usize = 30;
+/// Bursts per phase, and the seconds after which a slow screen may do fewer.
+const BURSTS: usize = 12;
+const LONGEST: Duration = Duration::from_secs(15);
 const PAUSE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,8 +33,10 @@ pub struct Measuring {
     started: Instant,
     phase: Phase,
     since: Instant,
+    phase_started: Instant,
     frame: Option<Instant>,
     sent: usize,
+    burst: Option<Instant>,
     bursts: usize,
     first_image: Option<f64>,
     all_images: Option<f64>,
@@ -59,12 +64,12 @@ impl Measuring {
     pub fn new(report: PathBuf) -> Measuring {
         let now = Instant::now();
         Measuring {
-            report, started: now, phase: Phase::Opening, since: now, frame: None, sent: 0, bursts: 0,
+            report, started: now, phase: Phase::Opening, since: now, phase_started: now, frame: None, sent: 0, burst: None, bursts: 0,
             first_image: None, all_images: None, waited: Vec::new(), tail: Vec::new(), last: None, skipped: 0, work: Vec::new(), gaps: Vec::new(), results: Default::default(), peak: 0,
         }
     }
 
-    /// Adds wheel events while a burst runs: three notches a frame, which is a very fast spin.
+    /// Adds wheel events while a burst runs, at 180 notches a second, which is a very fast spin.
     pub fn feed(&mut self, input: &mut RawInput) {
         if !matches!(self.phase, Phase::Bursts | Phase::Slabs) || self.sent >= BURST {
             return;
@@ -72,22 +77,26 @@ impl Measuring {
         let Some(screen) = input.screen_rect else { return };
         input.events.push(Event::PointerMoved(screen.min + screen.size() * vec2(0.45, 0.5)));
         let direction = if self.bursts % 4 < 2 { -1.0 } else { 1.0 };
-        for _ in 0..3 {
+        let started = *self.burst.get_or_insert_with(Instant::now);
+        let due = ((started.elapsed().as_secs_f64() * 180.0) as usize + 1).min(BURST);
+        while self.sent < due {
             input.events.push(Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, direction), phase: TouchPhase::Move, source: MouseWheelSource::Wheel, modifiers: Modifiers::NONE });
             self.sent += 1;
         }
     }
 
-    fn next(&mut self, app: &App, name: &str, phase: Phase) {
+    fn next(&mut self, app: &mut App, name: &str, phase: Phase) {
         let skipped = app.skipped - std::mem::replace(&mut self.skipped, app.skipped);
         self.results.insert(name.into(), json!({
             "scroll_to_image_ms": summary(&mut self.waited),
             "images_after_the_wheel_stops_ms": summary(&mut self.tail),
             "images_passed_over": skipped,
+            "largest_step": std::mem::take(&mut app.largest_step),
             "drawing_code_ms": summary(&mut self.work),
             "between_frames_ms": summary(&mut self.gaps),
         }));
         self.phase = phase;
+        self.phase_started = Instant::now();
         self.since = Instant::now();
         (self.sent, self.bursts) = (0, 0);
     }
@@ -115,6 +124,7 @@ impl Measuring {
             let arriving = app.arriving.as_ref().is_some_and(|arriving| !arriving.finished);
             if arriving && self.first_image.is_some() && app.docs[0].stack.as_ref().is_some_and(|stack| stack.len() >= 60) {
                 self.phase = Phase::Bursts;
+                self.phase_started = Instant::now();
                 self.waited.clear();
                 return true;
             }
@@ -125,6 +135,7 @@ impl Measuring {
             if self.all_images.is_some() && self.since.elapsed() > Duration::from_secs(1) {
                 self.results.insert("memory_open_mb".into(), json!(system::private_memory() >> 20));
                 self.phase = Phase::Bursts;
+                self.phase_started = Instant::now();
                 (self.sent, self.bursts) = (0, 0);
                 self.waited.clear();
             }
@@ -167,8 +178,9 @@ impl Measuring {
             } else if self.since.elapsed() > PAUSE {
                 self.bursts += 1;
                 self.sent = 0;
+                self.burst = None;
                 let arriving = app.arriving.as_ref().is_some_and(|arriving| !arriving.finished);
-                if self.bursts >= 12 && !arriving {
+                if (self.bursts >= BURSTS || self.phase_started.elapsed() > LONGEST) && !arriving {
                     if self.phase == Phase::Bursts && app.docs[0].volume().is_some() {
                         self.next(app, "plain", Phase::Slabs);
                         app.set_mode(0, Mode::Mip);

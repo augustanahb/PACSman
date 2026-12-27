@@ -30,8 +30,8 @@ by the processor, with a method that keeps findings one or two pixels wide at le
 viewer does, and that adds no false rims along edges. The zoom in the corner is in screen pixels per image pixel:
 below 100% the screen has too few pixels for the image, so small findings lose contrast. Enlarge the pane or zoom in.
 
-Scrolling shows every image in turn, one per screen refresh. It passes over images only when a very fast wheel
-is more than 30 images ahead.
+Scrolling shows every image in turn, one per screen refresh. Behind a very fast wheel it takes even steps of two or
+three, so that the picture settles about a fifth of a second after the wheel stops.
 
 ## Build and test
 
