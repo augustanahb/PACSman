@@ -20,7 +20,7 @@ async function check() {
     geometry: { cols, rows, spacing: [1, 1], axes: [1, 0, 0, 0, 1, 0], dz: 1, items: [] } };
   const frame = makeObliqueMpr(volume, { x: 128, y: 128, z: 30 });
   for (const key of ["h", "v", "n"]) frame.views.axial[key] = rotateMprVector(frame.views.axial[key], [1, 0, 0], .3);
-  const expected = obliqueMprImage(volume, frame, "axial", 1, false, "mip", 20).getPixelData();
+  const expected = obliqueMprImage(volume, frame, "axial", 1, "mip", 20).getPixelData();
   const plan = mprThreads.plan(volume, frame, "axial", 1, false, "mip", 20);
   // This thread draws one step. The workers have to draw the rest.
   plan.run(0);
