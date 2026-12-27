@@ -690,6 +690,9 @@ fn captions(app: &App, painter: &egui::Painter, pane: usize, rect: Rect) {
     let lower = join(&[failed, loading, if uncalibrated { "Uncalibrated".into() } else { String::new() }, position]);
     outlined(painter, pos2(rect.left() + 8.0, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, &lower, 12.0, color);
 
+    if shown.frame.as_ref().is_some_and(|(_, frame)| frame.preview.is_some()) {
+        outlined(painter, pos2(rect.center().x, rect.top() + 64.0), Align2::CENTER_TOP, "Reduced detail while rotating", 13.0, YELLOW);
+    }
     if let Some((_, frame)) = shown.frame.as_ref().filter(|(_, frame)| !frame.is_color()) {
         let window = shown.settings(frame);
         let thickness = doc.thickness(shown.plane).shown.map(|mm| format!("Thickness {mm:.2} mm")).unwrap_or_default();

@@ -133,6 +133,11 @@ struct Preview {
     pixels: Vec<Color32>,
 }
 
+/// Seconds one rotated plane may take before it is drawn with less detail while it moves.
+const SLOW: f64 = 0.03;
+/// Without movement for this long, rotated planes are drawn in full, even with the button held.
+const STILL: Duration = Duration::from_millis(120);
+
 /// A study on its way from the PACS.
 pub struct Arriving {
     pub retrieval: Arc<Retrieval>,
@@ -180,6 +185,7 @@ pub struct App {
     pub show_hidden: bool,
     /// How long the last rotated drawing took, to choose the resolution during a drag.
     rotated_cost: f64,
+    turned: Instant,
     pub scratch: Vec<[u8; 4]>,
     pub memory: (Instant, u64),
     pub measuring: Option<crate::measuring::Measuring>,
@@ -227,6 +233,7 @@ impl App {
             downloads: None,
             show_hidden: false,
             rotated_cost: 0.0,
+            turned: Instant::now(),
             scratch: Vec::new(),
             memory: (Instant::now(), 0),
             measuring: None,
@@ -793,6 +800,7 @@ impl App {
     pub fn set_oblique(&mut self, doc: usize, oblique: Oblique) {
         self.docs[doc].oblique = Some(oblique);
         self.docs[doc].revision += 1;
+        self.turned = Instant::now();
     }
 
     pub fn reset_planes(&mut self, doc: usize) {
@@ -845,14 +853,15 @@ impl App {
 
     /// Brings a pane's image up to date. An image that is still loading leaves the previous one up.
     pub fn update_frame(&mut self, at: usize) {
-        let dragging = self.gesture.as_ref().is_some_and(|gesture| gesture.turns_planes());
+        // Only while the planes are moving: a still image is always drawn in full.
+        let dragging = self.turned.elapsed() < STILL && self.gesture.as_ref().is_some_and(|gesture| gesture.turns_planes());
         let pane = &self.panes[at];
         let doc = &self.docs[pane.doc];
         let (Some(series), Some(stack)) = (doc.series, &doc.stack) else { return };
         let (plane, axis) = (pane.plane, pane.plane as usize);
         let thickness = doc.thickness(plane);
         let content = if doc.oblique.is_some() {
-            let coarse = dragging && self.rotated_cost > 0.012;
+            let coarse = dragging && self.rotated_cost > SLOW;
             Content::Oblique { revision: doc.revision, mode: doc.mode(), thickness: thickness.slab.unwrap_or(0.0), coarse }
         } else if let Some(slab) = thickness.slab {
             Content::Slab(doc.at[axis], doc.mode(), slab)
@@ -884,10 +893,10 @@ impl App {
             Content::Outdated => None,
             Content::Oblique { mode, thickness, coarse, .. } => doc.volume().zip(doc.oblique.as_ref()).map(|(volume, oblique)| {
                 let started = Instant::now();
-                // About 12 ms of work during a drag, from what the last drawing took per pixel.
+                // At most half the resolution in each direction is given up, and the pane says so.
                 let (cols, rows) = volume.size(plane);
                 let pixels = (cols * rows) as f64;
-                let target = (pixels * 0.012 / self.rotated_cost.max(1e-6)).max(40_000.0);
+                let target = pixels * (SLOW / self.rotated_cost.max(1e-6)).max(0.25);
                 let frame = volume.oblique(oblique, plane, mode, thickness, coarse.then_some(target));
                 let share = (frame.cols * frame.rows) as f64 / pixels;
                 cost = Some(started.elapsed().as_secs_f64() / share);
