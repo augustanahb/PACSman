@@ -8,7 +8,7 @@ use std::{
 use eframe::egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, RawInput, TouchPhase, vec2};
 use serde_json::json;
 
-use crate::{app::App, mpr::Mode, system};
+use crate::{app::App, mpr::{Mode, rotate}, system};
 
 /// Wheel notches in a burst, how many arrive per frame, and the pause that follows.
 const BURST: usize = 30;
@@ -19,6 +19,9 @@ enum Phase {
     Opening,
     Bursts,
     Slabs,
+    /// Rotating all planes, drawn in full every time.
+    Turning,
+    TurningMip,
     Idle,
 }
 
@@ -120,6 +123,28 @@ impl Measuring {
             }
             return true;
         }
+        if matches!(self.phase, Phase::Turning | Phase::TurningMip) {
+            if self.sent > 1 {
+                self.work.push(work.as_secs_f64() * 1000.0);
+                self.gaps.extend(gap);
+            }
+            self.sent += 1;
+            self.waited.clear();
+            if self.sent <= 40 && let Some(mut planes) = app.oblique(0) {
+                for view in &mut planes.views {
+                    for axis in [&mut view.h, &mut view.v, &mut view.n] {
+                        *axis = rotate(rotate(*axis, [0.0, 0.0, 1.0], 0.01), [1.0, 0.0, 0.0], 0.007);
+                    }
+                }
+                app.set_oblique(0, planes);
+            } else if self.phase == Phase::Turning {
+                self.next("rotated", Phase::TurningMip);
+                app.set_mode(0, Mode::Mip);
+            } else {
+                self.next("rotated_mip", Phase::Idle);
+            }
+            return true;
+        }
         if self.phase != Phase::Idle {
             if self.sent < BURST {
                 self.work.push(work.as_secs_f64() * 1000.0);
@@ -137,8 +162,9 @@ impl Measuring {
                         self.next("plain", Phase::Slabs);
                         app.set_mode(0, Mode::Mip);
                     } else {
-                        let name = if self.phase == Phase::Bursts { "plain" } else { "mip" };
-                        self.next(name, Phase::Idle);
+                        let slabs = self.phase == Phase::Slabs;
+                        self.next(if slabs { "mip" } else { "plain" }, if slabs { Phase::Turning } else { Phase::Idle });
+                        app.set_mode(0, Mode::Slice);
                     }
                 }
             }
