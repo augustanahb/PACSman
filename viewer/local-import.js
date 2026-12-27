@@ -335,7 +335,7 @@ function createHeaderPool(workerCount) {
   }
   try {
     for (let index = 0; index < workerCount; index++) {
-      const worker = new Worker("./dicom-header-worker.js");
+      const worker = new Worker("./viewer/dicom-header-worker.js");
       const entry = { worker };
       worker.onmessage = event => {
         entry.task.resolve(event.data);

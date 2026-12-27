@@ -1,6 +1,6 @@
 "use strict";
 
-importScripts("./parser.js", "./zip.js", "./local-import.js");
+importScripts("../vendor/parser.js", "../vendor/zip.js", "./local-import.js");
 
 self.onmessage = async ({ data: { file, archive } }) => {
   try {

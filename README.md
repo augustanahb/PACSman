@@ -2,6 +2,18 @@
 
 The PACSman desktop viewer is a Rust application built with Tauri. It starts a private local PACS gateway (a bundled Python process). The browser-only site is maintained on the main branch.
 
+## Files
+
+- `index.html`: the viewer page
+- `viewer/`: PACSman's own viewer scripts and styles
+- `vendor/`: third-party libraries, unmodified, with their licenses
+- `images/`: the icons shared with the web viewer
+- `References/`: the reference images, with their attributions
+- `desktop/`: the PACS gateway, and the Search and Downloads windows
+- `rust/`: the Windows app, its installer and its updater
+- `extension/`: the RIS browser extension
+- `tests/`: the tests
+
 ## Packaged apps
 
 The **Build PACSman Rust** workflow produces a standalone Windows x64 EXE and separate DMGs for Apple Silicon and Intel Macs. On Windows, run the EXE directly. Search and Downloads unpack the embedded gateway into a per-user runtime directory on first use and reuse it on subsequent launches. On macOS, open the DMG and drag PACSman to Applications.

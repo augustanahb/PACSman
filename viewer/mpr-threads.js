@@ -30,7 +30,7 @@ const mprThreads = (() => {
 
   function post(volume, message) {
     if (!workers.length) {
-      workers = Array.from({ length: limit }, () => new Worker("./mpr-threads.js?v=threads"));
+      workers = Array.from({ length: limit }, () => new Worker("./viewer/mpr-threads.js?v=threads"));
       for (const worker of workers) worker.onerror = release;
     }
     if (sent?.deref() !== volume) {

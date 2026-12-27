@@ -7,7 +7,7 @@ const vm = require("node:vm");
 
 const context = vm.createContext({ Math, Int16Array, Uint16Array, Uint8Array, Int8Array, Int32Array, Float32Array, Float64Array,
   Array, Map, Promise, performance, setTimeout, dicomValue: (item, tag) => item?.[tag]?.Value?.[0] ?? "", seriesDicomWindow: () => undefined, isGrayscaleImage: () => true });
-vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "mpr.js"), "utf8"), context);
+vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "viewer", "mpr.js"), "utf8"), context);
 
 const cols = 23, rows = 19, depth = 11;
 function volume(axes) {
@@ -158,7 +158,7 @@ test("a rotated view is complete even when its worker threads never answer", () 
   const shared = vm.createContext({ performance, setTimeout, clearTimeout, Worker, crossOriginIsolated: true, document: {},
     navigator: { hardwareConcurrency: 8 } });
   for (const file of ["mpr.js", "mpr-threads.js"]) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8") + "\nthis.threads = globalThis.document && (typeof mprThreads === 'object' && mprThreads);", shared);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "viewer", file), "utf8") + "\nthis.threads = globalThis.document && (typeof mprThreads === 'object' && mprThreads);", shared);
   }
   const source = volume([1, 0, 0, 0, 1, 0]);
   const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
@@ -264,7 +264,7 @@ test("on-demand passes stay inside their memory budget and lead the scroll direc
 test("a thin series still fits in memory on a nearly full 8 GB PC", () => {
   const mib = 1024 ** 2;
   const performanceContext = vm.createContext({ Math });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "viewer-performance.js"), "utf8") +
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "viewer", "viewer-performance.js"), "utf8") +
     "\nthis.choose = viewerPerformance.choose;", performanceContext);
   const budget = (availableMiB, viewers = 1, commitAvailableBytes = null) => performanceContext.choose(
     { totalBytes: 7975 * mib, availableBytes: availableMiB * mib, commitAvailableBytes, logicalCores: 8, viewers, adapters: [] },
