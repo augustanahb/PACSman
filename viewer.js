@@ -611,6 +611,7 @@ function start() {
   let volumeBudget = (desktopMemory ? 256 : 768) * mib;
   let comparisonBudget = desktopMemory ? volumeBudget : 0;
   let maxRetainedVolumes = desktopMemory ? 2 : 3;
+  let installedBytes = 0;
   let appliedMemoryBudget;
   let decodedBudget = (desktopMemory ? 64 : 128) * mib;
   let budgetRequest;
@@ -624,6 +625,7 @@ function start() {
     budgetRequest ??= (async () => {
       try {
         const hardware = await desktopMemory();
+        installedBytes = hardware.totalBytes;
         graphicsProbe ??= viewerPerformance.probeGraphics();
         const previous = effectiveProfile;
         effectiveProfile = viewerPerformance.choose(hardware, graphicsProbe, preferences.performanceTier, previous);
@@ -1981,7 +1983,8 @@ function start() {
 
   function usesMprByDefault(items) {
     // Building the MPR volume costs hundreds of MB, so smaller PCs wait until it is chosen.
-    const small = desktopMemory && (effectiveProfile ? effectiveProfile.tier === "low" : (navigator.deviceMemory ?? 8) <= 8);
+    // An 8 GB PC reports a little under 8 GiB, so the line sits at 6.
+    const small = desktopMemory && (installedBytes ? installedBytes < 6 * 1024 * mib : (navigator.deviceMemory ?? 8) <= 4);
     return !small && preferences.layout === "auto" && value(items?.[0] ?? {}, "00080060") === "CT";
   }
 
