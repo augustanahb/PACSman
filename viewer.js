@@ -4783,10 +4783,10 @@ function start() {
   }
 
   function isJoinedSeries(items) {
-    return ["CR", "US"].includes(value(items?.[0] ?? {}, "00080060"));
+    return ["CR", "DX", "US"].includes(value(items?.[0] ?? {}, "00080060"));
   }
 
-  // The wheel treats a study's CR and US series as one stack, in the order of the series list.
+  // The wheel treats a study's CR, DX and US series as one stack, in the order of the series list.
   function joinedSlices(group) {
     if (!isJoinedSeries(groups[group])) return [];
     const study = value(groups[group][0], "0020000D");
