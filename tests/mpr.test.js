@@ -182,6 +182,54 @@ test("a rotated view is complete even when its worker threads never answer", () 
   assert.strictEqual(stopped, 3);
 });
 
+test("the processor draws a rotated view when the graphics chip is not ready, not suitable, or fails", async () => {
+  let failing = false, reads = 0, lost = 0;
+  // A stand-in for WebGL that fills each image with 7.
+  const gl = new Proxy({}, { get: (_, name) => ({
+    getError: () => failing ? 1 : undefined, isContextLost: () => false, getParameter: () => 2048, getProgramParameter: () => true,
+    getExtension: () => ({ loseContext: () => lost++ }), canvas: { removeEventListener() {} },
+    readPixels: (...args) => { reads++; args.at(-1).fill(7); },
+  })[name] ?? (/^[A-Z]/.test(name) ? undefined : () => ({})) });
+  const shared = vm.createContext({ performance, setTimeout, clearTimeout, crossOriginIsolated: false, navigator: { hardwareConcurrency: 8 },
+    document: { createElement: () => ({ addEventListener() {}, getContext: () => gl }) } });
+  for (const file of ["mpr.js", "mpr-gpu.js", "mpr-threads.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "viewer", file), "utf8") +
+      "\nthis.chip = typeof mprGpu === 'object' && mprGpu; this.threads = typeof mprThreads === 'object' && mprThreads;", shared);
+  }
+  const Pixels = vm.runInContext("Int16Array", shared);
+  const source = volume([1, 0, 0, 0, 1, 0]);
+  source.complete = true;
+  source.slices = source.slices.map(({ pixels }) => ({ pixels: Pixels.from(pixels), slope: 1, intercept: 0 }));
+  const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
+  const expected = [...context.obliqueMprImage(source, frame, "coronal", 1, false, "mip", 6).getPixelData()];
+  const draw = from => {
+    const plan = shared.threads.plan(from, frame, "coronal", 1, false, "mip", 6);
+    for (let step = 0; step < plan.steps; step++) plan.run(step);
+    return [...plan.image().getPixelData()];
+  };
+  const settle = () => new Promise(resolve => setTimeout(resolve, 30));
+
+  assert.deepStrictEqual(draw(source), expected, "no memory for the chip");
+  await settle();
+  assert.strictEqual(shared.chip.ready, false);
+  shared.chip.setLimit(1e9);
+  assert.deepStrictEqual(draw(source), expected, "still copying the series");
+  await settle();
+  assert.strictEqual(shared.chip.ready, true);
+  assert.ok(draw(source).every(value => value === 7));
+  assert.strictEqual(reads, 1);
+  // One scale for the whole volume is a condition for the chip.
+  const mixed = { ...source, slices: source.slices.map((slice, z) => ({ ...slice, slope: z % 2 ? 1 : 1.5 })) };
+  assert.deepStrictEqual(draw(mixed), [...context.obliqueMprImage(mixed, frame, "coronal", 1, false, "mip", 6).getPixelData()]);
+  assert.strictEqual(reads, 1);
+  failing = true;
+  assert.deepStrictEqual(draw(source), expected, "the chip failed");
+  assert.strictEqual(shared.chip.ready, false);
+  assert.ok(lost > 0);
+  assert.deepStrictEqual(draw(source), expected, "and is not tried again");
+  assert.strictEqual(reads, 2);
+});
+
 test("drawing a rotated slab in steps gives the same pixels as drawing it at once", () => {
   const source = volume([1, 0, 0, 0, 1, 0]);
   const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
