@@ -1426,13 +1426,18 @@ VIEWER_METADATA_TAGS = [
 ]
 
 
+def encode_header(fields):
+    """Compact JSON bytes stay far smaller in memory than the parsed header."""
+    return json.dumps(fields.to_json_dict(), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
 def viewer_header(dataset):
     fields = Dataset()
     try:
         for tag in VIEWER_METADATA_TAGS:
             if tag in dataset:
                 fields.add(dataset[tag])
-        return fields.to_json_dict()
+        return encode_header(fields)
     except (ValueError, TypeError):
         return None
 
@@ -1441,7 +1446,7 @@ VIEWER_INDEX_NAME = "viewer-metadata-v1.json"
 
 
 def write_viewer_index(directory, items):
-    payload = json.dumps(items, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    payload = b"[" + b",".join(items) + b"]"
     temporary_path = directory / ("viewer-metadata-" + uuid4().hex + ".tmp")
     try:
         temporary_path.write_bytes(payload)
@@ -1467,7 +1472,7 @@ def viewer_metadata(directory, progress=None):
     if progress:
         progress({"completed": 0, "total": len(paths)})
     def read_header(path):
-        return dcmread(path, stop_before_pixels=True, specific_tags=VIEWER_METADATA_TAGS).to_json_dict()
+        return encode_header(dcmread(path, stop_before_pixels=True, specific_tags=VIEWER_METADATA_TAGS))
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         for offset in range(0, len(paths), 64):
@@ -2123,7 +2128,7 @@ class Handler(BaseHTTPRequestHandler):
                             "reverse": transfer.get("reverse", False)}
             if stage:
                 try:
-                    items = [header if header is not None else metadata(stage.joinpath(*entry))
+                    items = [json.loads(header) if header is not None else metadata(stage.joinpath(*entry))
                              for entry, header in window]
                 finally:
                     release_stage(stage)
