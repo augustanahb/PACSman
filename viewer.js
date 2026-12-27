@@ -1899,8 +1899,10 @@ function start() {
       ["Study", value(item, "00081030")],
     ];
     summary.querySelector("h2").textContent = name(item) || "Patient name unavailable";
-    summary.querySelector(".study-caption").textContent = [formatDate(value(item, "00080020")), value(item, "00081030")]
+    const caption = summary.querySelector(".study-caption");
+    caption.textContent = [formatDate(value(item, "00080020")), value(item, "00081030")]
       .filter(Boolean).join(" · ");
+    caption.title = caption.textContent;
     const list = summary.querySelector("dl");
     list.replaceChildren();
     for (const [label, text] of details) {
