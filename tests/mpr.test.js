@@ -69,6 +69,89 @@ test("an unrotated oblique plane through a slice returns that slice", () => {
   assert.ok(inside > pixels.length * 0.5, `${inside} of ${pixels.length}`);
 });
 
+test("rotated MIP, MinIP and slices match a plain per-voxel projection", () => {
+  for (const axes of [[1, 0, 0, 0, 1, 0], [-1, 0, 0, 0, -1, 0]]) {
+    const source = volume(axes);
+    for (const [axis, angle] of [[[0.6, 0, 0.8], 0], [[0.6, 0, 0.8], 0.4], [[0, 1, 0], -1.1], [[0.48, 0.6, 0.64], 2.3]]) {
+      const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
+      for (const plane of ["axial", "coronal", "sagittal"]) {
+        const view = frame.views[plane];
+        for (const key of ["h", "v", "n"]) view[key] = context.rotateMprVector(view[key], axis, angle);
+        const spacing = [0.8, 0.7, 1.3], limits = [cols - 1, rows - 1, depth - 1];
+        const count = Math.round(6 * Math.hypot(...view.n.map((value, i) => value / spacing[i])));
+        for (const mode of ["slice", "mip", "minip"]) {
+          const image = context.obliqueMprImage(source, frame, plane, 1, false, mode, 6);
+          const pixels = image.getPixelData();
+          let checked = 0;
+          for (let row = 0; row < image.height; row++) {
+            for (let col = 0; col < image.width; col++) {
+              const values = [];
+              let nearEdge = false;
+              for (let s = 0; s < (mode === "slice" ? 1 : count); s++) {
+                const along = mode === "slice" ? 0 : (s - (count - 1) / 2) * 6 / count;
+                const at = frame.pivot.map((value, i) => (value + view.h[i] * (col - view.x) * view.sx +
+                  view.v[i] * (row - view.y) * view.sy + view.n[i] * along) / spacing[i]);
+                // Rounding decides whether a point exactly on the surface counts.
+                nearEdge ||= at.some((value, i) => Math.abs(value) < 1e-9 || Math.abs(value - limits[i]) < 1e-9);
+                if (at.some((value, i) => value < 0 || value > limits[i])) continue;
+                const base = at.map(Math.floor);
+                let sum = 0;
+                for (let corner = 0; corner < 8; corner++) {
+                  const near = base.map((value, i) => value + (corner >> i & 1));
+                  const weight = near.reduce((w, value, i) => w * (1 - Math.abs(at[i] - value)), 1);
+                  if (weight <= 0) continue;
+                  const slice = source.slices[near[2]];
+                  sum += weight * (slice.pixels[near[1] * cols + near[0]] * slice.slope + slice.intercept);
+                }
+                values.push(sum);
+              }
+              if (nearEdge) continue;
+              const value = mode === "minip" ? Math.min(...values) : Math.max(...values);
+              const expected = values.length ? Math.round((value - source.min) / image.slope) : 0;
+              const shown = pixels[row * image.width + col];
+              assert.ok(Math.abs(shown - expected) <= 1, `${mode} ${plane} ${angle} ${row},${col}: ${shown} vs ${expected}`);
+              if (values.length) checked++;
+            }
+          }
+          assert.ok(checked > 20, `${mode} ${plane} ${angle}: ${checked}`);
+        }
+      }
+    }
+  }
+});
+
+test("coronal and sagittal cuts match the source voxels", () => {
+  for (const axes of [[1, 0, 0, 0, 1, 0], [-1, 0, 0, 0, -1, 0]]) {
+    const source = { ...volume(axes), complete: true };
+    for (const plane of ["coronal", "sagittal"]) {
+      const image = context.mprImage(source, plane, 7);
+      const pixels = image.getPixelData();
+      for (let row = 0; row < depth; row++) {
+        for (let col = 0; col < image.width; col++) {
+          const x = plane === "coronal" ? (axes[0] < 0 ? cols - 1 - col : col) : 7;
+          const y = plane === "coronal" ? 7 : (axes[4] < 0 ? rows - 1 - col : col);
+          const slice = source.slices[depth - 1 - row];
+          const expected = slice.pixels[y * cols + x] * slice.slope + slice.intercept;
+          const shown = pixels[row * image.width + col] * image.slope + image.intercept;
+          assert.ok(Math.abs(shown - expected) <= image.slope, `${plane} ${row},${col}: ${shown} vs ${expected}`);
+        }
+      }
+    }
+  }
+});
+
+test("a slow computer drags a coarser rotated image and still finishes at full resolution", () => {
+  const large = { ...volume([1, 0, 0, 0, 1, 0]), geometry: { cols: 512, rows: 512, spacing: [0.7, 0.8], axes: [1, 0, 0, 0, 1, 0], dz: 1.3 } };
+  const frame = context.makeObliqueMpr(large, { x: 256, y: 256, z: 5 });
+  const size = (preview, samples) => {
+    const { width, height } = context.planObliqueMpr(large, frame, "axial", 1, preview, "mip", 6, samples).image();
+    return width * height;
+  };
+  assert.ok(Math.abs(size(true, Infinity) - 168000) < 1000);
+  assert.ok(Math.abs(size(true, 1) - 70000) < 1000);
+  assert.strictEqual(size(false, 1), 512 * 512);
+});
+
 test("drawing a rotated slab in steps gives the same pixels as drawing it at once", () => {
   const source = volume([1, 0, 0, 0, 1, 0]);
   const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
