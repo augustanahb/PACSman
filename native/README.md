@@ -31,7 +31,8 @@ viewer does, and that adds no false rims along edges. The zoom in the corner is 
 below 100% the screen has too few pixels for the image, so small findings lose contrast. Enlarge the pane or zoom in.
 
 Scrolling shows every image in turn, one per screen refresh. Behind a very fast wheel it takes even steps of two or
-three, so that the picture settles about a fifth of a second after the wheel stops.
+three, so that the picture settles about a fifth of a second after the wheel stops. On a screen that manages only a few
+pictures a second it trails longer instead of making one jump.
 
 ## Build and test
 

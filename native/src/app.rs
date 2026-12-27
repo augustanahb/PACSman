@@ -136,10 +136,13 @@ struct Preview {
 /// Seconds the picture may trail behind the wheel. Scrolling shows every image in turn while it can keep up
 /// within this time. Behind a faster wheel it takes steps of two or three, evenly, instead of one jump.
 const TRAIL: f64 = 0.13;
+/// The fewest pictures that a backlog is spread over, however slow the screen is.
+const SPREAD: usize = 4;
 
-/// How many images to move at once, with this many waiting.
+/// How many images to move at once, with this many waiting. A slow screen trails longer rather than jump far:
+/// the first steps of a burst are never more than a quarter of what is waiting.
 fn stride(left: usize, pace: f64) -> usize {
-    left.div_ceil(((TRAIL / pace) as usize).clamp(1, 20))
+    left.div_ceil(((TRAIL / pace) as usize).clamp(SPREAD, 20))
 }
 
 /// Images still to scroll through.
@@ -715,7 +718,7 @@ impl App {
             return;
         }
         if let Some(moved) = self.moved.replace(Instant::now()) {
-            self.pace += (moved.elapsed().as_secs_f64().min(0.5) - self.pace) * 0.2;
+            self.pace += (moved.elapsed().as_secs_f64().min(0.1) - self.pace) * 0.2;
         }
         let now = stride(left, self.pace);
         self.skipped += now - 1;
@@ -1120,6 +1123,13 @@ mod tests {
             settled = time;
         }
         unreachable!()
+    }
+
+    #[test]
+    fn a_very_slow_screen_does_not_jump() {
+        let (steps, _) = burst(180.0, 4.0);
+        assert!(steps.iter().all(|step| *step <= 8), "{steps:?}");
+        println!("180/s at 4 frames/s: {steps:?}");
     }
 
     #[test]
