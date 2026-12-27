@@ -1,7 +1,17 @@
 [package]
 name = "pacsman-rust"
-version = "0.2.68"
+version = "0.2.69"
 edition = "2024"
+default-run = "pacsman-rust"
+
+[features]
+# Builds the native messaging host that ships with the Windows installer.
+native-host = []
+
+[[bin]]
+name = "pacsman-native-host"
+path = "src/native_host/main.rs"
+required-features = ["native-host"]
 
 [build-dependencies]
 tauri-build = "2"
@@ -24,4 +34,5 @@ sysinfo = { version = "=0.40.5", default-features = false, features = ["system"]
 flate2 = "1"
 tar = "0.4"
 ring = "0.17"
+windows-registry = "0.6"
 windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

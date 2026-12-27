@@ -27,10 +27,7 @@ pub struct Handoffs(Mutex<State>);
 /// The link is compared as text, not parsed as a URL, so nothing is decoded or normalized first.
 fn accession(link: &str) -> Option<&str> {
     let accession = link.get(SCHEME.len()..)?.strip_prefix("//open/")?;
-    let valid = accession.len() <= 64
-        && accession.starts_with(|first: char| first.is_ascii_alphanumeric())
-        && accession.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
-    valid.then_some(accession)
+    crate::accession::is_valid(accession).then_some(accession)
 }
 
 /// Reads the arguments that follow the program name.
