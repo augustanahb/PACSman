@@ -3,7 +3,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use chrono::{Days, Local};
-use eframe::egui::{self, Button, ComboBox, Key, RichText, ScrollArea, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align2, Button, ComboBox, FontId, Key, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 
 use crate::{
     app::App,
@@ -58,6 +58,17 @@ impl Default for Search {
     }
 }
 
+/// A result: two lines, cut off where the window ends.
+fn row(ui: &mut Ui, height: f32, first: &str, second: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let visuals = ui.style().interact(&response);
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, visuals.weak_bg_fill);
+    painter.text(rect.min + vec2(8.0, 4.0), Align2::LEFT_TOP, first, FontId::proportional(14.0), visuals.text_color());
+    painter.text(rect.min + vec2(8.0, 22.0), Align2::LEFT_TOP, second, FontId::proportional(11.5), visuals.text_color().gamma_multiply(0.7));
+    response
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     let Some(mut search) = app.search.take() else { return };
     if let Some(answer) = search.answer.as_ref().and_then(|answer| answer.try_recv().ok()) {
@@ -65,7 +76,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         search.answer = None;
     }
     let (mut keep, mut chosen) = (true, None);
-    egui::Window::new("Find on PACS").open(&mut keep).default_size([860.0, 520.0]).show(ui.ctx(), |ui| {
+    egui::Window::new("Find on PACS").open(&mut keep).default_pos([260.0, 70.0]).default_size([860.0, 520.0]).show(ui.ctx(), |ui| {
         let mut run = false;
         match &mut search.settings {
             Err(error) => {
@@ -127,9 +138,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         let title = if study.patient.is_empty() { "Name unavailable" } else { &study.patient };
                         let images = study.images.map(|images| format!(" · {images} images")).unwrap_or_default();
                         let place = if local.is_some() { " · Downloaded" } else { "" };
-                        let text = format!("{title}   {}   {}\n{} · {} · {}{images}{place}", study.patient_id, study.accession,
-                            chrome::date_time(&study.date, &study.time), study.modalities, study.description);
-                        if ui.add(Button::new(text).truncate().min_size(vec2(ui.available_width(), height))).clicked() {
+                        let first = format!("{title}   {}   {}", study.patient_id, study.accession);
+                        let second = format!("{} · {} · {}{images}{place}", chrome::date_time(&study.date, &study.time), study.modalities, study.description);
+                        if row(ui, height, &first, &second).clicked() {
                             chosen = Some((study.clone(), local.map(|local| local.folder.clone())));
                         }
                     }

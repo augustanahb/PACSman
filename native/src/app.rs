@@ -298,6 +298,19 @@ impl App {
         }
     }
 
+    /// Loads the first study of a simulated PACS on this computer, to measure scrolling while one arrives.
+    pub fn retrieve_simulated(&mut self) {
+        let Some((settings, server)) = pacs::Settings::load().ok().and_then(|settings| Some((settings.clone(), settings.simulated()?.clone()))) else {
+            self.message = Some("The selected PACS is not a simulated one on this computer.".into());
+            return;
+        };
+        match pacs::search(&settings, &server, &pacs::Filters::default()).map(|mut found| found.pop()) {
+            Ok(Some(found)) => self.retrieve(settings, server, found),
+            Ok(None) => self.message = Some("The simulated PACS has no studies.".into()),
+            Err(error) => self.message = Some(error),
+        }
+    }
+
     fn clear_study(&mut self) {
         self.cancel_import();
         for (_, stack) in self.recent.drain(..) {

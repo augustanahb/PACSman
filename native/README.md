@@ -1,0 +1,34 @@
+# PACSman Native preview
+
+A DICOM viewer that draws its own window instead of running a web engine, to use less memory on small PCs.
+It is a separate program: the current PACSman, its installer and its updater do not include or need it.
+
+**Preview. Not for diagnosis.**
+
+## What it does
+
+- Opens folders, DICOM files, ZIPs, studies the current PACSman has downloaded, and studies from the PACS
+  set up in the current PACSman (C-GET or C-MOVE). Images can be read while the rest are still arriving.
+- Scrolling, windowing, MPR, MIP, MinIP, rotated planes, rulers, ellipses, layouts and synced scrolling,
+  with the current viewer's mouse buttons and keys.
+
+It only reads the current app's settings and downloads. On a PACS it can only search and retrieve.
+
+Not included: multiframe images, 3D rendering, series alignment, export, RIS links and updates.
+
+## How it stays small
+
+- Uncompressed pixels are mapped from the files, so Windows can drop and re-read them.
+- Decoded pixels stay in memory up to a quarter of what is free, then go to a file that deletes itself.
+- Images are drawn when something changes, never on a timer. A burst of wheel steps draws only its last image.
+
+## Build and test
+
+    cargo build --release
+    cargo test --release                                  # needs Node, to compare with the current viewer's code
+    cargo run --release --example synthetic -- <folder>   # makes a study of invented images
+    pacsman-native --measure report.json <folder>         # opens it, scrolls in bursts, writes timings and memory
+
+`--measure report.json --simulated-pacs` does the same while a study arrives from the PACS selected in the
+settings, and only if that PACS is on this computer.
+`--direct3d` draws with Direct3D 12. Without it, that happens only when OpenGL does not work.

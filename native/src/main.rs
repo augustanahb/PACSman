@@ -9,10 +9,13 @@ fn main() -> eframe::Result {
     let mut paths = Vec::new();
     let mut report = None;
     let mut direct3d = false;
+    let mut simulated = false;
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         if argument == "--measure" {
             report = arguments.next().map(PathBuf::from);
+        } else if argument == "--simulated-pacs" {
+            simulated = true;
         } else if argument == "--direct3d" {
             direct3d = true;
         } else {
@@ -32,6 +35,9 @@ fn main() -> eframe::Result {
     };
     let result = eframe::run_native("PACSman Native Preview", options, Box::new(move |creation| {
         let mut app = App::new(creation.egui_ctx.clone(), paths);
+        if simulated {
+            app.retrieve_simulated();
+        }
         app.measuring = report.map(Measuring::new);
         Ok(Box::new(app))
     }));

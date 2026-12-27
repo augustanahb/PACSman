@@ -101,6 +101,17 @@ impl Measuring {
                 eprintln!("The study did not open: {}", app.message.as_deref().unwrap_or("timed out"));
                 return false;
             }
+            // While a study arrives, scrolling starts with the first images.
+            let arriving = app.arriving.as_ref().is_some_and(|arriving| !arriving.finished);
+            if arriving && self.first_image.is_some() && app.docs[0].stack.as_ref().is_some_and(|stack| stack.len() >= 60) {
+                self.phase = Phase::Bursts;
+                self.waited.clear();
+                return true;
+            }
+            if arriving {
+                self.all_images = None;
+                return true;
+            }
             if self.all_images.is_some() && self.since.elapsed() > Duration::from_secs(1) {
                 self.results.insert("memory_open_mb".into(), json!(system::private_memory() >> 20));
                 self.phase = Phase::Bursts;
@@ -120,7 +131,8 @@ impl Measuring {
             } else if self.since.elapsed() > PAUSE {
                 self.bursts += 1;
                 self.sent = 0;
-                if self.bursts == 12 {
+                let arriving = app.arriving.as_ref().is_some_and(|arriving| !arriving.finished);
+                if self.bursts >= 12 && !arriving {
                     if self.phase == Phase::Bursts && app.docs[0].volume().is_some() {
                         self.next("plain", Phase::Slabs);
                         app.set_mode(0, Mode::Mip);

@@ -142,6 +142,11 @@ impl Settings {
         })
     }
 
+    /// The selected server, if it is a simulated one on this computer. Automatic tests may use no other.
+    pub fn simulated(&self) -> Option<&Server> {
+        self.servers.get(self.selected).filter(|server| server.host == "127.0.0.1")
+    }
+
     fn model(&self, command: u16) -> &'static str {
         match (self.patient_root, command) {
             (false, FIND) => "1.2.840.10008.5.1.4.1.2.2.1",
