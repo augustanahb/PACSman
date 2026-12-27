@@ -280,6 +280,7 @@ header { position: relative; z-index: 5; }
 #series-panel[data-series-view="list"] li.series-row:is(.is-last, :last-child)::after { bottom: 50%; }
 #series-panel:not([data-series-view="list"]) .series-tree-icon-series { display: none; }
 .series-study-heading { display: flex; align-items: center; gap: 5px; }
+.series-study-heading > .series-tree-icon { width: 14px; height: 14px; }
 .series-study-heading > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .series-tree-icon { flex: 0 0 auto; width: 12px; height: 12px; align-self: center; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
 #other-studies { margin-bottom: 6px; }
@@ -325,7 +326,7 @@ header { position: relative; z-index: 5; }
 
 /* PACS server picker and settings dialog */
 .worklist-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: .55rem; }
-.series-study-heading { grid-column: 1 / -1; padding: 5px 4px; border-top: 1px solid var(--line); font-size: 11px; font-weight: 600; }
+.series-study-heading { grid-column: 1 / -1; padding: 5px 4px; border-top: 1px solid var(--line); font-size: 13px; font-weight: 600; }
 .worklist-heading h2 { margin: 0; }
 .worklist-heading button { display: grid; place-items: center; width: 30px; min-height: 28px; padding: 0; }
 .worklist-heading button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
