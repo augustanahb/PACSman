@@ -392,25 +392,30 @@ function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = 
 
 
 // Comparison retains only the requested planes, so multiple large series can stay open.
-async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent, progress) {
+async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent, progress, concurrency = 1) {
   const defaultVoi = seriesDicomWindow(geometry.items);
   const { rows, cols, spacing, axes, dz } = geometry;
   const depth = stack.length;
+  // Keep 8- and 16-bit samples as stored, so each cut needs two bytes per pixel instead of six.
+  const wide = Number(dicomValue(geometry.items[0], "00280100")) > 16;
   const cuts = planes.map(({ plane, index }) => {
     const coronal = plane === "coronal";
     const width = coronal ? cols : rows;
-    return { plane, index, width, coronal, values: new Float32Array(width * depth) };
+    return { plane, index, width, coronal, values: new (wide ? Float64Array : Uint16Array)(width * depth) };
   });
+  const scales = new Array(depth);
   let min = Infinity, max = -Infinity, reference, lastYield = performance.now();
-  for (let z = 0; z < depth; z++) {
-    if (!isCurrent()) return null;
+  async function readSlice(z) {
     const request = loadImage(stack[z]);
     try {
       const image = applyCtRescale(await request.promise, geometry.items[z]);
-      if (!isCurrent()) return null;
+      if (!isCurrent()) return;
       const pixels = image.getPixelData();
       if (pixels.length !== rows * cols) throw Error("Unexpected source dimensions.");
+      if (!wide && pixels.BYTES_PER_ELEMENT > 2) throw Error("Unexpected source pixel type.");
       const slope = image.slope ?? 1, intercept = image.intercept ?? 0;
+      // The decoder may choose a signed or unsigned type for each slice.
+      scales[z] = { slope, intercept, signed: !wide && (pixels instanceof Int16Array || pixels instanceof Int8Array) };
       if (z === Math.floor(depth / 2)) {
         reference = { windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
           ...(!image.voiLUT && defaultVoi) };
@@ -420,24 +425,42 @@ async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent,
         for (let i = 0; i < cut.width; i++) {
           const x = cut.coronal ? (axes[0] > 0 ? i : cols - i - 1) : cut.index;
           const y = cut.coronal ? cut.index : (axes[4] > 0 ? i : rows - i - 1);
-          const value = pixels[y * cols + x] * slope + intercept;
-          cut.values[row + i] = value;
-          min = Math.min(min, value);
-          max = Math.max(max, value);
+          const sample = pixels[y * cols + x];
+          const value = sample * slope + intercept;
+          cut.values[row + i] = sample;
+          if (value < min) min = value;
+          if (value > max) max = value;
         }
       }
     } finally {
       request.decache?.();
     }
+  }
+  for (let z = 0; z < depth; z += concurrency) {
+    if (!isCurrent()) return null;
+    const count = Math.min(concurrency, depth - z);
+    const settled = await Promise.allSettled(Array.from({ length: count }, (_, i) => readSlice(z + i)));
+    if (!isCurrent()) return null;
+    const failed = settled.find(item => item.status === "rejected");
+    if (failed) throw failed.reason;
     if (z === 0 || performance.now() - lastYield >= 24) {
-      progress(z + 1, depth);
+      progress(z + count, depth);
       await new Promise(resolve => setTimeout(resolve, 0));
       lastYield = performance.now();
     }
   }
+  if (!isCurrent()) return null;
   const slope = Math.max(.001, (max - min) / 65535);
   return cuts.map(({ plane, index, width, values, coronal }) => {
-    const data = Uint16Array.from(values, value => Math.min(65535, Math.round((value - min) / slope)));
+    // Rescale in place: every pixel is read once, then overwritten.
+    const data = wide ? new Uint16Array(values.length) : values;
+    for (let row = 0; row < depth; row++) {
+      const { slope: gain, intercept, signed } = scales[depth - 1 - row];
+      for (let i = row * width, end = i + width; i < end; i++) {
+        const sample = signed ? values[i] << 16 >> 16 : values[i];
+        data[i] = Math.max(0, Math.min(65535, Math.round((sample * gain + intercept - min) / slope)));
+      }
+    }
     return {
       plane, index,
       image: {
@@ -449,4 +472,29 @@ async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent,
       },
     };
   });
+}
+
+// Choose the cuts to read in one pass through a series that does not fit in memory.
+// Missing planes come first; otherwise extend a cached run before scrolling reaches its end.
+function planMprCuts(views, cached, bytes) {
+  const wanted = [];
+  for (const { plane, position, length, direction, cutBytes } of views) {
+    const size = Math.max(1, Math.min(length, Math.floor(bytes / views.length / cutBytes)));
+    const has = index => cached.has(plane + ":" + index);
+    let start;
+    if (!has(position)) {
+      const behind = direction ? Math.floor(size / 4) : Math.floor(size / 2);
+      start = direction < 0 ? position - (size - 1 - behind) : position - behind;
+    } else if (direction) {
+      let edge = position;
+      while (edge >= 0 && edge < length && has(edge)) edge += direction;
+      if (edge < 0 || edge >= length || Math.abs(edge - position) > size / 4) continue;
+      start = direction > 0 ? edge : edge - size + 1;
+    } else continue;
+    start = Math.max(0, Math.min(length - size, start));
+    for (let index = start; index < start + size; index++) {
+      if (!has(index)) wanted.push({ plane, index, urgent: !has(position) });
+    }
+  }
+  return wanted.some(cut => cut.urgent) ? wanted.filter(cut => cut.urgent) : wanted;
 }

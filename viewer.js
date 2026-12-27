@@ -632,12 +632,13 @@ function start() {
         const { tier, requested, workers, retained, ram, mpr, gpu, pressure, adapter } = effectiveProfile;
         appliedMemoryBudget = ram;
         decodedBudget = Math.max(16 * mib, Math.floor(ram / (4 * mib)) * mib);
-        const borrowed = runningMprJob?.borrowedCache || 0;
+        const borrowed = borrowedCacheBytes();
         const cacheLimit = Math.max(16 * mib, decodedBudget - borrowed);
         if (core.imageCache.getCacheInfo().maximumSizeInBytes !== cacheLimit) core.imageCache.setMaximumSizeBytes(cacheLimit);
         volumeBudget = ram - decodedBudget;
         comparisonBudget = Math.max(volumeBudget, mpr);
-        maxRetainedVolumes = retained;
+        // Under memory pressure keep only the series on screen.
+        maxRetainedVolumes = pressure ? 1 : retained;
         mprConcurrency = Math.min(workers, logicalCores, hardware.logicalCores);
         // Use Cornerstone's direct canvas path on low-tier desktops, as on the web.
         sliceTextureBudget = tier === "low" ? 0 : Math.floor(gpu * .35);
@@ -771,6 +772,8 @@ function start() {
   let projectionMode = "slice";
   const thicknessOverrides = new Map();
   let previewVolume;
+  // Full-resolution cuts read as needed when the whole series does not fit in memory.
+  let mprCuts;
   let currentGeometry;
   let volumeLoading = false;
   let mprMessage = "";
@@ -1481,7 +1484,7 @@ function start() {
         pacsLoadingStudies.clear();
         if (pacsMprPlaceholder && !volumeLoading) {
           setPacsMprPlaceholder(false);
-          if (!volume) setMprLayout(false);
+          if (!volume && !mprCuts) setMprLayout(false);
         }
         for (const bar of seriesList.querySelectorAll(".pacs-series-progress")) bar.remove();
       }
@@ -2048,7 +2051,7 @@ function start() {
   }
 
   function extendReceivingStack(group) {
-    if (volume || volumeLoading || previewVolume) return false;
+    if (volume || volumeLoading || previewVolume || mprCuts) return false;
     const { items, geometry } = orderSeries(group);
     const position = items.indexOf(stackItems[index]);
     if (position < 0) return false;
@@ -3438,7 +3441,7 @@ function start() {
   function updateOrientationChoices(menu, surface) {
     const state = gridPanes.get(surface.id);
     for (const button of menu.querySelectorAll("[data-view]")) {
-      button.disabled = button.dataset.view !== "axial" && !(state ? state.geometry : volume);
+      button.disabled = button.dataset.view !== "axial" && !(state ? state.geometry : volume || mprCuts);
       button.setAttribute("aria-pressed", button.dataset.view === paneView(surface));
     }
   }
@@ -3565,7 +3568,7 @@ function start() {
     const lastInput = lastSliceRequest;
     const { lookahead, pressure } = effectiveProfile;
     const mayWork = () => epoch === preloadEpoch && lastInput === lastSliceRequest && !document.hidden &&
-      !importing && !pacsLoadingStudies.size && !runningMprJob && !volumeRenderJob &&
+      !importing && !pacsLoadingStudies.size && !runningMprJob && !mprCuts?.reading && !volumeRenderJob &&
       !loading.size && !loadingPanes.size;
     if (!mayWork() || performance.now() - lastInput < effectiveProfile.frameMs) return;
     preloadingSeries = true;
@@ -3736,7 +3739,7 @@ function start() {
     updateWindowPresetLabel();
     const comparisonGuides = comparison?.columns.some(({ states }) =>
       states[0].geometry && states.some(state => state.view !== "axial"));
-    byId("crosshair").disabled = !displayed || (!volume && !comparisonGuides);
+    byId("crosshair").disabled = !displayed || (!volume && !mprCuts && !comparisonGuides);
     byId("delete-measurement").disabled = !measurements.size;
     updateViewportOverlays();
   }
@@ -3780,7 +3783,7 @@ function start() {
       const planeName = plane[0].toUpperCase() + plane.slice(1);
       setText(study, [
         value(metadata, "00080080"), value(metadata, "00081030"), dateTime,
-        volume ? (oblique ? "Oblique MPR " : "MPR ") + planeName : description,
+        volume || mprCuts ? (oblique ? "Oblique MPR " : "MPR ") + planeName : description,
         grid && comparison?.byPane.has(grid) && grid.geometry && grid.view[0].toUpperCase() + grid.view.slice(1),
       ].filter(Boolean).join("\n"));
     }
@@ -3854,7 +3857,8 @@ function start() {
     const grid = gridPanes.get(surface.id);
     const column = comparison?.byPane.get(grid);
     projection.disabled = grid ? !column?.volume : !volume || !mprSurfaces.includes(surface);
-    projection.title = column && !column.volume ? "Projection requires the full comparison volume" : "Projection mode";
+    projection.title = column && !column.volume ? "Projection requires the full comparison volume"
+      : !grid && mprCuts ? "Projection needs more free memory for this series" : "Projection mode";
     projection.value = projection.disabled ? "slice" : grid ? grid.projectionMode ?? "slice" : projectionMode;
   }
 
@@ -4100,7 +4104,7 @@ function start() {
     if (!preset || windowPresetMenu.disabled) return false;
     const image = core.getImage(activeSurface);
     if (!image || image.color) return false;
-    for (const surface of volume ? mprSurfaces : [activeSurface]) {
+    for (const surface of volume || mprCuts ? mprSurfaces.filter(core.getImage) : [activeSurface]) {
       changeViewport(settings => {
         if (key === "1") {
           const initial = core.getDefaultViewportForImage(surface, core.getImage(surface));
@@ -4208,6 +4212,7 @@ function start() {
     projectionMode = "slice";
     thicknessOverrides.clear();
     previewVolume = null;
+    stopMprCuts();
     currentGeometry = null;
     volumeLoading = false;
     mprMessage = "";
@@ -4243,7 +4248,7 @@ function start() {
   }
 
   function planeLength(plane) {
-    const ready = volume || previewVolume;
+    const ready = volume || previewVolume || mprCuts;
     return ready ? (plane === "coronal" ? ready.geometry.rows : ready.geometry.cols) : 0;
   }
 
@@ -4262,7 +4267,7 @@ function start() {
       }
       pane.querySelector(".plane-label").textContent = planeName(plane) + (incomplete ? " · Preview" : "");
       showReformat(plane, enabled);
-      if (!enabled) restoreViewport(surface, restoredPlanes?.[plane]);
+      if (!enabled && core.getImage(surface)) restoreViewport(surface, restoredPlanes?.[plane]);
     }
     updateControls(!!core.getImage(activeSurface));
   }
@@ -4315,10 +4320,10 @@ function start() {
       return;
     }
     const group = activeMprGroup();
-    if (!group || volumeLoading || volume) {
+    if (!group || volumeLoading || volume || mprCuts) {
       if (pacsMprPlaceholder && !volumeLoading) {
         setPacsMprPlaceholder(false);
-        if (!volume) setMprLayout(false);
+        if (!volume && !mprCuts) setMprLayout(false);
       }
       return;
     }
@@ -4370,7 +4375,7 @@ function start() {
     }
     const residentBudget = desktopMemory && group === active ? comparisonBudget : volumeBudget;
     const budget = residentBudget + (desktopMemory && group === active
-      ? Math.max(0, Math.min(fullBytes - residentBudget, decodedBudget - 64 * mib)) : 0);
+      ? Math.max(0, Math.min(fullBytes - residentBudget, decodedBudget - 16 * mib)) : 0);
     const estimate = Math.min(budget, fullBytes);
     const reserved = reservedMprBytes();
     const retainedBytes = trimRetainedVolumes(estimate + reserved);
@@ -4380,6 +4385,13 @@ function start() {
     }
 
     const allowedBytes = Math.max(0, budget - retainedBytes - reserved);
+    if (group === active && fullBytes > allowedBytes) {
+      mprJobs.delete(group);
+      runningMprJob = null;
+      startMprCuts(geometry, allowedBytes);
+      runNextMprJob();
+      return;
+    }
     job.reservedBytes = Math.min(allowedBytes, estimate);
     job.borrowedCache = budget - residentBudget;
     if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget - job.borrowedCache);
@@ -4404,7 +4416,11 @@ function start() {
     const resources = geometry.items.map(item => desktopMemory ? { id: desktopImageId(item) } : openImage(item));
     const loadSlice = id => {
       const cached = desktopMemory && core.imageCache.getImageLoadObject(id);
-      return cached ? { promise: cached.promise } : loadSliceImage(id);
+      if (!cached) return loadSliceImage(id);
+      // The volume keeps its own copy, so give the cached slice back as soon as it is copied.
+      return { promise: cached.promise, decache: () => {
+        if (core.imageCache.getImageLoadObject(id) === cached) core.imageCache.removeImageLoadObject(id);
+      } };
     };
     try {
       if (visible()) showMprJobProgress(job);
@@ -4423,22 +4439,13 @@ function start() {
       completedVolumes.set(group, {
         volume: ready,
         bytes: ready.slices.reduce((sum, slice) => sum + slice.pixels.byteLength, 0),
+        borrowedCache: job.borrowedCache,
       });
       if (visible()) displayReadyMpr(ready);
     } catch (error) {
       if (visible()) {
-        resetMpr();
-        currentGeometry = geometry;
-        if (performanceLogging) recordPerformance("slice-error", { stage: "mpr", ...imageErrorDetails(error) });
-        if (core.getImage(viewport) && viewport.classList.contains("has-image")) {
-          core.resize(viewport);
-          mprMessage = imageErrorDetails(error).kind === "memory"
-            ? "MPR reached the full-resolution memory limit. Showing the original stack."
-            : "MPR could not be built. Showing the original stack.";
-          reportTools();
-        } else {
-          void recoverOriginalStack();
-        }
+        if (imageErrorDetails(error).kind === "memory") startMprCuts(geometry, allowedBytes / 2);
+        else showStackAfterMprError(geometry, error);
       }
     } finally {
       resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
@@ -4447,10 +4454,167 @@ function start() {
         setLoading("mpr");
       }
       if (current()) mprJobs.delete(group);
-      if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget);
       if (runningMprJob === job) runningMprJob = null;
+      if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(Math.max(16 * mib, decodedBudget - borrowedCacheBytes()));
       runNextMprJob();
     }
+  }
+
+  function showStackAfterMprError(geometry, error) {
+    resetMpr();
+    currentGeometry = geometry;
+    if (performanceLogging) recordPerformance("slice-error", { stage: "mpr", ...imageErrorDetails(error) });
+    if (core.getImage(viewport) && viewport.classList.contains("has-image")) {
+      core.resize(viewport);
+      mprMessage = imageErrorDetails(error).kind === "memory"
+        ? "MPR reached the full-resolution memory limit. Showing the original stack."
+        : "MPR could not be built. Showing the original stack.";
+      reportTools();
+    } else {
+      void recoverOriginalStack();
+    }
+  }
+
+  // Decoded-cache memory lent to a volume stays lent for as long as that volume is kept.
+  function borrowedCacheBytes() {
+    return Math.max(runningMprJob?.borrowedCache || 0,
+      ...[...completedVolumes.values()].map(retained => retained.borrowedCache || 0));
+  }
+
+  let mprCutSerial = 0;
+
+  function startMprCuts(geometry, budget) {
+    stopMprCuts();
+    mprCuts = {
+      geometry, depth: geometry.items.length, cuts: new Map(), directions: {}, reading: null, timer: null,
+      budget: Math.max(64 * mib, Math.min(512 * mib, budget)),
+    };
+    if (performanceLogging) recordPerformance("mpr-on-demand", { images: mprCuts.depth, cutBudgetBytes: mprCuts.budget });
+    previewVolume = null;
+    volumeLoading = false;
+    mprMessage = "";
+    setPacsMprPlaceholder(false);
+    setLoading("mpr", "Preparing MPR…", 0, mprCuts.depth);
+    drawMprPanes(false);
+    labelMprCuts();
+    if (crosshairEnabled) centerCrosshair();
+    core.resize(viewport);
+    updateControls(!!core.getImage(activeSurface));
+    reportTools();
+  }
+
+  function labelMprCuts(percent) {
+    for (const surface of mprSurfaces.slice(1)) {
+      const pane = surface.closest(".pane");
+      pane.querySelector(".plane-label").textContent = planeName(pane.dataset.plane) +
+        (percent !== undefined && pendingDraws.has(surface) ? " · " + percent + "%" : " · On demand");
+    }
+  }
+
+  function stopMprCuts() {
+    if (!mprCuts) return;
+    clearTimeout(mprCuts.timer);
+    mprCuts = null;
+    mprSurfaces.slice(1).forEach(surface => setPendingDraw(surface));
+  }
+
+  function showMprCut(surface, plane) {
+    const cut = mprCuts.cuts.get(plane + ":" + positions[plane]);
+    if (cut) {
+      const settings = core.getImage(surface) ? core.getViewport(surface) : undefined;
+      presentImage(surface, cut, settings);
+      if (!settings) {
+        core.reset(surface);
+        restoreViewport(surface, restoredPlanes?.[plane]);
+      }
+      surface.classList.add("has-image");
+    } else {
+      // The pane still shows the previous cut, so mark it and block measuring until the new one arrives.
+      setPendingDraw(surface, { cut: true });
+    }
+    drawMeasurements(surface);
+  }
+
+  function planNextMprCuts(source) {
+    const { rows, cols } = source.geometry;
+    const views = ["coronal", "sagittal"].map(plane => ({
+      plane, position: positions[plane], length: plane === "coronal" ? rows : cols,
+      direction: source.directions[plane] ?? 0, cutBytes: (plane === "coronal" ? cols : rows) * source.depth * 2,
+    }));
+    return planMprCuts(views, source.cuts, source.budget / 2);
+  }
+
+  function scheduleMprCuts() {
+    const source = mprCuts;
+    const missing = ["coronal", "sagittal"].map(plane => plane + ":" + positions[plane])
+      .filter(key => !source.cuts.has(key));
+    if (source.reading) {
+      if (missing.every(key => source.reading.keys.has(key))) return;
+      source.reading.cancelled = true;
+    }
+    clearTimeout(source.timer);
+    source.timer = setTimeout(readMprCuts, source.cuts.size ? 120 : 0, source);
+  }
+
+  async function readMprCuts(source) {
+    // A cancelled pass schedules the next one when its last decode has finished.
+    if (mprCuts !== source || source.reading) return;
+    const batch = planNextMprCuts(source);
+    if (!batch.length) return;
+    const reading = source.reading = { keys: new Set(batch.map(({ plane, index }) => plane + ":" + index)), cancelled: false };
+    const { urgent } = batch[0];
+    const { rows, cols } = source.geometry;
+    let bytes = batch.reduce((sum, { plane }) => sum + (plane === "coronal" ? cols : rows) * source.depth * 2, 0);
+    // Free the cuts farthest from view first, so both sets together stay inside the budget.
+    const distance = key => {
+      const [plane, index] = key.split(":");
+      return Math.abs(index - positions[plane]);
+    };
+    const kept = [...source.cuts].sort(([a], [b]) => distance(a) - distance(b));
+    for (const [key, image] of kept) {
+      bytes += image.sizeInBytes;
+      if (bytes > source.budget && distance(key)) source.cuts.delete(key);
+    }
+    const current = () => mprCuts === source && !reading.cancelled;
+    const resources = source.geometry.items.map(item => desktopMemory ? { id: desktopImageId(item) } : openImage(item));
+    const load = id => {
+      const cached = desktopMemory && core.imageCache.getImageLoadObject(id);
+      return cached ? { promise: cached.promise } : loadSliceImage(id);
+    };
+    let failure;
+    try {
+      const cuts = await readComparisonCuts(load, source.geometry, resources.map(item => item.id), batch, current, (done, total) => {
+        if (loading.has("mpr")) setLoading("mpr", "Preparing MPR…", done, total);
+        else if (urgent) labelMprCuts(Math.round(done / total * 100));
+      }, mprConcurrency);
+      if (cuts && current()) {
+        const serial = ++mprCutSerial;
+        for (const { plane, index, image } of cuts) {
+          source.cuts.set(plane + ":" + index, { ...image, imageId: "mpr-cut:" + serial + ":" + plane + ":" + index });
+        }
+      }
+    } catch (error) {
+      failure = error;
+    } finally {
+      resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
+      source.reading = null;
+    }
+    if (mprCuts !== source) return;
+    if (failure && !reading.cancelled) {
+      showStackAfterMprError(source.geometry, failure);
+      return;
+    }
+    if (!reading.cancelled) {
+      setLoading("mpr");
+      for (const surface of mprSurfaces.slice(1)) {
+        const plane = surface.closest(".pane").dataset.plane;
+        if (pendingDraws.has(surface) && source.cuts.has(plane + ":" + positions[plane])) showMprCut(surface, plane);
+      }
+      labelMprCuts();
+      updateControls(!!core.getImage(activeSurface));
+      reportTools();
+    }
+    scheduleMprCuts();
   }
 
   function estimatedMprBytes(geometry) {
@@ -4475,9 +4639,14 @@ function start() {
   }
 
   function showReformat(plane, preserve = true) {
+    const surface = byId(plane);
+    if (mprCuts) {
+      showMprCut(surface, plane);
+      scheduleMprCuts();
+      return;
+    }
     const ready = volume || previewVolume;
     if (!ready) return;
-    const surface = byId(plane);
     const settings = preserve && core.getImage(surface) ? core.getViewport(surface) : undefined;
     const { slab } = thicknessFor(surface);
     const image = slab
@@ -4521,7 +4690,8 @@ function start() {
     if (plane === "axial") {
       if (stack.length) show(Math.max(0, Math.min(stack.length - 1, index + delta)));
       if (crosshair) crosshair.z = index;
-    } else if (volume || previewVolume) {
+    } else if (volume || previewVolume || mprCuts) {
+      if (mprCuts) mprCuts.directions[plane] = Math.sign(delta);
       positions[plane] = Math.max(0, Math.min(planeLength(plane) - 1, positions[plane] + delta));
       if (crosshair) crosshair[plane === "coronal" ? "y" : "x"] = positions[plane];
       showReformat(plane);
@@ -4560,7 +4730,8 @@ function start() {
   }
 
   function locateCrosshair(event, surface, handle = "center") {
-    if (!volume) return;
+    const source = volume || mprCuts;
+    if (!source) return;
     const plane = surface.closest(".pane").dataset.plane;
     const image = core.getImage(surface);
     const point = imagePoint(event, surface);
@@ -4579,8 +4750,8 @@ function start() {
     if (handle !== "vertical" && (point.y < 0 || point.y >= image.rows)) return;
     const x = Math.min(image.columns - 1, Math.round(point.x));
     const y = Math.min(image.rows - 1, Math.round(point.y));
-    const { cols, rows, axes } = volume.geometry;
-    const z = volume.depth - 1 - y;
+    const { cols, rows, axes } = source.geometry;
+    const z = source.depth - 1 - y;
     const previous = crosshair;
     if (plane === "axial") crosshair = { x, y, z: index };
     if (plane === "coronal") crosshair = { x: axes[0] > 0 ? x : cols - 1 - x, y: positions.coronal, z };
@@ -4606,11 +4777,12 @@ function start() {
   }
 
   function crosshairImagePoint(surface) {
-    if (!crosshair || !volume || gridPanes.has(surface.id) || !core.getImage(surface)) return null;
+    const source = volume || mprCuts;
+    if (!crosshair || !source || gridPanes.has(surface.id) || !core.getImage(surface)) return null;
     const plane = surface.closest(".pane").dataset.plane;
     if (oblique) return oblique.views[plane];
-    const { cols, rows, axes } = volume.geometry;
-    const z = volume.depth - 1 - crosshair.z;
+    const { cols, rows, axes } = source.geometry;
+    const z = source.depth - 1 - crosshair.z;
     return plane === "axial" ? { x: crosshair.x, y: crosshair.y } :
       plane === "coronal" ? { x: axes[0] > 0 ? crosshair.x : cols - 1 - crosshair.x, y: z } :
         { x: axes[4] > 0 ? crosshair.y : rows - 1 - crosshair.y, y: z };
@@ -4656,7 +4828,7 @@ function start() {
     const distance = Math.hypot(dx, dy);
     if (distance <= 13) return "center";
     for (const { handle, direction: [x, y] } of crosshairLines(surface, center)) {
-      if (Math.abs(dx * y - dy * x) <= 6) return event.altKey || distance >= 59 ? "rotate" : handle;
+      if (Math.abs(dx * y - dy * x) <= 6) return volume && (event.altKey || distance >= 59) ? "rotate" : handle;
     }
     return null;
   }
@@ -4677,7 +4849,8 @@ function start() {
       context.moveTo(x + dx * 7, y + dy * 7);
       context.lineTo(x + dx * radius, y + dy * radius);
       context.stroke();
-      for (const sign of [-1, 1]) {
+      // Rotated planes need the whole series in memory.
+      if (volume) for (const sign of [-1, 1]) {
         context.beginPath();
         context.arc(x + sign * dx * 65, y + sign * dy * 65, 3.2, 0, 2 * Math.PI);
         context.fill();
@@ -4817,7 +4990,8 @@ function start() {
     if (grid) return grid.items[grid.displayedAxial ?? grid.index]?.["00280030"]?.Value?.map(Number);
     const plane = surface.closest(".pane").dataset.plane;
     if (plane === "axial") return stackItems[index]?.["00280030"]?.Value?.map(Number);
-    return volume ? [volume.geometry.dz, volume.geometry.spacing[plane === "coronal" ? 1 : 0]] : null;
+    const geometry = (volume || mprCuts)?.geometry;
+    return geometry ? [geometry.dz, geometry.spacing[plane === "coronal" ? 1 : 0]] : null;
   }
 
   function isCtSurface(surface) {
@@ -5163,7 +5337,7 @@ function start() {
       }
     } else if (series.value !== "" && stackItems.length) {
       const views = { ...restoredPlanes, axial: saveView(viewport, index, stackItems[index]) };
-      if (volume || previewVolume) {
+      if (volume || previewVolume || mprCuts) {
         for (const plane of ["coronal", "sagittal"]) views[plane] = saveView(byId(plane), positions[plane]);
       }
       selected = { group: Number(series.value), primary: "axial", views };
@@ -5352,7 +5526,7 @@ function start() {
   function setCrosshairEnabled(enabled) {
     crosshairEnabled = enabled;
     crosshairToggle.setAttribute("aria-pressed", enabled);
-    if (enabled && volume) centerCrosshair();
+    if (enabled && (volume || mprCuts)) centerCrosshair();
     else {
       crosshair = null;
       surfaces.forEach(drawMeasurements);
@@ -5612,11 +5786,11 @@ function start() {
     }
     stopAutoAlignment();
     comparison?.columns.forEach(resetComparisonOblique);
-    const resetSurfaces = volume ? mprSurfaces : [activeSurface];
+    const resetSurfaces = volume || mprCuts ? mprSurfaces.filter(core.getImage) : [activeSurface];
     for (const surface of resetSurfaces) setEnhancement(surface, 0);
     if (oblique && volume) resetPlanes();
-    if (volume) {
-      for (const surface of mprSurfaces) core.reset(surface);
+    if (volume || mprCuts) {
+      for (const surface of resetSurfaces) core.reset(surface);
     } else core.reset(activeSurface);
     updateWindowPresetLabel();
   };
@@ -5626,7 +5800,7 @@ function start() {
     const key = event.key.toLowerCase();
     const orientation = { a: "axial", c: "coronal", s: "sagittal" }[key];
     const target = paneMenu?.surface ?? activeSurface;
-    if (!event.shiftKey && orientation && core.getImage(target) && (gridPanes.get(target.id)?.geometry || volume)) {
+    if (!event.shiftKey && orientation && core.getImage(target) && (gridPanes.get(target.id)?.geometry || volume || mprCuts)) {
       event.preventDefault();
       closeGridViewMenu(true);
       selectPaneOrientation(target, orientation);
@@ -5673,7 +5847,7 @@ function start() {
     const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".pane");
     if (!target || target === source || target.hidden) return null;
     if (gridLayout) return target.classList.contains("grid-pane") ? target : null;
-    return volume && mprSurfaces.some(surface => surface.closest(".pane") === target) ? target : null;
+    return (volume || mprCuts) && mprSurfaces.some(surface => surface.closest(".pane") === target) ? target : null;
   }
 
   function comparisonViewSlot(pane) {
@@ -5888,7 +6062,7 @@ function start() {
       const resize = !label && event.button === 0 ? rulerHandleAt(event, surface, activeTool !== "measure") : null;
       const handle = !label && !resize && event.button === 0 && activeTool === "scroll"
         ? (grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface)) : null;
-      const rightDrag = grid || volume ? "swap-view" : "none";
+      const rightDrag = grid || volume || mprCuts ? "swap-view" : "none";
       const mode = label ? "measurement-label" : resize ? "measure" : handle ? (grid ? "comparison-guide" : "crosshair") : [activeTool, "level", rightDrag, "pan", "measure"][event.button];
       if (!mode || (mode === "ellipse" && byId("ellipse").disabled)) return;
       event.preventDefault();
