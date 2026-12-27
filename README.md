@@ -1,6 +1,6 @@
 # PACSman Desktop
 
-The Rust desktop viewer uses Tauri on Windows and macOS and starts a private local PACS gateway. The browser-only site is maintained on the main branch.
+The PACSman desktop viewer is a Rust application built with Tauri. It starts a private local PACS gateway (a bundled Python process). The browser-only site is maintained on the main branch.
 
 ## Packaged apps
 
@@ -8,31 +8,19 @@ The **Build PACSman Rust** workflow produces a standalone Windows x64 EXE and se
 
 The Windows package has no publisher signature. The macOS packages are ad hoc signed and are not notarized.
 
-## Legacy Electron build
+## Build from source
 
-To build on your own machine, use Node.js 24 and a Python 3.14 environment for the target architecture. Run these commands from the repository root with that Python environment active:
-
-```sh
-python -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt
-npm ci
-npm run bundle:gateway
-npm run dist
-```
-
-Build on the platform you intend to distribute to. The output appears in `dist/`.
-
-## Run on Windows
-
-Install Node.js with npm and Python 3. From the repository root in PowerShell, run:
+Use Node.js 24, Rust (stable, with the `x86_64-pc-windows-msvc` target on Windows), and a Python 3.14 environment. From the repository root:
 
 ```powershell
 py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r desktop/requirements.txt
-npm ci
-npm start
+.\.venv\Scripts\python.exe -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt
+npm run bundle:gateway
+node rust-preview/stage-viewer.mjs
+cargo build --manifest-path rust-preview/Cargo.toml --release --locked
 ```
 
-If Python is already configured elsewhere, set `PACSMAN_PYTHON` to the absolute path of its executable before running `npm start`.
+The release executable is `rust-preview/target/release/pacsman-rust-preview.exe`. If Python is configured elsewhere, run the PyInstaller step with that interpreter.
 
 ## Search and Downloads
 
@@ -40,9 +28,9 @@ Open **Search**, then use the settings cog to enter the PACS host, port, remote 
 
 ## Local DICOM and ZIP files
 
-Use **Open** or drop a folder or ZIP onto the viewer. The Electron version streams ZIP entries to temporary Chromium storage and keeps their file contents on disk. Available storage, Chromium's quota and ZIP format support, and the viewer's 10,000-file import limit still apply. ZIP working files are cleared the next time the app starts. The PACS cache is separate.
+Use **Open** or drop a folder or ZIP onto the viewer. The viewer streams ZIP entries to temporary browser storage (OPFS) and keeps their file contents on disk. Available storage, the browser storage quota and ZIP format support, and the viewer's 10,000-file import limit still apply. ZIP working files are cleared the next time the app starts. The PACS cache is separate.
 
-The Python gateway listens on loopback and accepts HTTP requests carrying the current desktop session credential. The Electron window uses a sandboxed renderer and is restricted to its own gateway. The existing DIMSE connection supports C-FIND, C-GET and C-MOVE.
+The Python gateway listens on loopback and accepts HTTP requests carrying the current desktop session credential. The viewer window is restricted to its own gateway by the Tauri content security policy. The existing DIMSE connection supports C-FIND, C-GET and C-MOVE.
 ## Windows update packages
 
 Keep the full portable EXE on every GitHub release. To add a delta from a supported

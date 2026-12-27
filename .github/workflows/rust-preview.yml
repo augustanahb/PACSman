@@ -2,7 +2,7 @@ name: Build PACSman Rust
 
 on:
   push:
-    branches: [rust-preview]
+    branches: [rust]
   workflow_dispatch:
 
 permissions:
