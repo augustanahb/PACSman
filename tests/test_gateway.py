@@ -1,4 +1,5 @@
 """Run the real gateway against a synthetic PACS. No patient data."""
+import http.client
 import json
 import os
 import shutil
@@ -10,8 +11,10 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from io import BytesIO
 from pathlib import Path
 
+from pydicom import dcmread
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian
 from pynetdicom import AE, build_context, evt
@@ -23,6 +26,7 @@ TOKEN = "t" * 64
 STUDIES = {}
 FAILING = set()
 PARTIAL = {}  # Study UID: images sent before the transfer fails
+SLOW = {}  # Study UID: seconds between images
 
 
 def instance(study, series, number, storage=sop.CTImageStorage):
@@ -46,6 +50,14 @@ def instance(study, series, number, storage=sop.CTImageStorage):
 
 def find(event):
     study = event.identifier.StudyInstanceUID
+    if event.identifier.QueryRetrieveLevel == "SERIES":
+        series = [str(ds.SeriesInstanceUID) for ds in STUDIES.get(study, [])]
+        for uid in dict.fromkeys(series):
+            result = Dataset()
+            result.QueryRetrieveLevel, result.StudyInstanceUID, result.SeriesInstanceUID = "SERIES", study, uid
+            result.NumberOfSeriesRelatedInstances = series.count(uid)
+            yield 0xFF00, result
+        return
     result = Dataset()
     result.QueryRetrieveLevel = "STUDY"
     result.StudyInstanceUID = study
@@ -61,6 +73,7 @@ def get(event):
         if study in FAILING or sent == PARTIAL.get(study):
             yield 0xC000, None
             return
+        time.sleep(SLOW.get(study, 0))
         yield 0xFF00, ds
 
 
@@ -264,6 +277,51 @@ class GatewayTests(unittest.TestCase):
         final, _ = self.retrieve(study, False)
         self.assertIn("0xC000", final["error"])
         self.assertEqual(list((self.folder / "temp").rglob("incomplete-study")), [])
+
+    def test_series_counts_arrive_before_the_study(self):
+        study = ROOT_UID + ".12"
+        STUDIES[study] = [instance(study, series, n) for series, count in ((1, 2), (2, 5)) for n in range(1, count + 1)]
+        SLOW[study] = 0.4
+        request = urllib.request.Request(
+            self.origin + "/api/retrieve", headers={"X-PACSman-Session": TOKEN, "Origin": "https://tauri.localhost",
+                                                          "Content-Type": "application/json"},
+            data=json.dumps({"server": "demo", "temporary": True, "progressive": True,
+                             "studies": [{"study": study, "patient": "DEMO"}]}).encode())
+        with urllib.request.urlopen(request, timeout=60) as response:
+            cache = json.loads(response.readline())["preview"][0]["cache"]
+            seen = []
+            while not seen or not seen[-1]["finished"]:
+                time.sleep(0.1)
+                seen.append(json.loads(self.call(f"/dicomweb/cache/{cache}/studies/{study}/progress?offset=0")))
+            response.read()
+        expected = {f"{study}.1": 2, f"{study}.2": 5}
+        self.assertIn(expected, [snapshot["series"] for snapshot in seen if not snapshot["finished"]])
+        self.assertEqual(len(seen[-1]["items"]), 7)
+
+    def test_reads_reuse_a_connection_and_can_carry_the_token_in_accept(self):
+        study = ROOT_UID + ".13"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+        final, _ = self.retrieve(study)
+        path = f"/dicomweb/cache/{final['cache']}/studies/{study}/series/{study}.1/instances/{study}.1.2/file"
+        connection = http.client.HTTPConnection(self.origin.removeprefix("http://"), timeout=30)
+        self.addCleanup(connection.close)
+
+        def request(method, path, headers, body=None):
+            connection.request(method, path, body, {"Origin": "https://tauri.localhost", **headers})
+            response = connection.getresponse()
+            return response.status, response.read()
+
+        accept = "application/dicom;session="
+        status, image = request("GET", path, {"Accept": accept + TOKEN})
+        first = connection.sock
+        self.assertEqual(status, 200)
+        self.assertEqual(dcmread(BytesIO(image)).SOPInstanceUID, f"{study}.1.2")
+        self.assertEqual(request("GET", path, {"Accept": accept + TOKEN}), (200, image))
+        self.assertIs(connection.sock, first)
+        for headers in ({}, {"Accept": accept}, {"Accept": accept + "x" * 64}):
+            self.assertEqual(request("GET", path, headers)[0], 403, headers)
+        # Anything that changes data still needs the header, which other pages cannot send.
+        self.assertEqual(request("POST", "/api/retrieve", {"Accept": accept + TOKEN}, "{}")[0], 403)
 
     def test_transfer_errors_are_logged_without_patient_details(self):
         study = ROOT_UID + ".11"

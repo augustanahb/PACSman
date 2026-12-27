@@ -22,7 +22,10 @@
       const url = new URL(path, gateway.origin);
       if (url.origin !== gateway.origin) throw Error("Unknown PACS server.");
       const headers = new Headers(options?.headers);
-      headers.set("X-PACSman-Session", gateway.token);
+      // WebView2 asks the gateway for permission before each new address that has a custom header. That doubles
+      // the requests for a study. A read can carry the token in Accept, which needs no permission.
+      if (options?.method && options.method.toUpperCase() !== "GET") headers.set("X-PACSman-Session", gateway.token);
+      else headers.set("Accept", "application/dicom;session=" + gateway.token);
       return fetch(url, { ...options, headers, redirect: "error" });
     };
     try {

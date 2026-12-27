@@ -76,7 +76,22 @@ function mprArray(Type, length) {
     ? new Type(new SharedArrayBuffer(length * Type.BYTES_PER_ELEMENT)) : new Type(length);
 }
 
-async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, maxBytes = 768 * 1024 * 1024, concurrency = 1, checkpoint) {
+// A slice as a volume holds it: a copy of the pixels and what is needed to show them.
+function keepMprSlice(image, item) {
+  const pixels = image.getPixelData();
+  if (image.color || pixels.length !== Number(dicomValue(item, "00280010")) * Number(dicomValue(item, "00280011"))) return;
+  const copy = mprArray(pixels.constructor, pixels.length);
+  copy.set(pixels);
+  return {
+    pixels: copy, slope: image.slope ?? 1, intercept: image.intercept ?? 0,
+    minPixelValue: image.minPixelValue, maxPixelValue: image.maxPixelValue,
+    windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
+    modalityLUT: image.modalityLUT, voiLUT: image.voiLUT,
+  };
+}
+
+// keptSlice(item) can return a slice that is already in memory, from keepMprSlice.
+async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, maxBytes = 768 * 1024 * 1024, concurrency = 1, checkpoint, keptSlice) {
   const defaultVoi = seriesDicomWindow(geometry.items);
   const { rows, cols } = geometry;
   const planeSize = rows * cols;
@@ -94,34 +109,31 @@ async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, ma
   const center = Math.floor(depth / 2);
   let nextPreview = 0;
   async function decodeSlice(i) {
-    const load = loadImage(stack[i]);
+    let slice = keptSlice?.(geometry.items[i]);
+    const load = slice ? undefined : loadImage(stack[i]);
     try {
-      const image = applyCtRescale(await load.promise, geometry.items[i]);
-      if (!isCurrent()) return;
-      const pixels = image.getPixelData();
-      if (pixels.length !== rows * cols) throw Error("Unexpected source dimensions.");
-      bytes += planeSize * pixels.BYTES_PER_ELEMENT;
+      if (load) {
+        const image = applyCtRescale(await load.promise, geometry.items[i]);
+        if (!isCurrent()) return;
+        const pixels = image.getPixelData();
+        if (pixels.length !== planeSize) throw Error("Unexpected source dimensions.");
+        if (bytes + planeSize * pixels.BYTES_PER_ELEMENT > maxBytes) throw Error(limitError);
+        slice = keepMprSlice(image, geometry.items[i]);
+        if (!slice) throw Error("Unexpected source image.");
+      }
+      bytes += slice.pixels.byteLength;
       if (bytes > maxBytes) throw Error(limitError);
-      const slope = image.slope ?? 1;
-      const intercept = image.intercept ?? 0;
-      const copy = mprArray(pixels.constructor, pixels.length);
-      copy.set(pixels);
-      slices[i] = {
-        pixels: copy, slope, intercept,
-        minPixelValue: image.minPixelValue, maxPixelValue: image.maxPixelValue,
-        windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
-        modalityLUT: image.modalityLUT, voiLUT: image.voiLUT,
-      };
-      const a = image.minPixelValue * slope + intercept;
-      const b = image.maxPixelValue * slope + intercept;
+      slices[i] = slice;
+      const a = slice.minPixelValue * slice.slope + slice.intercept;
+      const b = slice.maxPixelValue * slice.slope + slice.intercept;
       min = Math.min(min, a, b);
       max = Math.max(max, a, b);
       if (i === center) reference = {
-        windowCenter: image.windowCenter, windowWidth: image.windowWidth, invert: image.invert,
-        ...(!image.voiLUT && defaultVoi),
+        windowCenter: slice.windowCenter, windowWidth: slice.windowWidth, invert: slice.invert,
+        ...(!slice.voiLUT && defaultVoi),
       };
     } finally {
-      load.decache?.();
+      load?.decache?.();
     }
   }
 
@@ -347,32 +359,24 @@ function interpolateObliqueSlice(p, offset, nx, ny, fx, fy) {
   return a + fy * (b - a);
 }
 
-function obliqueMprImage(volume, frame, plane, revision, preview = false, mode = "slice", thickness = 0) {
-  const draw = planObliqueMpr(volume, frame, plane, revision, preview, mode, thickness);
+function obliqueMprImage(volume, frame, plane, revision, mode = "slice", thickness = 0) {
+  const draw = planObliqueMpr(volume, frame, plane, revision, mode, thickness);
   for (let step = 0; step < draw.steps; step++) draw.run(step);
   return draw.image();
 }
 
-// The same drawing split into small steps, so a heavy slab need not hold up input.
-function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = "slice", thickness = 0, previewSamples = Infinity, output) {
+// The same drawing split into small steps, so a heavy slab need not hold up input. It is always full size, also
+// during a drag: a coarser image can lose a 1 mm finding.
+function planObliqueMpr(volume, frame, plane, revision, mode = "slice", thickness = 0, output) {
   const { slices, min, max, reference, geometry, depth } = volume;
   const { rows, cols, spacing, dz } = geometry;
-  const { h, v, x, y, sx, sy, width: nativeWidth, height: nativeHeight } = frame.views[plane];
+  const { h, v, x, y, sx, sy, width, height } = frame.views[plane];
   const steps = [spacing[1], spacing[0], dz];
   const normal = frame.views[plane].n.map((value, i) => value / steps[i]);
   const count = mode === "slice" ? 1 : Math.max(1, Math.min(31, Math.round(thickness * Math.hypot(...normal))));
-  // Slow computers move a coarser image. The full resolution returns when the drag ends.
-  const previewPixels = Math.max(70000, Math.min(168000, previewSamples / count));
-  const factor = preview
-    ? Math.max(1, Math.max(nativeWidth, nativeHeight) / 768, Math.sqrt(nativeWidth * nativeHeight / previewPixels))
-    : 1;
-  const width = Math.max(1, Math.round(nativeWidth / factor));
-  const height = Math.max(1, Math.round(nativeHeight / factor));
-  const offsetX = (nativeWidth - width * factor) / 2;
-  const offsetY = (nativeHeight - height * factor) / 2;
-  const origin = frame.pivot.map((value, i) => (value + h[i] * (offsetX - x) * sx + v[i] * (offsetY - y) * sy) / steps[i]);
-  const dx = h.map((value, i) => value * sx * factor / steps[i]);
-  const dy = v.map((value, i) => value * sy * factor / steps[i]);
+  const origin = frame.pivot.map((value, i) => (value - h[i] * x * sx - v[i] * y * sy) / steps[i]);
+  const dx = h.map((value, i) => value * sx / steps[i]);
+  const dy = v.map((value, i) => value * sy / steps[i]);
   const data = output ?? mprArray(Uint16Array, width * height);
   const slope = Math.max(.001, (max - min) / 65535);
   const upper = Math.min(65535, Math.round((max - min) / slope));
@@ -455,13 +459,13 @@ function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = 
   }
   const image = () => ({
     imageId: "oblique:" + revision + ":" + plane, width, height, rows: height, columns: width,
-    rowPixelSpacing: sy * factor, columnPixelSpacing: sx * factor,
-    previewGeometry: factor > 1 ? { factor, offsetX, offsetY } : undefined,
+    rowPixelSpacing: sy, columnPixelSpacing: sx,
     getPixelData: () => data, sizeInBytes: data.byteLength,
     minPixelValue: 0, maxPixelValue: upper, slope, intercept: min, color: false, rgba: false,
     ...reference,
   });
-  return { steps: Math.ceil(height / band), cost: width * height * count, output: data, run, image };
+  return { steps: Math.ceil(height / band), cost: width * height * count, output: data, run, image,
+    view: { width, height, count, origin, dx, dy, normal } };
 }
 
 

@@ -59,7 +59,7 @@ test("maximum, minimum and average slabs are ordered", () => {
 test("an unrotated oblique plane through a slice returns that slice", () => {
   const source = volume([1, 0, 0, 0, 1, 0]);
   const frame = context.makeObliqueMpr(source, { x: (cols - 1) / 2, y: (rows - 1) / 2, z: 5 });
-  const image = context.obliqueMprImage(source, frame, "axial", 1, false, "slice", 0);
+  const image = context.obliqueMprImage(source, frame, "axial", 1, "slice", 0);
   const pixels = image.getPixelData();
   assert.ok(pixels.length > 0);
   const seen = new Set();
@@ -80,7 +80,7 @@ test("rotated MIP, MinIP and slices match a plain per-voxel projection", () => {
         const spacing = [0.8, 0.7, 1.3], limits = [cols - 1, rows - 1, depth - 1];
         const count = Math.round(6 * Math.hypot(...view.n.map((value, i) => value / spacing[i])));
         for (const mode of ["slice", "mip", "minip"]) {
-          const image = context.obliqueMprImage(source, frame, plane, 1, false, mode, 6);
+          const image = context.obliqueMprImage(source, frame, plane, 1, mode, 6);
           const pixels = image.getPixelData();
           let checked = 0;
           for (let row = 0; row < image.height; row++) {
@@ -140,16 +140,30 @@ test("coronal and sagittal cuts match the source voxels", () => {
   }
 });
 
-test("a slow computer drags a coarser rotated image and still finishes at full resolution", () => {
-  const large = { ...volume([1, 0, 0, 0, 1, 0]), geometry: { cols: 512, rows: 512, spacing: [0.7, 0.8], axes: [1, 0, 0, 0, 1, 0], dz: 1.3 } };
-  const frame = context.makeObliqueMpr(large, { x: 256, y: 256, z: 5 });
-  const size = (preview, samples) => {
-    const { width, height } = context.planObliqueMpr(large, frame, "axial", 1, preview, "mip", 6, samples).image();
-    return width * height;
-  };
-  assert.ok(Math.abs(size(true, Infinity) - 168000) < 1000);
-  assert.ok(Math.abs(size(true, 1) - 70000) < 1000);
-  assert.strictEqual(size(false, 1), 512 * 512);
+test("a 1 mm finding keeps its full contrast in a rotated view, also while it moves", () => {
+  const size = 256, slices = Array.from({ length: 40 }, () => ({ pixels: new Int16Array(size * size).fill(40), slope: 1, intercept: 0 }));
+  const source = { slices, depth: 40, min: 40, max: 340, reformats: new Map(), reference: { windowCenter: 190, windowWidth: 300, invert: false },
+    geometry: { rows: size, cols: size, spacing: [1, 1], axes: [1, 0, 0, 0, 1, 0], dz: 1 } };
+  const threads = vm.createContext({ performance, setTimeout, clearTimeout, crossOriginIsolated: false, navigator: {}, document: {} });
+  for (const file of ["mpr.js", "mpr-threads.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "viewer", file), "utf8") +
+      "\nthis.threads = typeof mprThreads === 'object' && mprThreads;", threads);
+  }
+  // A faint and a dense finding.
+  for (const [x, y, z, density] of [[60, 71, 12, 100], [131, 90, 20, 340], [177, 154, 31, 100], [98, 201, 25, 340]]) {
+    slices[z].pixels[y * size + x] = density;
+    const frame = context.makeObliqueMpr(source, { x, y, z });
+    const view = frame.views.axial;
+    for (const key of ["h", "v", "n"]) view[key] = context.rotateMprVector(context.rotateMprVector(view[key], [1, 0, 0], .35), [0, 0, 1], .26);
+    for (const moving of [false, true]) for (const [mode, slab] of [["slice", 0], ["mip", 5]]) {
+      const plan = threads.threads.plan(source, frame, "axial", 1, moving, mode, slab);
+      for (let step = 0; step < plan.steps; step++) plan.run(step);
+      const image = plan.image();
+      assert.strictEqual(image.width * image.height, size * size);
+      const shown = image.getPixelData()[y * size + x] * image.slope + image.intercept;
+      assert.ok(Math.abs(shown - density) < .1, `${mode} moving ${moving}: ${shown} instead of ${density}`);
+    }
+  }
 });
 
 test("a rotated view is complete even when its worker threads never answer", () => {
@@ -162,7 +176,7 @@ test("a rotated view is complete even when its worker threads never answer", () 
   }
   const source = volume([1, 0, 0, 0, 1, 0]);
   const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
-  const expected = context.obliqueMprImage(source, frame, "coronal", 1, false, "mip", 6).getPixelData();
+  const expected = context.obliqueMprImage(source, frame, "coronal", 1, "mip", 6).getPixelData();
   source.slices = source.slices.map(slice => {
     const pixels = shared.mprArray(vm.runInContext("Int16Array", shared), slice.pixels.length);
     pixels.set(slice.pixels);
@@ -182,14 +196,64 @@ test("a rotated view is complete even when its worker threads never answer", () 
   assert.strictEqual(stopped, 3);
 });
 
+test("the processor draws a rotated view when the graphics chip is not ready, not suitable, or fails", async () => {
+  let failing = false, reads = 0, lost = 0;
+  // A stand-in for WebGL that fills each image with 7.
+  const gl = new Proxy({}, { get: (_, name) => ({
+    getError: () => failing ? 1 : undefined, isContextLost: () => false, getParameter: () => 2048, getProgramParameter: () => true,
+    getExtension: () => ({ loseContext: () => lost++ }), canvas: { removeEventListener() {} },
+    readPixels: (...args) => { reads++; args.at(-1).fill(7); },
+  })[name] ?? (/^[A-Z]/.test(name) ? undefined : () => ({})) });
+  const shared = vm.createContext({ performance, setTimeout, clearTimeout, crossOriginIsolated: false, navigator: { hardwareConcurrency: 8 },
+    document: { createElement: () => ({ addEventListener() {}, getContext: () => gl }) } });
+  for (const file of ["mpr.js", "mpr-gpu.js", "mpr-threads.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "viewer", file), "utf8") +
+      "\nthis.chip = typeof mprGpu === 'object' && mprGpu; this.threads = typeof mprThreads === 'object' && mprThreads;", shared);
+  }
+  const Pixels = vm.runInContext("Int16Array", shared);
+  const source = volume([1, 0, 0, 0, 1, 0]);
+  source.complete = true;
+  source.slices = source.slices.map(({ pixels }) => ({ pixels: Pixels.from(pixels), slope: 1, intercept: 0 }));
+  const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
+  const expected = [...context.obliqueMprImage(source, frame, "coronal", 1, "mip", 6).getPixelData()];
+  const draw = (from, preview = true) => {
+    const plan = shared.threads.plan(from, frame, "coronal", 1, preview, "mip", 6);
+    for (let step = 0; step < plan.steps; step++) plan.run(step);
+    return [...plan.image().getPixelData()];
+  };
+  const settle = () => new Promise(resolve => setTimeout(resolve, 30));
+
+  assert.deepStrictEqual(draw(source), expected, "no memory for the chip");
+  await settle();
+  assert.strictEqual(shared.chip.ready, false);
+  shared.chip.setLimit(1e9);
+  assert.deepStrictEqual(draw(source), expected, "still copying the series");
+  await settle();
+  assert.strictEqual(shared.chip.ready, true);
+  assert.ok(draw(source).every(value => value === 7));
+  assert.strictEqual(reads, 1);
+  assert.deepStrictEqual(draw(source, false), expected, "a still image never comes from the chip");
+  assert.strictEqual(reads, 1);
+  // One scale for the whole volume is a condition for the chip.
+  const mixed = { ...source, slices: source.slices.map((slice, z) => ({ ...slice, slope: z % 2 ? 1 : 1.5 })) };
+  assert.deepStrictEqual(draw(mixed), [...context.obliqueMprImage(mixed, frame, "coronal", 1, "mip", 6).getPixelData()]);
+  assert.strictEqual(reads, 1);
+  failing = true;
+  assert.deepStrictEqual(draw(source), expected, "the chip failed");
+  assert.strictEqual(shared.chip.ready, false);
+  assert.ok(lost > 0);
+  assert.deepStrictEqual(draw(source), expected, "and is not tried again");
+  assert.strictEqual(reads, 2);
+});
+
 test("drawing a rotated slab in steps gives the same pixels as drawing it at once", () => {
   const source = volume([1, 0, 0, 0, 1, 0]);
   const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
   const view = frame.views.coronal, axis = [0.6, 0, 0.8];
   for (const key of ["h", "v", "n"]) view[key] = context.rotateMprVector(view[key], axis, 0.4);
   for (const mode of ["mip", "minip"]) {
-    const whole = context.obliqueMprImage(source, frame, "coronal", 1, false, mode, 6).getPixelData();
-    const draw = context.planObliqueMpr(source, frame, "coronal", 1, false, mode, 6);
+    const whole = context.obliqueMprImage(source, frame, "coronal", 1, mode, 6).getPixelData();
+    const draw = context.planObliqueMpr(source, frame, "coronal", 1, mode, 6);
     assert.ok(draw.steps > 1 && draw.cost > whole.length);
     for (let step = 0; step < draw.steps; step++) draw.run(step);
     assert.deepStrictEqual([...draw.image().getPixelData()], [...whole]);
@@ -230,6 +294,35 @@ test("cuts read on demand match the source voxels", async () => {
       }
     }
   }
+});
+
+test("slices kept while a study arrives give the same volume without loading them again", async () => {
+  const source = volume([1, 0, 0, 0, 1, 0]);
+  const items = source.slices.map((_, z) => ({ z, "00280010": { Value: [rows] }, "00280011": { Value: [cols] } }));
+  const image = z => {
+    const { pixels, slope, intercept } = source.slices[z];
+    return { slope, intercept, minPixelValue: Math.min(...pixels), maxPixelValue: Math.max(...pixels), windowCenter: 40,
+      windowWidth: 400, invert: false, getPixelData: () => pixels };
+  };
+  const build = async kept => {
+    const loads = [];
+    const built = await context.readMprVolume(z => (loads.push(z), { promise: Promise.resolve(image(z)) }),
+      { ...source.geometry, items }, items.map(({ z }) => z), () => true, () => {}, undefined, 2, undefined, kept);
+    return { built, loads };
+  };
+  const plain = await build();
+  assert.strictEqual(plain.loads.length, depth);
+  const some = new Map(items.filter(({ z }) => z % 3).map(item => [item, context.keepMprSlice(image(item.z), item)]));
+  const reused = await build(item => some.get(item));
+  assert.deepStrictEqual(reused.loads.sort((a, b) => a - b), items.map(({ z }) => z).filter(z => z % 3 === 0));
+  assert.deepStrictEqual([reused.built.min, reused.built.max], [plain.built.min, plain.built.max]);
+  for (let z = 0; z < depth; z++) {
+    assert.deepStrictEqual([...reused.built.slices[z].pixels], [...source.slices[z].pixels]);
+    assert.strictEqual(reused.built.slices[z].slope, plain.built.slices[z].slope);
+  }
+  // A colour image or an unexpected size is not kept.
+  assert.strictEqual(context.keepMprSlice({ ...image(0), color: true }, items[0]), undefined);
+  assert.strictEqual(context.keepMprSlice(image(0), { "00280010": { Value: [rows + 1] }, "00280011": { Value: [cols] } }), undefined);
 });
 
 test("a cancelled on-demand read returns nothing and stops loading", async () => {

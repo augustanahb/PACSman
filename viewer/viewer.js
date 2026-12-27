@@ -391,7 +391,7 @@ function start() {
     };
     setInterval(() => {
       const consolePanel = byId("performance-console");
-      if (!consolePanel.open || byId("viewer-settings").hidden) return;
+      if (!consolePanel.open || !byId("viewer-settings").open) return;
       const lines = byId("performance-console-lines");
       const text = performanceEvents().slice(-18).map(({atMs, event, ...fields}) =>
         `${atMs.toFixed(1)}  ${event}  ${JSON.stringify(fields)}`).join("\n");
@@ -671,6 +671,9 @@ function start() {
         // Use Cornerstone's direct canvas path on low-tier desktops, as on the web.
         sliceTextureBudget = tier === "low" ? 0 : Math.floor(gpu * .35);
         grayscaleRenderer?.setBudget(sliceTextureBudget);
+        // The graphics chip holds a copy of the series only while its planes are rotated. Most PCs share their RAM with it.
+        const chipLimit = pressure || !graphicsProbe.available ? 0 : Math.min(768 * mib, hardware.availableBytes * .3);
+        if (!mprGpu.ready || !chipLimit) mprGpu.setLimit(chipLimit);
         trimRetainedVolumes();
         if (previous && (previous.ram > ram || previous.tier !== tier)) preloadEpoch++;
         if (previous && pressure > previous.pressure && comparison) {
@@ -689,8 +692,8 @@ function start() {
         }
         const profileLabel = tier[0].toUpperCase() + tier.slice(1);
         byId("performance-tier-status").textContent = profileLabel + (pressure ? " · memory pressure" : "");
-        const label = byId("performance-tier-status");
-        label.title = [adapter?.name || graphicsProbe.renderer, Math.round(hardware.totalBytes / (1024 * mib)) + " GB RAM",
+        byId("performance-in-use").hidden = false;
+        byId("performance-hardware").textContent = [adapter?.name || graphicsProbe.renderer, Math.round(hardware.totalBytes / (1024 * mib)) + " GB RAM",
           hardware.logicalCores + " logical cores", adapter?.dedicatedBytes ? Math.round(adapter.dedicatedBytes / mib) + " MiB dedicated VRAM" : ""]
           .filter(Boolean).join(" · ");
         const profileKey = [tier, requested, ram, gpu, pressure].join("/");
@@ -710,12 +713,18 @@ function start() {
     return budgetRequest;
   }
 
+  // A closed study otherwise stays in memory until the browser engine decides to clean up. The next study then
+  // finds too little free memory, and its MPR falls back to reading slices again for every cut.
+  async function reclaimMemory() {
+    if (!desktopMemory || typeof window.gc !== "function") return;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await window.gc({ type: "major", execution: "async" });
+    await refreshCacheBudget();
+  }
+
   // Panes whose image is still behind the crosshair. Nothing may be measured on them.
   const pendingDraws = new Map();
   const drawNowLimit = 3e6; // voxel samples; larger slabs would noticeably stall input
-
-  // Voxel samples this computer can project in about 12 ms, for the image shown during a drag.
-  let previewSamples;
 
   function setPendingDraw(surface, job) {
     if (job) pendingDraws.set(surface, job);
@@ -727,19 +736,31 @@ function start() {
     return core.getEnabledElements().find(entry => entry.element === surface)?.image;
   }
 
-  // request: plan() builds the drawing, current() says it is still wanted, show(image) presents it.
-  function drawRotated(surface, request) {
-    const plan = request.plan();
+  // The graphics chip only draws while a view moves. Its rounding is not exactly the processor's, so once
+  // the view rests, every image it drew is replaced by the processor's.
+  const chipDraws = new Map();
+  let chipSettle;
+  function settleChipDraw(surface, request) {
+    chipDraws.set(surface, request);
+    clearTimeout(chipSettle);
+    chipSettle = setTimeout(() => {
+      const waiting = [...chipDraws];
+      chipDraws.clear();
+      for (const [surface, request] of waiting) {
+        if (shownImage(surface)?.fromChip && request.current()) drawRotated(surface, request, true);
+      }
+    }, 200);
+  }
+
+  // request: plan(still) builds the drawing, current() says it is still wanted, show(image) presents it.
+  function drawRotated(surface, request, still = false) {
+    const plan = request.plan(still);
     if (plan.cost <= drawNowLimit) {
       setPendingDraw(surface);
-      const start = performance.now();
       for (let step = 0; step < plan.steps; step++) plan.run(step);
       const image = plan.image();
-      // Keep the estimate fixed during a drag, so the preview size does not flicker.
-      if (previewSamples === undefined || !image.previewGeometry) {
-        previewSamples = plan.cost * 12 / Math.max(.1, performance.now() - start);
-      }
       request.show(image);
+      if (image.fromChip) settleChipDraw(surface, request);
       return;
     }
     const running = pendingDraws.get(surface);
@@ -1452,6 +1473,13 @@ function start() {
   const reversePacsStudies = new Set();
   // When each series last received an image, so its bar can stop once images stop arriving.
   const seriesArrivals = new Map();
+  // Image count of each series according to the PACS, when it tells.
+  const seriesTotals = new Map();
+
+  function seriesReceived(items) {
+    const total = seriesTotals.get(value(items[0], "0020000E"));
+    return total > 0 && items.length >= total;
+  }
 
   function updateSeriesProgress(checked) {
     for (const bar of seriesList.querySelectorAll(".pacs-series-progress")) {
@@ -1552,6 +1580,7 @@ function start() {
     pacsTransfer = transfer;
     pacsLoadingStudies.clear();
     seriesArrivals.clear();
+    seriesTotals.clear();
     // A retry adds the missing images to the study already on screen.
     const existing = new Set(append && !retry ? groups.map(items => value(items[0], "0020000D")) : []);
     const states = entries.filter(({ study }) => !existing.has(study))
@@ -1578,7 +1607,8 @@ function start() {
         const additions = new Map();
         let settled = false;
         const outcomes = [];
-        for (const { state, items, finished, error, reverse, partial, received, total, server } of snapshots) {
+        for (const { state, items, finished, error, reverse, partial, received, total, server, series: totals } of snapshots) {
+          for (const [uid, count] of Object.entries(totals ?? {})) seriesTotals.set(uid, count);
           if (reverse) reversePacsStudies.add(state.study);
           state.offset += items.length;
           state.finished = finished;
@@ -1610,6 +1640,10 @@ function start() {
           updateLayoutChoice();
           displaySeries([...additions.values()], entries.map(entry => entry.study), { compare: false });
           displayed = true;
+        } else if (additions.size && series.value === "" && !gridLayout && !stackItems.length) {
+          // A scout often arrives first, on its own. It is hidden, so nothing could be opened then.
+          const items = new Map([...additions, ...groups.flat().map(item => [value(item, "00080018"), item])]);
+          displaySeries([...items.values()], entries.map(entry => entry.study), { compare: false });
         } else if (displayed && (additions.size || settled)) {
           const selected = series.value === "" ? -1 : Number(series.value);
           const active = groups[selected];
@@ -1641,6 +1675,8 @@ function start() {
             prepareMpr();
           }
         }
+        // The series on screen can be complete while others are still arriving.
+        if (!settled && pacsMprPlaceholder && !receivingMprSeries()) prepareMpr();
         for (const { study, error, partial, received, total, server } of outcomes) {
           const previous = incompleteStudies.get(study);
           if (!error) incompleteStudies.delete(study);
@@ -1816,6 +1852,7 @@ function start() {
     byId("patient-name").textContent = "";
     byId("patient-details").replaceChildren();
     generation++;
+    keptSlices = undefined;
     clearGrid();
     resetMpr();
     localUrls.forEach((url) => URL.revokeObjectURL(url));
@@ -1840,6 +1877,7 @@ function start() {
     core.enable(viewport);
     viewport.classList.remove("has-image");
     updateControls(false);
+    void reclaimMemory();
   }
 
   function ctGeometry(items) {
@@ -1985,7 +2023,7 @@ function start() {
         items.length + (items.length === 1 ? " image" : " images")].filter(Boolean).join(" · ");
       caption.append(title, detail);
       button.title = [title.textContent, detail.textContent].filter(Boolean).join(" · ");
-      const expected = Number(value(item, "00201209"));
+      const expected = Number(value(item, "00201209")) || seriesTotals.get(value(item, "0020000E"));
       if (pacsLoadingStudies.has(uid) && !(expected > 0 && items.length >= expected)) {
         const bar = document.createElement("progress");
         bar.className = "pacs-series-progress";
@@ -2210,7 +2248,7 @@ function start() {
     const seriesNumber = value(item, "00200011");
     const instance = value(item, "00200013");
     const reference = seriesNumber === "" ? [] : ["S" + seriesNumber];
-    if (pacsLoadingStudies.has(study)) {
+    if (pacsLoadingStudies.has(study) && !seriesReceived(items)) {
       if (instance !== "") reference.push("Instance " + instance);
       reference.push(items.length + " received");
     } else {
@@ -2299,6 +2337,7 @@ function start() {
     localUrls.forEach((url) => URL.revokeObjectURL(url));
     localUrls = [];
     stackItems = items;
+    if (keptSlices && keptSlices.key !== displayedSeriesKey(items[0])) keptSlices = undefined;
     if (pacsLoadingStudies.has(value(items[0], "0020000D")) && !saved) {
       stackScrollDirection = reversePacsStudies.has(value(items[0], "0020000D")) || isCranialSeries(items[0]) ? -1 : 1;
     }
@@ -3099,7 +3138,7 @@ function start() {
     const revision = ++obliqueRevision;
     for (const state of column.states) {
       if (state.surface.closest(".pane").hidden) continue;
-      if (changedPlanes && !changedPlanes.has(state.view) && !core.getImage(state.surface)?.previewGeometry &&
+      if (changedPlanes && !changedPlanes.has(state.view) && !core.getImage(state.surface)?.fromChip &&
           !pendingDraws.has(state.surface)) {
         drawMeasurements(state.surface);
         continue;
@@ -3107,18 +3146,12 @@ function start() {
       const { oblique: frame, volume: source } = column;
       const view = state.view;
       drawRotated(state.surface, {
-        plan: () => mprThreads.plan(source, frame, view, revision, preview,
-          state.projectionMode ?? "slice", comparisonSlab(state, column), previewSamples),
+        plan: still => mprThreads.plan(source, frame, view, revision, preview && !still,
+          state.projectionMode ?? "slice", comparisonSlab(state, column)),
         current: () => column.oblique === frame && column.volume === source && state.view === view &&
           !!comparison?.columns.includes(column),
         show: image => {
-          const settings = comparisonSliceViewport(state.surface, image);
-          if (settings) {
-            const ratio = (image.previewGeometry?.factor ?? 1) / (core.getImage(state.surface).previewGeometry?.factor ?? 1);
-            settings.translation.x /= ratio;
-            settings.translation.y /= ratio;
-          }
-          presentImage(state.surface, image, settings);
+          presentImage(state.surface, image, comparisonSliceViewport(state.surface, image));
           drawMeasurements(state.surface);
         },
       });
@@ -3788,6 +3821,7 @@ function start() {
 
   async function preloadSeries() {
     if (preloadingSeries || !appliedMemoryBudget || !groups.length || !effectiveProfile) return;
+    void keepReceivedSlices();
     const activeGrid = gridPanes.get(activeSurface.id);
     if (activeGrid && activeGrid.view !== "axial") return;
     let activeItems = activeGrid?.items.length ? activeGrid.items : stackItems;
@@ -3835,7 +3869,7 @@ function start() {
           for (const target of targets) {
             if (!mayWork()) return;
             const item = items[target];
-            if (!item) continue;
+            if (!item || keptSlices?.slices.has(item)) continue;
             const { maximumSizeInBytes, cacheSizeInBytes } = core.imageCache.getCacheInfo();
             const footprint = Number(value(item, "00280010")) * Number(value(item, "00280011")) * 4;
             // The foreground window may cycle the LRU when it is full. Peer and
@@ -3856,6 +3890,76 @@ function start() {
       }
     } finally {
       preloadingSeries = false;
+    }
+  }
+
+  // Slices of the series on screen, kept in memory while its study arrives from the PACS. Scrolling then
+  // does not read them from the gateway again, and MPR is built from them once the series is complete.
+  let keptSlices;
+  let keepingSlices = false;
+
+  function keptSliceImage(item, slice, imageId) {
+    const [row, column] = (item["00280030"]?.Value ?? []).map(Number);
+    return mprAxialImage({ slices: [slice], geometry: { rows: Number(value(item, "00280010")),
+      cols: Number(value(item, "00280011")), spacing: [row || 1, column || 1] } }, 0, imageId);
+  }
+
+  function receivingStack() {
+    return !gridLayout && stackItems.length > 1 && !isJoinedSeries(stackItems) && isGrayscaleImage(stackItems[0]) &&
+      pacsLoadingStudies.has(value(stackItems[0], "0020000D"));
+  }
+
+  // The missing slice that scrolling reaches first. The other direction counts as farther away.
+  function nextSliceToKeep() {
+    for (let distance = 0; distance < stackItems.length; distance++) {
+      for (const position of [index + distance * stackScrollDirection, index - Math.floor(distance / 3) * stackScrollDirection]) {
+        const item = stackItems[position];
+        if (item && !keptSlices.slices.has(item) && !keptSlices.failed.has(item)) return position;
+      }
+    }
+    return -1;
+  }
+
+  async function keepReceivedSlices() {
+    if (keepingSlices || !receivingStack()) return;
+    const key = displayedSeriesKey(stackItems[0]);
+    if (keptSlices?.key !== key) keptSlices = { key, slices: new Map(), failed: new Set(), bytes: 0 };
+    const kept = keptSlices;
+    keepingSlices = true;
+    try {
+      const mayWork = () => keptSlices === kept && receivingStack() && !document.hidden && !importing && !volumeRenderJob &&
+        !firstImagePending && !runningMprJob;
+      let lastYield = performance.now();
+      while (mayWork()) {
+        const position = nextSliceToKeep();
+        if (position < 0) return;
+        const item = stackItems[position];
+        const bytes = Number(value(item, "00280010")) * Number(value(item, "00280011")) * 2;
+        // The budget is what is still free, so it does not count the slices already kept.
+        if (bytes > comparisonBudget - 32 * mib || bytes > 32 * mib) return;
+        const id = stack[position];
+        const cached = core.imageCache.getImageLoadObject(id);
+        const load = cached ?? loadSliceImage(id);
+        try {
+          const slice = keepMprSlice(applyCtRescale(await load.promise, item), item);
+          if (keptSlices !== kept) return;
+          if (slice) {
+            kept.slices.set(item, slice);
+            kept.bytes += slice.pixels.byteLength;
+            comparisonBudget -= slice.pixels.byteLength;
+          } else kept.failed.add(item);
+        } catch {
+          kept.failed.add(item);
+        } finally {
+          if (!cached) load.decache?.();
+        }
+        if (performance.now() - lastYield >= 8) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          lastYield = performance.now();
+        }
+      }
+    } finally {
+      keepingSlices = false;
     }
   }
 
@@ -4109,6 +4213,7 @@ function start() {
     const ticket = ++generation;
     const item = stackItems[position];
     const imageId = stack[position];
+    const slices = stack;
     const stride = Math.max(1, Math.abs(position - index));
     if (preserve && position !== index) stackScrollDirection = Math.sign(position - index);
     index = position;
@@ -4126,17 +4231,28 @@ function start() {
       const ready = volume || previewVolume || mprJobs.get(activeMprGroup())?.preview;
       if (desktopMemory && preserve && !ready?.slices[index]) loadSlicesAhead(position, stride);
       const { slab } = thicknessFor(viewport);
+      const kept = !ready?.slices[index] && keptSlices?.slices.get(item);
       let image = slab
         ? mprSlabImage(volume, "axial", index, projectionMode, slab)
         : ready?.slices[index] ? mprAxialImage(ready, index, imageId)
-        : await visibleSliceLoad(imageId);
+        : kept ? keptSliceImage(item, kept, imageId)
+        : preserve ? await nextScrollSlice(imageId, ticket) : await visibleSliceLoad(imageId);
+      if (!image) return;
       if (!slab) image = applyCtRescale(image, item);
       if (selectedSeriesWindow && !image.voiLUT && !missingCtRescale(item)) {
         image = { ...image, ...selectedSeriesWindow };
       }
       // Resizing a pane clears it. Leave the current frame first, so the next one draws every pane before it is painted.
       if (seriesLayoutPending) await new Promise(resolve => setTimeout(resolve));
-      if (ticket !== generation) return;
+      if (ticket !== generation) {
+        // The scroll has moved on, but this slice is newer than the one on screen. Without it a flick shows nothing until it ends.
+        if (preserve && !slab && !seriesLayoutPending && ticket > paintedSlice && stack === slices && core.getImage(viewport)) {
+          paintedSlice = ticket;
+          presentImage(viewport, image, core.getViewport(viewport));
+        }
+        return;
+      }
+      paintedSlice = ticket;
       applySeriesLayout();
       const settings = preserve && core.getImage(viewport) ? core.getViewport(viewport) : undefined;
       presentImage(viewport, image, settings);
@@ -4169,13 +4285,31 @@ function start() {
   // ready or under way when needed. The idle preloader only runs between scroll steps.
   let slicesAhead = 0;
   function loadSlicesAhead(position, stride) {
-    if (!effectiveProfile || stride > 8) return;
+    // When loading falls behind the scroll, the slice to show next comes first.
+    if (!effectiveProfile || stride > 8 || scrollLoads.size) return;
     for (let step = 1; step <= effectiveProfile.lookahead && slicesAhead < effectiveProfile.workers; step++) {
-      const id = stack[position + step * stride * stackScrollDirection];
-      if (!id || core.imageCache.getImageLoadObject(id)) continue;
+      const ahead = position + step * stride * stackScrollDirection;
+      const id = stack[ahead];
+      if (!id || core.imageCache.getImageLoadObject(id) || keptSlices?.slices.has(stackItems[ahead])) continue;
       slicesAhead++;
       measuredSliceLoad(id, "ahead").catch(() => {}).finally(() => { slicesAhead--; });
     }
+  }
+
+  // A fast flick asks for slices faster than they can be loaded. Two load at a time, and the next is always the
+  // newest one asked for, so the slices in between do not hold it up.
+  const scrollLoads = new Set();
+  let paintedSlice = 0;
+  async function nextScrollSlice(id, ticket) {
+    while (scrollLoads.size > 1 && !core.imageCache.getImageLoadObject(id)) {
+      await Promise.race(scrollLoads);
+      if (ticket !== generation) return;
+    }
+    const load = visibleSliceLoad(id);
+    const settled = load.then(() => {}, () => {});
+    scrollLoads.add(settled);
+    settled.then(() => scrollLoads.delete(settled));
+    return load;
   }
 
   async function visibleSliceLoad(id) {
@@ -4511,6 +4645,7 @@ function start() {
     alignmentStatus.textContent = "";
     volume = null;
     mprThreads.release();
+    mprGpu.release();
     projectionMode = "slice";
     thicknessOverrides.clear();
     previewVolume = null;
@@ -4625,7 +4760,7 @@ function start() {
   function receivingMprSeries() {
     const selected = series.value === "" ? null : groups[Number(series.value)];
     return preferMpr && !gridLayout && selected && !isJoinedSeries(selected) &&
-      pacsLoadingStudies.has(value(selected[0], "0020000D"));
+      pacsLoadingStudies.has(value(selected[0], "0020000D")) && !seriesReceived(selected);
   }
 
   function prepareMpr(keepLoadingPanes = false) {
@@ -4681,6 +4816,7 @@ function start() {
         releaseInactivePreloads(group);
         trimRetainedVolumes(fullBytes + reservedMprBytes());
         await refreshCacheBudget();
+        if (fullBytes > comparisonBudget + (keptSlices?.bytes ?? 0)) await reclaimMemory();
       }
       if (mprJobs.get(group) !== job || activeMprGroup() !== group) {
         if (runningMprJob === job) runningMprJob = null;
@@ -4688,7 +4824,9 @@ function start() {
         return;
       }
     }
-    const residentBudget = desktopMemory && group === active ? comparisonBudget : volumeBudget;
+    // Memory already holding this series' slices becomes part of the volume.
+    const kept = group === active && keptSlices?.key === displayedSeriesKey(group[0]) ? keptSlices : undefined;
+    const residentBudget = desktopMemory && group === active ? comparisonBudget + (kept?.bytes ?? 0) : volumeBudget;
     const budget = residentBudget + (desktopMemory && group === active
       ? Math.max(0, Math.min(fullBytes - residentBudget, decodedBudget - 16 * mib)) : 0);
     const estimate = Math.min(budget, fullBytes);
@@ -4751,8 +4889,9 @@ function start() {
               showMprJobProgress(job);
             }
           } else if (visible()) showMprJobProgress(job);
-        }, allowedBytes, mprConcurrency, waitForPriority);
+        }, allowedBytes, mprConcurrency, waitForPriority, item => kept?.slices.get(item));
       if (!current() || !ready) return;
+      if (kept && keptSlices === kept) keptSlices = undefined;
       completedVolumes.set(group, {
         volume: ready,
         bytes: ready.slices.reduce((sum, slice) => sum + slice.pixels.byteLength, 0),
@@ -5081,16 +5220,11 @@ function start() {
   }
 
   function imagePoint(event, surface) {
-    const point = core.pageToPixel(surface, event.pageX, event.pageY);
-    const preview = core.getImage(surface)?.previewGeometry;
-    return preview ? { x: point.x * preview.factor + preview.offsetX, y: point.y * preview.factor + preview.offsetY } : point;
+    return core.pageToPixel(surface, event.pageX, event.pageY);
   }
 
   function nativeToCanvas(surface, point) {
-    const preview = core.getImage(surface)?.previewGeometry;
-    return core.pixelToCanvas(surface, preview ? {
-      x: (point.x - preview.offsetX) / preview.factor, y: (point.y - preview.offsetY) / preview.factor,
-    } : point);
+    return core.pixelToCanvas(surface, point);
   }
 
   function centerCrosshair() {
@@ -5235,15 +5369,11 @@ function start() {
   function displayOblique(surface, frame, plane, revision, preview) {
     const source = volume, mode = projectionMode;
     drawRotated(surface, {
-      plan: () => mprThreads.plan(source, frame, plane, revision, preview, mode, thicknessFor(surface).slab, previewSamples),
+      plan: still => mprThreads.plan(source, frame, plane, revision, preview && !still, mode, thicknessFor(surface).slab),
       current: () => volume === source && oblique === frame && projectionMode === mode &&
         surface.closest(".pane").dataset.plane === plane,
       show: image => {
         const view = core.getViewport(surface);
-        const ratio = (image.previewGeometry?.factor ?? 1) / (core.getImage(surface)?.previewGeometry?.factor ?? 1);
-        view.scale *= ratio;
-        view.translation.x /= ratio;
-        view.translation.y /= ratio;
         view.pixelReplication = false;
         presentImage(surface, image, view);
       },
@@ -5295,7 +5425,8 @@ function start() {
       if (obliqueScrollJobs.get(surface) !== job) return;
       obliqueScrollJobs.delete(surface);
       if (oblique !== frame || !volume) return;
-      displayOblique(surface, frame, plane, revision, false);
+      // The chip can draw full-size images while this scroll lasts. Otherwise each one is drawn as a still image.
+      displayOblique(surface, frame, plane, revision, mprGpu.quick(volume));
       mprSurfaces.forEach(drawMeasurements);
     });
   }
@@ -5459,11 +5590,7 @@ function start() {
   function ellipseHu(surface, ellipse) {
     const image = core.getImage(surface);
     if (!image || image.color || image.uncalibratedCt) return null;
-    const { factor = 1, offsetX = 0, offsetY = 0 } = image.previewGeometry || {};
-    const { x, y, rx, ry } = ellipseBounds({
-      start: { x: (ellipse.start.x - offsetX) / factor, y: (ellipse.start.y - offsetY) / factor },
-      end: { x: (ellipse.end.x - offsetX) / factor, y: (ellipse.end.y - offsetY) / factor },
-    });
+    const { x, y, rx, ry } = ellipseBounds(ellipse);
     if (!rx || !ry) return null;
     const pixels = image.getPixelData();
     let sum = 0, count = 0, min = Infinity, max = -Infinity;
@@ -5921,94 +6048,87 @@ function start() {
 
   const settings = byId("viewer-settings");
   const settingsButton = byId("open-viewer-settings");
-  const settingsForm = settings.querySelector("form");
   const settingsError = settings.querySelector(".settings-error");
   const version = document.querySelector('meta[name="pacsman-version"]')?.content;
-  if (version) {
-    byId("settings-version").textContent = `v${version}`;
-    byId("settings-version").hidden = false;
+  const settingsNav = settings.querySelector(".settings-nav");
+  const preferenceFields = [...settings.querySelectorAll("[name]")].filter(field => field.name in preferences);
+  const settingsSection = name => settingsNav.querySelector(`[data-section="${name}"]`);
+
+  function showSettingsError(error) {
+    settingsError.textContent = error?.message ?? "";
+    settingsError.hidden = !error;
   }
+
+  function showSettingsSection(name) {
+    showSettingsError();
+    for (const button of settingsNav.querySelectorAll("button")) {
+      if (button.dataset.section === name) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    }
+    for (const section of settings.querySelectorAll(".settings-content > section")) {
+      section.hidden = section.dataset.section !== name;
+    }
+    if (name === "downloads") void updateDownloadLocation();
+    if (name === "pacs") void window.pacsSettings.show();
+  }
+
+  if (version) {
+    byId("settings-version").textContent = version;
+    settingsSection("updates").hidden = false;
+  }
+  if (window.pacsSettings) settingsSection("pacs").hidden = false;
   if (window.pacsmanDesktop?.portableUpdate) {
-    byId("portable-update-settings").hidden = false;
+    settingsSection("updates").hidden = false;
+    byId("update-buttons").hidden = byId("full-download").hidden = false;
     const status = byId("portable-update-status");
     const notice = byId("update-notice");
     const noticeStatus = byId("update-notice-status");
-    const now = byId("update-now");
-    const later = byId("update-later");
-    const check = document.createElement("button");
+    const noticeActions = notice.querySelector(".update-notice-actions");
+    const now = byId("settings-update-now");
+    const check = byId("check-update");
     let updating = false;
-    let dismissTimer;
-    function stopDismiss() {
-      clearTimeout(dismissTimer);
-      notice.classList.remove("is-fading");
-    }
     async function applyUpdate() {
       if (updating) return;
-      updating = now.disabled = later.disabled = true;
-      status.textContent = noticeStatus.textContent = "Downloading the signed update. PACSman will restart when it is ready.";
+      updating = now.disabled = check.disabled = noticeActions.hidden = true;
+      status.textContent = noticeStatus.textContent = "Downloading update...";
       try {
         await window.pacsmanDesktop.portableUpdate(false);
       } catch (error) {
         status.textContent = noticeStatus.textContent = error.message;
+        // Report the failure even if the notice was closed during the download.
+        notice.hidden = settings.open;
       } finally {
-        updating = now.disabled = later.disabled = false;
+        updating = now.disabled = check.disabled = noticeActions.hidden = false;
       }
     }
     async function checkForUpdate(manual = false) {
       if (check.disabled || updating) return;
-      stopDismiss();
       check.disabled = true;
-      if (manual) {
-        noticeStatus.textContent = "Checking for updates…";
-        now.hidden = true;
-        later.textContent = "Dismiss";
-        notice.hidden = false;
-      }
+      if (manual) status.textContent = "Checking for updates…";
       try {
         const available = await window.pacsmanDesktop.checkUpdate();
         if (updating) return;
         if (available) {
           noticeStatus.textContent = status.textContent = `PACSman ${available} is available.`;
-          settingsButton.setAttribute("data-update-available", "");
+          for (const button of [settingsButton, settingsSection("updates")]) button.setAttribute("data-update-available", "");
           settingsButton.setAttribute("aria-label", "Settings, update available");
           now.hidden = false;
-          later.textContent = "Update later";
-          notice.hidden = false;
+          if (!manual) notice.hidden = false;
         } else if (manual) {
-          noticeStatus.textContent = "PACSman is up to date.";
-          dismissTimer = setTimeout(() => {
-            notice.classList.add("is-fading");
-            dismissTimer = setTimeout(() => {
-              notice.hidden = true;
-              stopDismiss();
-            }, 220);
-          }, 2200);
+          status.textContent = "PACSman is up to date.";
         }
       } catch (error) {
-        if (manual) noticeStatus.textContent = error.message;
+        if (manual) status.textContent = error.message;
       } finally {
-        check.disabled = false;
+        check.disabled = updating;
       }
     }
-    now.onclick = applyUpdate;
-    later.onclick = () => {
-      stopDismiss();
-      notice.hidden = true;
-    };
-    if (version && window.pacsmanDesktop.checkUpdate) {
-      check.id = "settings-version";
-      check.type = "button";
-      check.textContent = `v${version}`;
-      check.title = "Check for updates";
-      check.setAttribute("aria-label", `Version ${version}. Check for updates`);
-      check.onclick = () => checkForUpdate(true);
-      byId("settings-version").replaceWith(check);
-      void checkForUpdate();
-    }
-    byId("download-full-exe").onclick = () => window.pacsmanDesktop.portableUpdate(true)
-      .catch(error => { status.textContent = error.message; });
+    byId("update-now").onclick = now.onclick = applyUpdate;
+    byId("update-later").onclick = byId("update-notice-close").onclick = () => { notice.hidden = true; };
+    check.onclick = () => checkForUpdate(true);
+    void checkForUpdate();
+    byId("download-full-exe").onclick = () => window.pacsmanDesktop.portableUpdate(true).catch(showSettingsError);
   }
-  const downloadLocationSettings = byId("download-location-settings");
   const downloadLocationPath = byId("download-location-path");
   const chooseDownloadLocation = byId("choose-download-location");
   const resetDownloadLocation = byId("reset-download-location");
@@ -6019,7 +6139,7 @@ function start() {
     if (downloadLocationBusy) return;
     downloadLocationBusy = true;
     chooseDownloadLocation.disabled = resetDownloadLocation.disabled = true;
-    settingsError.hidden = true;
+    showSettingsError();
     try {
       const location = change === undefined ? await json("/api/download-location")
         : await window.pacsmanDesktop.setDownloadLocation(change === "reset");
@@ -6028,8 +6148,7 @@ function start() {
         downloadLocationCustom = location.custom;
       }
     } catch (error) {
-      settingsError.textContent = error.message;
-      settingsError.hidden = false;
+      showSettingsError(error);
     } finally {
       downloadLocationBusy = false;
       chooseDownloadLocation.disabled = false;
@@ -6038,21 +6157,15 @@ function start() {
   }
 
   if (window.pacsmanDesktop?.setDownloadLocation) {
-    downloadLocationSettings.hidden = false;
-    downloadLocationSettings.addEventListener("toggle", () => {
-      if (downloadLocationSettings.open) void updateDownloadLocation();
-    });
+    settingsSection("downloads").hidden = false;
     chooseDownloadLocation.onclick = () => updateDownloadLocation("choose");
     resetDownloadLocation.onclick = () => updateDownloadLocation("reset");
   }
   window.pacsmanDesktop?.risExtension?.().then(folder => {
     if (!folder) return;
-    byId("ris-extension-settings").hidden = false;
+    settingsSection("ris").hidden = false;
     byId("ris-extension-path").textContent = folder;
-    const act = action => action().catch(error => {
-      settingsError.textContent = error.message;
-      settingsError.hidden = false;
-    });
+    const act = action => action().catch(showSettingsError);
     byId("copy-ris-extension").onclick = event => act(async () => {
       await navigator.clipboard.writeText(folder);
       event.target.textContent = "Copied";
@@ -6060,10 +6173,9 @@ function start() {
     byId("show-ris-extension").onclick = () => act(() => window.pacsmanDesktop.risExtension(true));
   }).catch(console.error);
   const detectPerformance = byId("auto-detect-performance");
-  detectPerformance.hidden = !desktopMemory;
   detectPerformance.onclick = async () => {
     detectPerformance.disabled = true;
-    settingsError.hidden = true;
+    showSettingsError();
     try {
       await budgetRequest;
       graphicsProbe = undefined;
@@ -6072,48 +6184,47 @@ function start() {
       try {
         if (!await refreshCacheBudget()) throw new Error("Hardware detection is unavailable.");
         viewerPreferences.save(preferences);
-        settingsForm.elements.namedItem("performanceTier").value = "auto";
+        fillPreferences();
       } catch (error) {
         preferences = previous;
         await refreshCacheBudget();
         throw error;
       }
     } catch (error) {
-      settingsError.textContent = error.message;
-      settingsError.hidden = false;
+      showSettingsError(error);
     } finally {
       detectPerformance.disabled = false;
     }
   };
 
-  function positionSettings() {
-    const header = settingsButton.closest("header");
-    settings.style.setProperty("--settings-top", header.getBoundingClientRect().bottom + 4 + "px");
+  function fillPreferences() {
+    for (const field of preferenceFields) {
+      if (field.type === "checkbox") field.checked = preferences[field.name];
+      else field.value = preferences[field.name];
+    }
   }
 
-  function closeSettings(focus = false) {
-    settings.hidden = true;
-    settingsButton.setAttribute("aria-expanded", "false");
-    if (focus) settingsButton.focus();
+  // Unsaved PACS changes keep the screen open. Every other setting applies as it is changed.
+  function closeSettings() {
+    if (window.pacsSettings?.unsaved()) {
+      showSettingsSection("pacs");
+      window.pacsSettings.remind();
+    } else settings.close();
   }
 
   settingsButton.onclick = () => {
-    if (!settings.hidden) { closeSettings(); return; }
-    for (const [name, value] of Object.entries(preferences)) {
-      const field = settingsForm.elements.namedItem(name);
-      if (!field) continue;
-      if (typeof value === "boolean") field.checked = value;
-      else field.value = value;
-    }
-    settingsError.hidden = true;
-    positionSettings();
-    settings.hidden = false;
-    settingsButton.setAttribute("aria-expanded", "true");
-    settingsForm.querySelector("summary").focus({preventScroll: true});
+    fillPreferences();
+    showSettingsSection(settingsNav.querySelector("[aria-current]").dataset.section);
+    settings.showModal();
+    settingsNav.querySelector("[aria-current]").focus();
+  };
+  settingsNav.onclick = event => {
+    const button = event.target.closest("button");
+    if (button) showSettingsSection(button.dataset.section);
   };
   byId("enable-performance-log").onclick = event => {
     enablePerformanceLogging();
-    event.currentTarget.textContent = "Recording performance";
+    event.currentTarget.textContent = "Recording";
     event.currentTarget.disabled = true;
     void refreshCacheBudget();
   };
@@ -6134,38 +6245,37 @@ function start() {
     }
     setTimeout(() => { button.textContent = "Copy log"; }, 2000);
   };
-  settingsForm.querySelector("[data-cancel]").onclick = () => closeSettings(true);
+  byId("viewer-settings-close").onclick = closeSettings;
   settings.addEventListener("keydown", event => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeSettings(true);
-    }
-  });
-  document.addEventListener("pointerdown", event => {
-    if (!settings.hidden && !settings.contains(event.target) && !settingsButton.contains(event.target)) closeSettings();
-  });
-  window.addEventListener("resize", () => { if (!settings.hidden) positionSettings(); });
-  settingsForm.onsubmit = event => {
+    if (event.key !== "Escape") return;
     event.preventDefault();
-    const data = new FormData(settingsForm);
-    const next = {
-      layout: data.get("layout"), exportFormat: data.get("exportFormat"), performanceTier: data.get("performanceTier"),
-      crosshair: data.has("crosshair"), annotations: data.has("annotations"),
-    };
+    event.stopPropagation();
+    closeSettings();
+  });
+  settings.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeSettings();
+  });
+  settings.addEventListener("pointerdown", event => {
+    if (event.target === settings) closeSettings();
+  });
+  settings.addEventListener("change", event => {
+    const field = event.target;
+    if (!preferenceFields.includes(field)) return;
+    const next = { ...preferences, [field.name]: field.type === "checkbox" ? field.checked : field.value };
+    showSettingsError();
     try {
       viewerPreferences.save(next);
     } catch {
-      settingsError.textContent = "Could not save settings on this device.";
-      settingsError.hidden = false;
+      fillPreferences();
+      showSettingsError(new Error("Could not save settings on this device."));
       return;
     }
     preferences = next;
-    void refreshCacheBudget();
-    annotationToggle.setAttribute("aria-pressed", next.annotations);
-    if (crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
-    closeSettings(true);
-  };
+    if (field.name === "performanceTier") void refreshCacheBudget();
+    if (field.name === "annotations") annotationToggle.setAttribute("aria-pressed", next.annotations);
+    if (field.name === "crosshair" && crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
+  });
   function setTool(tool) {
     if (tool === "measure" && activeTool !== "measure") toolBeforeRuler = activeTool;
     activeTool = tool;
