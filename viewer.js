@@ -842,6 +842,7 @@ function start() {
         caption.append(title, count, bar);
         row.append(preview, caption);
         row.className = "series-import-row";
+        row.dataset.seriesNumber = number;
         patientRows(item).append(row);
         entry = { count, items, bar, preview, total: 0, complete: false };
         loadingSeries.set(key, entry);
@@ -964,7 +965,6 @@ function start() {
         const row = document.createElement("li");
         const button = document.createElement("button");
         button.type = "button";
-        button.dataset.seriesNumber = number;
         button.textContent = value(entry, "00081030") || name(entry) || "Downloaded study";
         const details = document.createElement("span");
         details.textContent = [name(entry), value(entry, "00100020"), formatDate(value(entry, "00080020"))]
