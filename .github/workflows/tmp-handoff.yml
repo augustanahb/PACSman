@@ -1,0 +1,99 @@
+name: tmp handoff
+on:
+  push:
+    branches: [claude/project-thread-qcxco7]
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+            artifact: PACSman-Rust-Windows-x64
+            package: rust-dist/*.exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          architecture: ${{ matrix.arch }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          architecture: ${{ matrix.arch }}
+      - run: python -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt
+      - run: npm run bundle:gateway
+      - run: node rust/stage-viewer.mjs
+      - run: rustup target add ${{ matrix.target }}
+      - name: Build the Windows app
+        if: runner.os == 'Windows'
+        run: cargo build --manifest-path rust/Cargo.toml --release --locked --target x86_64-pc-windows-msvc
+      - name: Test the Windows app
+        if: runner.os == 'Windows'
+        run: cargo test --manifest-path rust/Cargo.toml --release --locked --target x86_64-pc-windows-msvc
+      - name: Stage the standalone Windows executable
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory rust-dist | Out-Null
+          Copy-Item rust/target/x86_64-pc-windows-msvc/release/pacsman-rust.exe "rust-dist/PACSman-Windows-x64-Portable.exe"
+      - name: Build the per-user Windows installer
+        if: runner.os == 'Windows'
+        working-directory: rust
+        run: npx --yes --package @tauri-apps/cli@2.13.0 tauri bundle --bundles nsis --target x86_64-pc-windows-msvc
+      - name: Verify silent Windows setup upgrade
+        if: runner.os == 'Windows'
+        run: |
+          $version = (Get-Content rust/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $seed = Join-Path $env:RUNNER_TEMP 'previous-pacsman-setup.exe'
+          $location = Join-Path $env:RUNNER_TEMP 'PACSmanInstallProbe'
+          $setup = Get-ChildItem rust/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Invoke-WebRequest "https://github.com/augustanahb/PACSman/releases/latest/download/PACSman-Windows-x64-Setup.exe" -OutFile $seed
+          function Invoke-ProbeSetup([string]$Path, [string[]]$Flags) {
+            $start = [Diagnostics.ProcessStartInfo]::new($Path)
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            foreach ($flag in $Flags) { $start.ArgumentList.Add($flag) }
+            $process = [Diagnostics.Process]::Start($start)
+            if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) { throw "Setup failed: $Path" }
+          }
+          Invoke-ProbeSetup $seed @('/S', "/D=$location")
+          $original = Join-Path $location 'pacsman-rust.exe'
+          $previous = (Get-Item -LiteralPath $original).VersionInfo.ProductVersion
+          Invoke-ProbeSetup $setup.FullName @('/S', '/UPDATE', '/R', "/D=$location")
+          if ((Get-Item -LiteralPath $original).VersionInfo.ProductVersion -ne $version) { throw 'Installed EXE was not upgraded' }
+          $reopened = Get-Process -Name 'pacsman-rust' -ErrorAction SilentlyContinue | Where-Object Path -eq $original
+          if (!$reopened) { throw 'The updated viewer did not reopen' }
+          $reopened | Stop-Process
+          $command = (Get-Item 'HKCU:\Software\Classes\pacsman-ris\shell\open\command').GetValue('')
+          if ($command -ne "`"$original`" `"%1`"") { throw "RIS links are not registered: $command" }
+          Write-Output "Windows Setup installed $previous, silently upgraded it to $version, and reopened the viewer."
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: PACSman-Rust-Windows-Installer
+          path: rust/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.package }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Try RIS links
+        if: runner.os == 'Windows'
+        timeout-minutes: 8
+        run: node tests/tmp-handoff.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shots
+          path: shots
