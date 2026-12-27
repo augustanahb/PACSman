@@ -71,10 +71,10 @@ jobs:
       - run: rustup target add ${{ matrix.target }}
       - name: Build the Windows app
         if: runner.os == 'Windows'
-        run: cargo build --manifest-path rust/Cargo.toml --release --locked --target x86_64-pc-windows-msvc
+        run: cargo build --manifest-path rust/Cargo.toml --release --locked --features native-host --target x86_64-pc-windows-msvc
       - name: Test the Windows app
         if: runner.os == 'Windows'
-        run: cargo test --manifest-path rust/Cargo.toml --release --locked --target x86_64-pc-windows-msvc
+        run: cargo test --manifest-path rust/Cargo.toml --release --locked --features native-host --target x86_64-pc-windows-msvc
       - name: Stage the standalone Windows executable
         if: runner.os == 'Windows'
         run: |
@@ -83,7 +83,7 @@ jobs:
       - name: Build the per-user Windows installer
         if: runner.os == 'Windows'
         working-directory: rust
-        run: npx --yes --package @tauri-apps/cli@2.13.0 tauri bundle --bundles nsis --target x86_64-pc-windows-msvc
+        run: npx --yes --package @tauri-apps/cli@2.13.0 tauri bundle --bundles nsis --features native-host --target x86_64-pc-windows-msvc
       - name: Verify silent Windows setup upgrade
         if: runner.os == 'Windows'
         run: |
@@ -103,6 +103,10 @@ jobs:
           Invoke-ProbeSetup $seed @('/S', "/D=$location")
           $original = Join-Path $location 'pacsman-rust.exe'
           $previous = (Get-Item -LiteralPath $original).VersionInfo.ProductVersion
+          $extension = 'abcdefghijklmnopabcdefghijklmnop'
+          Invoke-ProbeSetup $setup.FullName @('/S', '/UPDATE', "/BRAVEEXTENSION=$extension", "/D=$location")
+          # Updates do not pass the extension ID, so setup must keep it.
+          Remove-Item (Join-Path $location 'io.github.augustanahb.pacsman.json')
           Invoke-ProbeSetup $setup.FullName @('/S', '/UPDATE', '/R', "/D=$location")
           if ((Get-Item -LiteralPath $original).VersionInfo.ProductVersion -ne $version) { throw 'Installed EXE was not upgraded' }
           $reopened = Get-Process -Name 'pacsman-rust' -ErrorAction SilentlyContinue | Where-Object Path -eq $original
@@ -110,6 +114,9 @@ jobs:
           $reopened | Stop-Process
           $command = (Get-Item 'HKCU:\Software\Classes\pacsman-ris\shell\open\command').GetValue('')
           if ($command -ne "`"$original`" `"%1`"") { throw "RIS links are not registered: $command" }
+          $manifest = (Get-Item 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\io.github.augustanahb.pacsman').GetValue('')
+          $origins = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).allowed_origins
+          if ("$origins" -ne "chrome-extension://$extension/") { throw "The Brave extension is not registered: $origins" }
           Write-Output "Windows Setup installed $previous, silently upgraded it to $version, and reopened the viewer."
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows'
