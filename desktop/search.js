@@ -5,8 +5,10 @@ const studies = byId("studies");
 const status = byId("status");
 const searchButton = byId("search").querySelector("button[type=submit]");
 let refreshPending = false;
+let searchRun = 0;
+let risHandoff; // The newest study link from the RIS.
 function refreshSearch() {
-  if (searchButton.dataset.noServers) return;
+  if (searchButton.dataset.noServers || risHandoff?.searching) return;
   if (searchButton.disabled) refreshPending = true;
   else byId("search").requestSubmit();
 }
@@ -147,23 +149,114 @@ byId("search").addEventListener("submit", async (event) => {
       else query.set("PatientName", /[?*^]/.test(patient) ? patient : (patient.toUpperCase().slice(0, 63) + "*"));
     }
   } catch (error) { status.textContent = error.message; return; }
+  const run = ++searchRun;
+  showRisMessage("");
   setBusy(true);
   searchResults.setItems([]);
   status.textContent = "Searching PACS…";
   try {
     const result = await json("/dicomweb/studies?" + query);
+    if (run !== searchRun) return;
     status.textContent = result.length ? result.length + " matching studies" : "No matching studies.";
     const server = query.get("server") || "";
-    searchResults.setItems(result.flatMap(item => {
-      const study = studyField(item, "0020000D");
-      return study ? [{ ...item, study, patient: studyField(item, "00100020"), server }] : [];
-    }));
+    searchResults.setItems(searchEntries(result, server));
   } catch (error) {
-    status.textContent = error.message;
+    if (run === searchRun) status.textContent = error.message;
   } finally {
-    setBusy(false);
+    if (run === searchRun) setBusy(false);
   }
 });
+
+function searchEntries(result, server) {
+  return result.flatMap(item => {
+    const study = studyField(item, "0020000D");
+    return study ? [{ ...item, study, patient: studyField(item, "00100020"), server }] : [];
+  });
+}
+
+function showRisMessage(text) {
+  const message = byId("ris-message");
+  message.textContent = text;
+  message.hidden = !text;
+}
+
+// Finds the one study with this accession number. Otherwise explains why nothing opens and returns nothing.
+async function findRisStudy(accession, current) {
+  await window.pacsSettingsReady();
+  if (searchButton.dataset.noServers) {
+    throw Error("No PACS server is configured, so the study from the RIS was not opened. " +
+      "Click the gear to add a server, then open the study from the RIS again.");
+  }
+  const picker = byId("pacs-server");
+  const server = picker.value;
+  const serverName = picker.selectedOptions[0].textContent;
+  const limit = 200;
+  const result = await json("/dicomweb/studies?" +
+    new URLSearchParams({ limit, order: "newest", server, AccessionNumber: accession }));
+  if (!current()) return;
+  // A PACS may ignore the accession number or match it loosely, so compare it here too.
+  const matches = searchEntries(result, server)
+    .filter(item => String(studyField(item, "00080050")).trim() === accession);
+  searchResults.setItems(matches);
+  if (result.length >= limit) {
+    throw Error(`${serverName} returned too many studies to be sure which one has accession number ${accession}. ` +
+      "Nothing was opened.");
+  }
+  if (!matches.length) {
+    throw Error(`No study with accession number ${accession} was found on ${serverName}. Nothing was opened.`);
+  }
+  if (matches.length > 1) {
+    throw Error(`${matches.length} studies on ${serverName} have accession number ${accession}, so none was opened. ` +
+      "Check the patient and date below, then double-click the right study.");
+  }
+  return matches[0];
+}
+
+async function openFromRis() {
+  const handoff = await window.pacsmanDesktop?.takeHandoff?.();
+  if (!handoff) return;
+  const { accession } = handoff;
+  if (accession && risHandoff?.running && risHandoff.accession === accession) {
+    // The same study was clicked twice. Return to it if it is already on screen.
+    if (risHandoff.preview) await window.pacsmanDesktop.openCachedStudies(risHandoff.preview, "parent", true);
+    return;
+  }
+  risHandoff = handoff;
+  const run = ++searchRun;
+  const current = () => run === searchRun;
+  // The newest study link replaces any study still waiting to open in the same viewer.
+  queuedTransfers.splice(0, queuedTransfers.length, ...queuedTransfers.filter(({ action }) => action !== "open"));
+  refreshPending = false;
+  handoff.running = handoff.searching = true;
+  setBusy(true);
+  searchResults.setItems([]);
+  status.textContent = "";
+  let study;
+  try {
+    if (!accession) {
+      // The first search starts once the server list is ready, and it would clear this message.
+      await window.pacsSettingsReady().catch(() => {});
+      throw Error("The link from the RIS is not valid, so nothing was opened.");
+    }
+    showRisMessage(`Searching PACS for accession number ${accession}…`);
+    study = await findRisStudy(accession, current);
+  } catch (error) {
+    if (current()) {
+      showRisMessage(error.message);
+      status.textContent = "";
+    }
+  } finally {
+    handoff.searching = false;
+    if (current()) setBusy(retrievalRunning);
+  }
+  if (study && current()) {
+    if (retrievalRunning) showRisMessage(`Accession number ${accession} opens when the current transfer finishes.`);
+    await retrieveSelected("open", [study]);
+  }
+  handoff.running = false;
+}
+const receiveRisHandoff = () => openFromRis().catch(error => showRisMessage(error.message));
+window.addEventListener("pacs-ris-handoff", receiveRisHandoff);
 
 async function queueManagedDownload(selected) {
   if (!selected.length) return;
@@ -201,8 +294,12 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
   }
   if (searchButton.disabled) return;
   retrievalRunning = true;
+  showRisMessage("");
   const progressive = window.pacsmanDesktop?.progressivePacs && ["open", "add", "new"].includes(action);
   const target = action === "open" ? "parent" : action;
+  const handoffAtStart = risHandoff;
+  // A newer study link from the RIS takes over the viewer, so this study must not open after it.
+  const replaced = () => action === "open" && risHandoff !== handoffAtStart;
   let previewOpened = false;
   let contactedPacs = false;
   const pending = new Set(selected);
@@ -243,10 +340,11 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
         for (const line of lines.filter(Boolean)) {
           const event = JSON.parse(line);
           if (event.finished) finished = true;
-          if (progressive && event.preview && !previewOpened) {
+          if (progressive && event.preview && !previewOpened && !replaced()) {
             try {
               await window.pacsmanDesktop.openCachedStudies(event.preview, target, true);
               previewOpened = true;
+              if (action === "open" && risHandoff?.running) risHandoff.preview = event.preview;
             } catch (error) {
               status.textContent = error.message;
             }
@@ -300,6 +398,11 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
       if (contactedPacs) pacsTransfer("PACS transfer complete", status.textContent, true);
       return;
     }
+    if (!previewOpened && replaced()) {
+      status.textContent = "A newer study from the RIS replaced the one that was loading.";
+      if (contactedPacs) pacsTransfer("PACS transfer complete", status.textContent, true);
+      return;
+    }
     if (completed && action !== "download" && !previewOpened) {
       await window.pacsmanDesktop.openCachedStudies(ready, target);
     }
@@ -318,3 +421,5 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     if (queued) void retrieveSelected(queued.action, queued.selected, queued.exportOptions);
   }
 }
+
+receiveRisHandoff();

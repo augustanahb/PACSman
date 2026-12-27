@@ -13,6 +13,9 @@
       "csp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob: data: ipc: http://ipc.localhost http://127.0.0.1:*; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"
     }
   },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["pacsman-ris"] } }
+  },
   "bundle": {
     "active": true,
     "windows": {

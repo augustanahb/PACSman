@@ -26,6 +26,14 @@ The release executable is `rust/target/release/pacsman-rust.exe`. If Python is c
 
 Open **Search**, then use the settings cog to enter the PACS host, port, remote AE Title, workstation AE Title, and retrieval protocol. Use **Verify** to test the connection. C-MOVE requires a return destination registered on the PACS for this workstation and an available listener port. The app stores its own settings and cache. **Downloads** reopens cached studies and manages that cache.
 
+## Open a study from the RIS
+
+The Windows installer registers `pacsman-ris://` links for the current user. A link such as `pacsman-ris://open/TEST123` starts PACSman, or uses the copy that is already running, and searches the server selected in **Search** for that exact accession number. One match opens in the viewer. With no match, several matches, or no server, nothing opens and the Search window explains why. The accession number may have up to 64 letters, digits, dots, underscores and hyphens, and must start with a letter or digit.
+
+The portable EXE does not register the links. Uninstalling PACSman removes them.
+
+To try this without a real PACS, run `python desktop/mock_pacs.py` and add the server `127.0.0.1`, port `11113`, AE Title `DEMO_PACS`. Then open `pacsman-ris://open/SYNTH001` (one match), `DUP001` (two matches) or any other accession number (no match).
+
 ## Local DICOM and ZIP files
 
 Use **Open** or drop a folder or ZIP onto the viewer. The viewer streams ZIP entries to temporary browser storage (OPFS) and keeps their file contents on disk. Available storage, the browser storage quota and ZIP format support, and the viewer's 10,000-file import limit still apply. ZIP working files are cleared the next time the app starts. The PACS cache is separate.

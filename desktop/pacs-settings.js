@@ -73,6 +73,7 @@
       fillPicker();
     } catch (error) {
       byId("status").textContent = error.message;
+      return error;
     }
   }
 
@@ -263,5 +264,11 @@
     }
   });
 
-  loadSettings();
+  let loading = loadSettings();
+  // Resolves once the server list is ready. Tries again if the gateway could not be reached before.
+  window.pacsSettingsReady = async () => {
+    if (await loading) loading = loadSettings();
+    const error = await loading;
+    if (error) throw error;
+  };
 })();

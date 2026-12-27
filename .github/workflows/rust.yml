@@ -72,6 +72,9 @@ jobs:
       - name: Build the Windows app
         if: runner.os == 'Windows'
         run: cargo build --manifest-path rust/Cargo.toml --release --locked --target x86_64-pc-windows-msvc
+      - name: Test the Windows app
+        if: runner.os == 'Windows'
+        run: cargo test --manifest-path rust/Cargo.toml --release --locked --target x86_64-pc-windows-msvc
       - name: Stage the standalone Windows executable
         if: runner.os == 'Windows'
         run: |
@@ -105,6 +108,8 @@ jobs:
           $reopened = Get-Process -Name 'pacsman-rust' -ErrorAction SilentlyContinue | Where-Object Path -eq $original
           if (!$reopened) { throw 'The updated viewer did not reopen' }
           $reopened | Stop-Process
+          $command = (Get-Item 'HKCU:\Software\Classes\pacsman-ris\shell\open\command').GetValue('')
+          if ($command -ne "`"$original`" `"%1`"") { throw "RIS links are not registered: $command" }
           Write-Output "Windows Setup installed $previous, silently upgraded it to $version, and reopened the viewer."
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows'

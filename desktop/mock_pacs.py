@@ -1,4 +1,6 @@
-"""Synthetic PACS with two CT series and no patient data. Supports C-FIND, C-GET, C-MOVE and C-ECHO.
+"""Synthetic PACS with three small CT studies and no patient data. Supports C-FIND, C-GET, C-MOVE and C-ECHO.
+
+Accession SYNTH001 belongs to one study. DUP001 belongs to two studies.
 
 C-MOVE needs to know where each destination AE Title lives. RADIANT at 127.0.0.1:11112 is built in; add
 others with --dest AE_TITLE=HOST:PORT (repeatable).
@@ -17,12 +19,18 @@ from pynetdicom.sop_class import (
     StudyRootQueryRetrieveInformationModelMove, Verification,
 )
 
-STUDY = "1.2.826.0.1.3680043.10.543.4242"
+ROOT = "1.2.826.0.1.3680043.10.543"
+# Study Instance UID: accession number and description
+STUDIES = {
+    f"{ROOT}.4242": ("SYNTH001", "Synthetic CT phantom"),
+    f"{ROOT}.4243": ("DUP001", "Synthetic duplicate A"),
+    f"{ROOT}.4244": ("DUP001", "Synthetic duplicate B"),
+}
 SIZE = 128
 DESTINATIONS = {"RADIANT": ("127.0.0.1", 11112)}
 
 
-def make_images():
+def make_images(study, accession, description):
     images = []
     for series in range(1, 3):
         for index in range(1, 9):
@@ -30,18 +38,18 @@ def make_images():
             ds.file_meta = FileMetaDataset()
             ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
             ds.SOPClassUID = CTImageStorage
-            ds.SOPInstanceUID = f"{STUDY}.{series}.{index}"
-            ds.StudyInstanceUID = STUDY
-            ds.SeriesInstanceUID = f"{STUDY}.{series}"
-            ds.FrameOfReferenceUID = f"{STUDY}.99"
+            ds.SOPInstanceUID = f"{study}.{series}.{index}"
+            ds.StudyInstanceUID = study
+            ds.SeriesInstanceUID = f"{study}.{series}"
+            ds.FrameOfReferenceUID = f"{study}.99"
             ds.PatientName = "SYNTHETIC^DEMO"
             ds.PatientID = "DEMO001"
             ds.Modality = "CT"
             ds.StudyDate = date.today().strftime("%Y%m%d")
             ds.StudyTime = "120000"
             ds.StudyID = "DEMO"
-            ds.AccessionNumber = "SYNTH001"
-            ds.StudyDescription = "Synthetic CT phantom"
+            ds.AccessionNumber = accession
+            ds.StudyDescription = description
             ds.SeriesNumber = series
             ds.SeriesDescription = f"Phantom series {series}"
             ds.InstanceNumber = index
@@ -71,23 +79,20 @@ def make_images():
     return images
 
 
-IMAGES = make_images()
+IMAGES = {study: make_images(study, *labels) for study, labels in STUDIES.items()}
 
 
-def find(event):
+def matching_study(request, images):
+    """Return the C-FIND answer for one study, or None if it does not match."""
     from re import escape, fullmatch
 
-    request = event.identifier
-    if request.QueryRetrieveLevel != "STUDY":
-        yield 0xA900, None
-        return
     result = Dataset()
     for element in request:
         key = element.keyword
         if key == "NumberOfStudyRelatedInstances":
-            value = len(IMAGES)
+            value = len(images)
         else:
-            value = "CT" if key == "ModalitiesInStudy" else IMAGES[0].get(key)
+            value = "CT" if key == "ModalitiesInStudy" else images[0].get(key)
         if value is not None:
             pattern = str(element.value or "")
             if key == "StudyDate" and "-" in pattern:
@@ -97,17 +102,35 @@ def find(event):
                 wildcard = escape(pattern).replace(r"\*", ".*").replace(r"\?", ".")
                 matches = not pattern or fullmatch(wildcard, str(value)) is not None
             if not matches:
-                return
+                return None
             setattr(result, key, value)
     result.QueryRetrieveLevel = "STUDY"
-    yield 0xFF00, result
+    return result
+
+
+def find(event):
+    request = event.identifier
+    if request.QueryRetrieveLevel != "STUDY":
+        yield 0xA900, None
+        return
+    print("C-FIND accession:", request.get("AccessionNumber") or "any", flush=True)
+    for images in IMAGES.values():
+        result = matching_study(request, images)
+        if result:
+            yield 0xFF00, result
+
+
+def requested_images(request):
+    if request.QueryRetrieveLevel != "STUDY" or request.get("PatientID", "DEMO001") != "DEMO001":
+        return []
+    images = IMAGES.get(request.StudyInstanceUID, [])
+    print("Sending", len(images), "images", flush=True)
+    return images
 
 
 def get(event):
     request = event.identifier
-    selected = (IMAGES if request.QueryRetrieveLevel == "STUDY"
-                and request.StudyInstanceUID == STUDY
-                and request.get("PatientID", "DEMO001") == "DEMO001" else [])
+    selected = requested_images(request)
     yield len(selected)
     for ds in selected:
         if event.is_cancelled:
@@ -123,9 +146,7 @@ def move(event):
         return
     yield destination
     request = event.identifier
-    selected = (IMAGES if request.QueryRetrieveLevel == "STUDY"
-                and request.StudyInstanceUID == STUDY
-                and request.get("PatientID", "DEMO001") == "DEMO001" else [])
+    selected = requested_images(request)
     yield len(selected)
     for ds in selected:
         if event.is_cancelled:
