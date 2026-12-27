@@ -15,7 +15,7 @@ const mprGpu = (() => {
     uniform vec3 origin, dx, dy, normal;
     uniform ivec3 size;
     uniform float gap, gain, shift;
-    uniform int count, sign, upper, empty;
+    uniform int count, sign, empty;
     out highp uint color;
     float at(ivec3 p) { return float(texelFetch(volume, min(p, size - 1), 0).r); }
     void main() {
@@ -39,8 +39,8 @@ const mprGpu = (() => {
   // The volume on the chip: { volume (weak), texture, program, bytes, next, ready }.
   let held;
   let limitBytes = 0;
-  // Time of a full-size drawing, averaged over the last few.
-  let drawMs;
+  // Time of a full-size drawing, averaged over the last few, and how many there were.
+  let drawMs, draws = 0;
 
   function fail() {
     failed = true;
@@ -62,6 +62,7 @@ const mprGpu = (() => {
     programs = new Map();
     target = framebuffer = undefined;
     drawMs = undefined;
+    draws = 0;
     const old = gl;
     gl = undefined;
     old?.canvas.removeEventListener("webglcontextlost", fail);
@@ -78,11 +79,37 @@ const mprGpu = (() => {
       gl.attachShader(result, shader);
     }
     gl.linkProgram(result);
-    if (!gl.getProgramParameter(result, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(result) || "Shader failed");
-    const uniforms = Object.fromEntries(["origin", "dx", "dy", "normal", "size", "gap", "gain", "shift", "count", "sign", "upper", "empty"]
-      .map(name => [name, gl.getUniformLocation(result, name)]));
-    programs.set(type, { result, uniforms });
+    programs.set(type, { result });
     return programs.get(type);
+  }
+
+  // The first drawing makes the driver finish the program, which can take a fifth of a second. A tiny drawing that
+  // nobody waits for does that while the processor still draws.
+  function warmUp(entry, fence) {
+    if (held !== entry || !gl) return;
+    const volume = entry.volume.deref();
+    if (!volume) return release();
+    try {
+      if (!fence) {
+        const built = program(entry.type);
+        const parallel = gl.getExtension("KHR_parallel_shader_compile");
+        if (parallel && !gl.getProgramParameter(built.result, parallel.COMPLETION_STATUS_KHR)) return void setTimeout(warmUp, 20, entry);
+        if (!gl.getProgramParameter(built.result, gl.LINK_STATUS)) return fail();
+        built.uniforms ??= Object.fromEntries(["origin", "dx", "dy", "normal", "size", "gap", "gain", "shift", "count", "sign", "empty"]
+          .map(name => [name, gl.getUniformLocation(built.result, name)]));
+        const zero = [0, 0, 0];
+        paint(entry, { width: 1, height: 1, origin: zero, dx: zero, dy: zero, normal: zero }, volume, 1, "slice", 0);
+        fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+      }
+      const state = gl.clientWaitSync(fence, 0, 0);
+      if (state === gl.TIMEOUT_EXPIRED) return void setTimeout(warmUp, 20, entry, fence);
+      gl.deleteSync(fence);
+      if (state === gl.WAIT_FAILED || gl.getError() !== gl.NO_ERROR) return fail();
+      entry.ready = true;
+    } catch {
+      fail();
+    }
   }
 
   // The chip stores one scale for the whole volume.
@@ -113,7 +140,7 @@ const mprGpu = (() => {
     if (entry.next < depth) return void setTimeout(upload, 0, entry);
     entry.copy = undefined;
     if (gl.getError() !== gl.NO_ERROR) return fail();
-    entry.ready = true;
+    warmUp(entry);
   }
 
   function hold(volume) {
@@ -136,12 +163,13 @@ const mprGpu = (() => {
     const entry = { volume: new WeakRef(volume), texture, type: signed ? "isampler3D" : "usampler3D", next: 0, ready: false,
       batch, copy: new slices[0].pixels.constructor(rows * cols * batch) };
     held = entry;
+    program(entry.type);
     setTimeout(upload, 0, entry);
     return entry;
   }
 
-  function draw(entry, local, volume, count, mode, thickness) {
-    const { width, height, origin, dx, dy, normal } = local.view;
+  function paint(entry, view, volume, count, mode, thickness) {
+    const { width, height, origin, dx, dy, normal } = view;
     const { min, max, reference, depth, slices, geometry: { rows, cols } } = volume;
     if (target?.width !== width || target.height !== height) {
       if (target) gl.deleteTexture(target.texture);
@@ -166,6 +194,11 @@ const mprGpu = (() => {
     gl.uniform1i(uniforms.sign, mode === "minip" ? -1 : 1);
     gl.uniform1i(uniforms.empty, reference.invert ? Math.min(65535, Math.round((max - min) / slope)) : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function draw(entry, view, volume, mode, thickness) {
+    const { width, height, count } = view;
+    paint(entry, view, volume, count, mode, thickness);
     gl.pixelStorei(gl.PACK_ALIGNMENT, 2);
     const data = new Uint16Array(width * height);
     gl.readPixels(0, 0, width, height, gl.RED_INTEGER, gl.UNSIGNED_SHORT, data);
@@ -186,10 +219,10 @@ const mprGpu = (() => {
       run() {
         const start = performance.now();
         try {
-          data = draw(entry, local, volume, local.view.count, mode, thickness);
+          data = draw(entry, local.view, volume, mode, thickness);
           const time = performance.now() - start;
           drawMs = drawMs === undefined ? time : drawMs * .7 + time * .3;
-          if (drawMs > 80) fail();
+          if (++draws > 3 && drawMs > 80) fail();
         } catch {
           fail();
           for (let step = 0; step < local.steps; step++) local.run(step);
