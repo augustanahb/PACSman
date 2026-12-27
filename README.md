@@ -34,6 +34,23 @@ The portable EXE does not register the links. Uninstalling PACSman removes them.
 
 To try this without a real PACS, run `python desktop/mock_pacs.py` and add the server `127.0.0.1`, port `11113`, AE Title `DEMO_PACS`. Then open `pacsman-ris://open/SYNTH001` (one match), `DUP001` (two matches) or any other accession number (no match).
 
+### From a Brave extension, without prompts
+
+The installer also includes `pacsman-native-host.exe`, a native messaging host for one Brave extension. Brave starts it for a single message. It starts PACSman with the same link, replies and exits.
+
+- Host name: `io.github.augustanahb.pacsman`
+- Request: `{"action":"openStudy","accession":"TEST123"}`, up to 1,024 bytes
+- Success: `{"ok":true}`. PACSman was started or told about the study. PACSman itself shows progress and problems.
+- Failure: `{"ok":false,"error":"..."}` with `invalid_request`, `forbidden` or `launch_failed`
+
+Setup asks for the extension ID on its last step. Silent setup takes `/BRAVEEXTENSION=<id>`. To set or change it later, run this and use the ID from `brave://extensions`:
+
+```powershell
+& "$env:LOCALAPPDATA\PACSman\pacsman-native-host.exe" register <id>
+```
+
+Only that ID can use the host. Updates keep it. Uninstalling removes the registration, and also forgets the ID if you choose to delete the app data. Run the same program with `unregister --forget` to remove it without uninstalling.
+
 ## Local DICOM and ZIP files
 
 Use **Open** or drop a folder or ZIP onto the viewer. The viewer streams ZIP entries to temporary browser storage (OPFS) and keeps their file contents on disk. Available storage, the browser storage quota and ZIP format support, and the viewer's 10,000-file import limit still apply. ZIP working files are cleared the next time the app starts. The PACS cache is separate.
