@@ -1563,7 +1563,6 @@ function start() {
     byId("study-empty").hidden = false;
     byId("patient-summary").hidden = true;
     byId("patient-name").textContent = "";
-    byId("study-caption").textContent = "";
     byId("patient-details").replaceChildren();
     generation++;
     clearGrid();
@@ -1899,10 +1898,6 @@ function start() {
       ["Study", value(item, "00081030")],
     ];
     summary.querySelector("h2").textContent = name(item) || "Patient name unavailable";
-    const caption = summary.querySelector(".study-caption");
-    caption.textContent = [formatDate(value(item, "00080020")), value(item, "00081030")]
-      .filter(Boolean).join(" · ");
-    caption.title = caption.textContent;
     const list = summary.querySelector("dl");
     list.replaceChildren();
     for (const [label, text] of details) {

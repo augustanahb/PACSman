@@ -149,7 +149,7 @@
 .windows-titlebar .sidebar-pin::before { content: ""; position: absolute; inset: -5px; }
 .windows-titlebar .sidebar-pin svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
 .windows-titlebar .sidebar-pin[aria-pressed="false"] svg { transform: rotate(40deg); }
-.windows-titlebar :is(#patient-name, #study-caption, #study-empty) { padding-right: 31px; }
+.windows-titlebar :is(#patient-name, #study-empty) { padding-right: 31px; }
 .windows-titlebar main.sidebar-unpinned { grid-template-columns: minmax(0, 1fr); }
 .windows-titlebar .sidebar-unpinned .worklist {
   position: absolute;
