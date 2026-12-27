@@ -116,7 +116,7 @@
     if (!server) return;
     for (const [key, input] of Object.entries(field)) input.value = server[key];
     byId("retrieve-hint").textContent = HINTS[server.retrieve];
-    byId("srv-last-slices-first").checked = server.last_slices_first !== false;
+    byId("srv-last-slices-first").checked = server.last_slices_first === true;
     byId("srv-last-slices-first").disabled = server.retrieve !== "C-GET";
   }
 

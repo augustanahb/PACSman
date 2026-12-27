@@ -238,7 +238,7 @@ def clean_server(raw, http_port=None):
     return {"id": server_id, "description": description.strip(),
             "host": host_name(raw.get("host"), label), "port": port_number(raw.get("port"), label),
             "ae_title": ae_title(raw.get("ae_title"), label), "retrieve": retrieve,
-            "last_slices_first": raw.get("last_slices_first", True) is not False}
+            "last_slices_first": raw.get("last_slices_first") is True}
 
 
 def clean_settings(data, http_port):
@@ -695,7 +695,7 @@ def retrieve_ordered_get(study, patient, server, stage, progress, receipt, trans
 def retrieve_get(study, patient, server, stage, progress, receipt, job=None):
     model = MODELS[CONFIG["model"]][1]
     transfer = None
-    if job is None and server.get("last_slices_first", True):
+    if job is None and server.get("last_slices_first") is True:
         with TRANSFER_LOCK:
             transfer = TRANSFERS.get((study, stage.parent.name))
     if transfer is not None:
