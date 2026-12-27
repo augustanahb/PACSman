@@ -80,6 +80,10 @@ jobs:
         run: |
           New-Item -ItemType Directory rust-dist | Out-Null
           Copy-Item rust/target/x86_64-pc-windows-msvc/release/pacsman-rust.exe "rust-dist/PACSman-Windows-x64-Portable.exe"
+      - name: Check worker threads in the Windows app
+        if: runner.os == 'Windows'
+        timeout-minutes: 4
+        run: node rust/check-threads.mjs rust/target/x86_64-pc-windows-msvc/release/pacsman-rust.exe
       - name: Build the per-user Windows installer
         if: runner.os == 'Windows'
         working-directory: rust
