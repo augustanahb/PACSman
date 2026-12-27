@@ -69,6 +69,20 @@ jobs:
       - run: npm run bundle:gateway
       - run: node rust/stage-viewer.mjs
       - run: rustup target add ${{ matrix.target }}
+      # Compiled libraries are reused until a dependency or the compiler changes. PACSman's own version is left out of the key.
+      - id: libraries-key
+        shell: bash
+        run: |
+          key=$({ rustc -vV; tr -d '\r' < rust/Cargo.toml | sed '0,/^version = /{/^version = /d}'; tr -d '\r' < rust/Cargo.lock | sed '/^name = "pacsman-rust"$/{n;d}'; } | sha256sum | cut -c1-32)
+          echo "key=rust-libraries-${{ matrix.target }}-$key" >> "$GITHUB_OUTPUT"
+      - id: libraries
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            rust/target
+          key: ${{ steps.libraries-key.outputs.key }}
       - name: Build the Windows app
         if: runner.os == 'Windows'
         run: cargo build --manifest-path rust/Cargo.toml --release --locked --features native-host --target x86_64-pc-windows-msvc
@@ -142,6 +156,22 @@ jobs:
           path: ${{ matrix.package }}
           if-no-files-found: error
           compression-level: 0
+      # PACSman itself is removed first, so every build compiles it from source.
+      - name: Keep only the compiled libraries
+        if: steps.libraries.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cargo clean --manifest-path rust/Cargo.toml --release --locked --target ${{ matrix.target }} --package pacsman-rust
+          rm -rf rust/target/${{ matrix.target }}/release/bundle
+          du -sh rust/target
+      - if: steps.libraries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            rust/target
+          key: ${{ steps.libraries-key.outputs.key }}
 
   # A release happens when the version on rust is newer than the latest release.
   version:
