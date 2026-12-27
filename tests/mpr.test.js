@@ -5,8 +5,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const context = vm.createContext({ Math, Int16Array, Uint16Array, Uint8Array, Int32Array, Float32Array, Float64Array,
-  Array, Map, performance, setTimeout, dicomValue: () => "", isGrayscaleImage: () => true });
+const context = vm.createContext({ Math, Int16Array, Uint16Array, Uint8Array, Int8Array, Int32Array, Float32Array, Float64Array,
+  Array, Map, Promise, performance, setTimeout, dicomValue: () => "", seriesDicomWindow: () => undefined, isGrayscaleImage: () => true });
 vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "mpr.js"), "utf8"), context);
 
 const cols = 23, rows = 19, depth = 11;
@@ -81,4 +81,69 @@ test("drawing a rotated slab in steps gives the same pixels as drawing it at onc
     for (let step = 0; step < draw.steps; step++) draw.run(step);
     assert.deepStrictEqual([...draw.image().getPixelData()], [...whole]);
   }
+});
+
+test("cuts read on demand match the source voxels", async () => {
+  for (const axes of [[1, 0, 0, 0, 1, 0], [-1, 0, 0, 0, -1, 0]]) {
+    const source = volume(axes);
+    // Decoders can return a different sample type for each slice.
+    source.slices[2].pixels = Uint16Array.from({ length: cols * rows }, (_, i) => 60000 + i);
+    source.slices[3].pixels = Uint8Array.from({ length: cols * rows }, (_, i) => i % 256);
+    const planes = [{ plane: "coronal", index: 6 }, { plane: "sagittal", index: 9 }, { plane: "coronal", index: 0 }];
+    let released = 0;
+    const load = z => ({
+      promise: Promise.resolve({ ...source.slices[z], getPixelData: () => source.slices[z].pixels }),
+      decache: () => released++,
+    });
+    const geometry = { ...source.geometry, items: source.slices.map(() => ({})) };
+    for (const concurrency of [1, 4]) {
+      released = 0;
+      const cuts = await context.readComparisonCuts(load, geometry, source.slices.map((_, z) => z), planes,
+        () => true, () => {}, concurrency);
+      assert.strictEqual(released, depth);
+      for (const { plane, index, image } of cuts) {
+        const pixels = image.getPixelData();
+        assert.strictEqual(image.sizeInBytes, image.width * depth * 2);
+        for (let row = 0; row < depth; row++) {
+          for (let col = 0; col < image.width; col++) {
+            const x = plane === "coronal" ? (axes[0] < 0 ? cols - 1 - col : col) : index;
+            const y = plane === "coronal" ? index : (axes[4] < 0 ? rows - 1 - col : col);
+            const slice = source.slices[depth - 1 - row];
+            const expected = slice.pixels[y * cols + x] * slice.slope + slice.intercept;
+            const shown = pixels[row * image.width + col] * image.slope + image.intercept;
+            assert.ok(Math.abs(shown - expected) <= image.slope, `${plane} ${row},${col}: ${shown} vs ${expected}`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("a cancelled on-demand read returns nothing and stops loading", async () => {
+  const source = volume([1, 0, 0, 0, 1, 0]);
+  let loads = 0;
+  const load = z => (loads++, { promise: Promise.resolve({ ...source.slices[z], getPixelData: () => source.slices[z].pixels }) });
+  const cuts = await context.readComparisonCuts(load, { ...source.geometry, items: source.slices.map(() => ({})) },
+    source.slices.map((_, z) => z), [{ plane: "coronal", index: 1 }], () => loads < 4, () => {}, 2);
+  assert.strictEqual(cuts, null);
+  assert.strictEqual(loads, 4);
+});
+
+test("on-demand passes stay inside their memory budget and lead the scroll direction", () => {
+  const view = (plane, position, direction) => ({ plane, position, direction, length: 512, cutBytes: 1000 });
+  const indices = (cuts, plane) => [...cuts].filter(cut => cut.plane === plane).map(cut => cut.index);
+  const first = context.planMprCuts([view("coronal", 256, 0), view("sagittal", 0, 0)], new Map(), 40000);
+  assert.strictEqual(first.length, 40);
+  assert.ok(indices(first, "coronal").includes(256) && indices(first, "sagittal").includes(0));
+
+  const cached = new Map(first.map(({ plane, index }) => [plane + ":" + index, true]));
+  assert.strictEqual(context.planMprCuts([view("coronal", 256, 1), view("sagittal", 0, 0)], cached, 40000).length, 0);
+  const last = Math.max(...indices(first, "coronal"));
+  const ahead = context.planMprCuts([view("coronal", last - 1, 1), view("sagittal", 0, 0)], cached, 40000);
+  assert.deepStrictEqual(indices(ahead, "coronal"), Array.from({ length: 20 }, (_, i) => last + 1 + i));
+
+  // A plane that is missing on screen is read before any look-ahead.
+  const jump = context.planMprCuts([view("coronal", last - 1, 1), view("sagittal", 400, -1)], cached, 40000);
+  assert.deepStrictEqual(indices(jump, "coronal"), []);
+  assert.ok(Math.min(...indices(jump, "sagittal")) < 390 && indices(jump, "sagittal").includes(400));
 });
