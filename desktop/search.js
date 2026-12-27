@@ -273,6 +273,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
               progress.completed = Math.max(progress.completed, event.received_instances);
             }
           }
+          if (event.warning) window.alert(event.warning);
           if (event.error) {
             lastError = event.error;
             pending.delete(entry);

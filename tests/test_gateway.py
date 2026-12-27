@@ -1,0 +1,173 @@
+"""Run the real gateway against a synthetic PACS. No patient data."""
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+
+from pydicom.dataset import Dataset, FileMetaDataset
+from pydicom.uid import ExplicitVRLittleEndian
+from pynetdicom import AE, evt
+from pynetdicom import sop_class as sop
+
+GATEWAY = Path(__file__).resolve().parent.parent / "desktop" / "gateway.py"
+ROOT_UID = "1.2.826.0.1.3680043.10.543.7"
+TOKEN = "t" * 64
+STUDIES = {}
+FAILING = set()
+
+
+def instance(study, series, number, storage=sop.CTImageStorage):
+    ds = Dataset()
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.SOPClassUID = storage
+    ds.SOPInstanceUID = f"{study}.{series}.{number}"
+    ds.StudyInstanceUID = study
+    ds.SeriesInstanceUID = f"{study}.{series}"
+    ds.PatientName, ds.PatientID, ds.StudyDate, ds.StudyTime = "SYNTHETIC^DEMO", "DEMO", "20260101", "120000"
+    ds.Modality = "CT" if storage == sop.CTImageStorage else "SR"
+    ds.SeriesNumber, ds.InstanceNumber = series, number
+    if ds.Modality == "CT":
+        ds.Rows = ds.Columns = 16
+        ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 12, 11, 1
+        ds.PixelData = bytes(16 * 16 * 2)
+    return ds
+
+
+def find(event):
+    study = event.identifier.StudyInstanceUID
+    result = Dataset()
+    result.QueryRetrieveLevel = "STUDY"
+    result.StudyInstanceUID = study
+    result.NumberOfStudyRelatedInstances = len(STUDIES.get(study, []))
+    yield 0xFF00, result
+
+
+def get(event):
+    study = event.identifier.StudyInstanceUID
+    selected = STUDIES.get(study, [])
+    yield len(selected)
+    for ds in selected:
+        if study in FAILING:
+            yield 0xC000, None
+            return
+        yield 0xFF00, ds
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class GatewayTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pacs = AE(ae_title="DEMO_PACS")
+        for context in (sop.StudyRootQueryRetrieveInformationModelFind, sop.StudyRootQueryRetrieveInformationModelGet):
+            pacs.add_supported_context(context)
+        for storage in (sop.CTImageStorage, sop.BasicTextSRStorage):
+            pacs.add_supported_context(storage, ExplicitVRLittleEndian, scu_role=False, scp_role=True)
+        port = free_port()
+        cls.pacs = pacs.start_server(("127.0.0.1", port), block=False,
+                                     evt_handlers=[(evt.EVT_C_FIND, find), (evt.EVT_C_GET, get)])
+        cls.folder = Path(tempfile.mkdtemp())
+        for name in ("data", "session", "temp"):
+            (cls.folder / name).mkdir()
+        (cls.folder / "data" / "pacs.json").write_text(json.dumps({
+            "local": {"ae_title": "RADIANT", "listener_port": free_port()},
+            "servers": [{"id": "demo", "host": "127.0.0.1", "port": port, "ae_title": "DEMO_PACS",
+                         "retrieve": "C-GET", "description": ""}],
+            "selected": "demo", "model": "study"}))
+        temp = str(cls.folder / "temp")
+        environment = dict(os.environ, PACSMAN_DATA=str(cls.folder / "data"), PACSMAN_GATEWAY_TOKEN=TOKEN,
+                           PACSMAN_SESSION_CACHE=str(cls.folder / "session"), PACSMAN_TAURI="1",
+                           LOCALAPPDATA=temp, TMPDIR=temp, TEMP=temp, TMP=temp)
+        cls.gateway = subprocess.Popen([sys.executable, str(GATEWAY)], env=environment,
+                                       stdout=subprocess.PIPE, text=True)
+        cls.origin = cls.gateway.stdout.readline().split()[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.gateway.terminate()
+        cls.gateway.wait()
+        cls.gateway.stdout.close()
+        cls.pacs.shutdown()
+        shutil.rmtree(cls.folder, ignore_errors=True)
+
+    def call(self, path, body=None):
+        request = urllib.request.Request(
+            self.origin + path, data=json.dumps(body).encode() if body else None,
+            headers={"X-PACSman-Session": TOKEN, "Origin": "https://tauri.localhost",
+                     "Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read()
+
+    def retrieve(self, study, temporary=True):
+        output = self.call("/api/retrieve", {"server": "demo", "temporary": temporary,
+                                             "studies": [{"study": study, "patient": "DEMO"}]})
+        events = [json.loads(line) for line in output.splitlines()]
+        final = [event for event in events if "instances" in event or "error" in event][-1]
+        return final, [event["warning"] for event in events if "warning" in event]
+
+    def images(self, study, cache):
+        return len(json.loads(self.call(f"/dicomweb/cache/{cache}/studies/{study}/metadata?viewer=1")))
+
+    def test_report_in_a_study_does_not_block_it(self):
+        study = ROOT_UID + ".1"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+        STUDIES[study].append(instance(study, 9, 1, sop.BasicTextSRStorage))
+        final, _ = self.retrieve(study)
+        self.assertEqual(final.get("instances"), 4, final)
+
+    def check_grown_study(self, study, temporary):
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+        first, _ = self.retrieve(study, temporary)
+        self.assertEqual(first.get("instances"), 3, first)
+        STUDIES[study] += [instance(study, 1, n) for n in range(4, 7)]
+        second, warnings = self.retrieve(study, temporary)
+        self.assertEqual((second.get("instances"), warnings), (6, []), second)
+        self.assertEqual(self.images(study, second["cache"]), 6)
+
+    def test_opened_study_is_refreshed_when_it_grows(self):
+        self.check_grown_study(ROOT_UID + ".2", True)
+
+    def test_downloaded_study_is_refreshed_when_it_grows(self):
+        self.check_grown_study(ROOT_UID + ".3", False)
+
+    def test_failed_refresh_keeps_the_old_copy_and_says_so(self):
+        study = ROOT_UID + ".4"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+        self.retrieve(study)
+        STUDIES[study].append(instance(study, 1, 4))
+        FAILING.add(study)
+        final, warnings = self.retrieve(study)
+        self.assertEqual(final.get("instances"), 3, final)
+        self.assertTrue(warnings and "now has 4" in warnings[-1], warnings)
+        self.assertEqual(self.images(study, final["cache"]), 3)
+
+    def test_background_download_refreshes_a_saved_study(self):
+        study = ROOT_UID + ".5"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+        self.retrieve(study, False)
+        STUDIES[study] += [instance(study, 1, n) for n in range(4, 7)]
+        self.call("/api/download-jobs", {"server": "demo", "studies": [{"study": study, "patient": "DEMO"}]})
+        for _ in range(100):
+            job = next(job for job in json.loads(self.call("/api/download-jobs")) if job["study"] == study)
+            if job["state"] in ("finished", "failed"):
+                break
+            time.sleep(0.1)
+        self.assertEqual((job["state"], job["completed"]), ("finished", 6), job)
+        self.assertEqual(self.images(study, job["cache"]), 6)
+
+
+if __name__ == "__main__":
+    unittest.main()

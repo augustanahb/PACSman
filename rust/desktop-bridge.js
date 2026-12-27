@@ -42,7 +42,10 @@
       const directory = await root.getDirectoryHandle("pacsman-imports", { create: true });
       for await (const entry of directory.values()) {
         if (entry.kind === "directory" && /^[a-f\d-]{36}$/i.test(entry.name)) {
-          await directory.removeEntry(entry.name, { recursive: true });
+          const remove = () => directory.removeEntry(entry.name, { recursive: true }).catch(() => {});
+          if (!navigator.locks) await remove();
+          else await navigator.locks.request("pacsman-import-" + entry.name, { ifAvailable: true },
+            lock => lock && remove());
         }
       }
       return directory;

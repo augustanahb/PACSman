@@ -67,15 +67,17 @@ impl GatewayState {
     pub fn release_studies(&self, entries: &[Study]) -> Result<(), String> {
         let state = self.0.lock().map_err(message)?;
         let Some(gateway) = state.as_ref() else { return Ok(()) };
+        // One locked file must not stop the other studies from being removed.
+        let mut failure = None;
         for entry in entries {
             let directory = gateway.session_cache.path().join(&entry.cache).join(&entry.study);
             match std::fs::remove_dir_all(directory) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(message(error)),
+                Err(error) => failure = Some(message(error)),
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 }
 
@@ -101,6 +103,7 @@ fn gateway_executable(app: &AppHandle) -> Result<PathBuf, String> {
     let executable = version.join(EXECUTABLE);
     let ready = || executable.is_file() && version.join("_internal").is_dir();
     if ready() {
+        remove_old_runtimes(&root, &version);
         return Ok(executable);
     }
 
@@ -119,7 +122,42 @@ fn gateway_executable(app: &AppHandle) -> Result<PathBuf, String> {
         }
     };
     install().map_err(|error| format!("Could not prepare the bundled PACS gateway: {error}"))?;
+    remove_old_runtimes(&root, &version);
     Ok(executable)
+}
+
+/// Each build unpacks its own gateway. Remove the others in the background.
+#[cfg(windows)]
+fn remove_old_runtimes(root: &std::path::Path, current: &std::path::Path) {
+    let (root, current) = (root.to_path_buf(), current.to_path_buf());
+    thread::spawn(move || {
+        let Ok(entries) = std::fs::read_dir(&root) else { return };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_owned();
+            if path == current || name.starts_with("unpacking-") || !path.is_dir() {
+                continue;
+            }
+            // Windows refuses to rename a folder that is in use, which keeps a running copy whole.
+            let old = if name.starts_with("old-") { path.clone() } else { root.join(format!("old-{name}")) };
+            if old == path || std::fs::rename(&path, &old).is_ok() {
+                let _ = std::fs::remove_dir_all(old);
+            }
+        }
+    });
+}
+
+/// Temporary studies hold patient data and survive a crash. Call once, after the
+/// single-instance check, so no other PACSman is using them.
+pub fn remove_stale_study_caches() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    let stale: Vec<PathBuf> = entries.flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with("pacsman-studies-")))
+        .map(|entry| entry.path()).collect();
+    thread::spawn(move || {
+        for path in stale {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    });
 }
 
 #[cfg(not(windows))]
@@ -165,7 +203,7 @@ fn start(app: &AppHandle) -> Result<Gateway, String> {
             }
         }
     });
-    match receiver.recv_timeout(Duration::from_secs(15)) {
+    match receiver.recv_timeout(Duration::from_secs(60)) {
         Ok(port) => Ok(Gateway {
             child,
             connection: Connection { origin: format!("http://127.0.0.1:{port}"), token },

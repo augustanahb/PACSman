@@ -167,7 +167,7 @@ function start() {
   const logicalCores = navigator.hardwareConcurrency || 2;
   let mprConcurrency = 1;
   loader.webWorkerManager.initialize({
-    maxWebWorkers: Math.max(1, Math.min(desktopMemory ? 6 : 4, logicalCores)),
+    maxWebWorkers: Math.max(1, Math.min(desktopMemory ? 6 : 4, desktopMemory ? logicalCores - 2 : logicalCores)),
     startWebWorkersOnDemand: true,
     webWorkerTaskPaths: [],
     taskConfiguration: { decodeTask: { initializeCodecsOnStartup: false, strict: false } },
@@ -1365,6 +1365,7 @@ function start() {
             pacsLoadingStudies.delete(state.study);
           }
           if (error) transferError = error;
+          noteUnshownImages(items);
           for (const item of items.filter(isDisplayImage)) {
             cachedImageSources.set(item, state.cache);
             additions.set(value(item, "00080018"), item);
@@ -1626,8 +1627,19 @@ function start() {
     return value(item, "0020000D") + "/" + seriesKey;
   }
 
+  // Keyed by instance UID and counted only for studies still on screen.
+  const unshownImages = new Map();
+  function noteUnshownImages(instances) {
+    for (const item of instances) {
+      if (value(item, "00280010") && !isDisplayImage(item)) {
+        unshownImages.set(value(item, "00080018") || item, value(item, "0020000D"));
+      }
+    }
+  }
+
   function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, append = false, reconcile = false, completedThumbnails, pendingSeries } = {}) {
     const previousSelection = series.value;
+    noteUnshownImages(instances);
     const bySeries = new Map();
     for (const item of instances.filter(isDisplayImage)) {
       const key = displayedSeriesKey(item);
@@ -1768,6 +1780,14 @@ function start() {
         shown.forEach((row, index) => row.classList.toggle("is-last", index === shown.length - 1));
         seriesList.append(...rows);
       }
+    }
+    const unshown = [...unshownImages.values()].filter(study => studyGroups.has(study)).length;
+    if (unshown) {
+      const note = document.createElement("li");
+      note.className = "series-unshown-note";
+      note.textContent = unshown + (unshown === 1 ? " image" : " images") +
+        " not shown (multiframe or unsupported format)";
+      seriesList.append(note);
     }
     series.disabled = false;
     if (append) {
@@ -1960,7 +1980,9 @@ function start() {
   }
 
   function usesMprByDefault(items) {
-    return preferences.layout === "auto" && value(items?.[0] ?? {}, "00080060") === "CT";
+    // Building the MPR volume costs hundreds of MB, so smaller PCs wait until it is chosen.
+    const small = desktopMemory && (effectiveProfile ? effectiveProfile.tier === "low" : (navigator.deviceMemory ?? 8) <= 8);
+    return !small && preferences.layout === "auto" && value(items?.[0] ?? {}, "00080060") === "CT";
   }
 
   function extendReceivingStack(group) {

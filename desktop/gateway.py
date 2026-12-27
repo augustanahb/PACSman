@@ -37,7 +37,23 @@ EXPORT_TOKEN = os.environ.get("PACSMAN_EXPORT_TOKEN")
 RUST_VIEWER = os.environ.get("PACSMAN_TAURI") == "1"
 STORAGE = [sop.CTImageStorage, sop.MRImageStorage, sop.SecondaryCaptureImageStorage,
            sop.ComputedRadiographyImageStorage, sop.DigitalXRayImageStorageForPresentation,
-           sop.UltrasoundImageStorage]
+           sop.UltrasoundImageStorage, sop.EnhancedCTImageStorage, sop.EnhancedMRImageStorage,
+           sop.EnhancedMRColorImageStorage, sop.MRSpectroscopyStorage,
+           sop.PositronEmissionTomographyImageStorage, sop.EnhancedPETImageStorage,
+           sop.NuclearMedicineImageStorage, sop.UltrasoundMultiFrameImageStorage,
+           sop.XRayAngiographicImageStorage, sop.XRayRadiofluoroscopicImageStorage,
+           sop.DigitalXRayImageStorageForProcessing, sop.DigitalMammographyXRayImageStorageForPresentation,
+           sop.DigitalMammographyXRayImageStorageForProcessing, sop.BreastTomosynthesisImageStorage,
+           sop.MultiFrameGrayscaleByteSecondaryCaptureImageStorage,
+           sop.MultiFrameGrayscaleWordSecondaryCaptureImageStorage,
+           sop.MultiFrameTrueColorSecondaryCaptureImageStorage,
+           # Reports, dose sheets and annotations that are often filed with a study.
+           sop.BasicTextSRStorage, sop.EnhancedSRStorage, sop.ComprehensiveSRStorage,
+           sop.Comprehensive3DSRStorage, sop.XRayRadiationDoseSRStorage,
+           sop.KeyObjectSelectionDocumentStorage, sop.GrayscaleSoftcopyPresentationStateStorage,
+           sop.ColorSoftcopyPresentationStateStorage, sop.EncapsulatedPDFStorage,
+           sop.SegmentationStorage, sop.RawDataStorage, sop.SpatialRegistrationStorage,
+           sop.RTStructureSetStorage, sop.RTPlanStorage, sop.RTDoseStorage, sop.RTImageStorage]
 SYNTAXES = [ExplicitVRLittleEndian, ImplicitVRLittleEndian]
 MODELS = {
     "study": (sop.StudyRootQueryRetrieveInformationModelFind, sop.StudyRootQueryRetrieveInformationModelGet,
@@ -81,6 +97,8 @@ DOWNLOAD_LIMIT = 4
 DOWNLOAD_SPEED_IDLE = 3
 DOWNLOAD_WAITING_IDLE = 10
 DOWNLOAD_SLOTS = BoundedSemaphore(DOWNLOAD_LIMIT)
+# Background downloads leave one transfer slot free for the study being opened.
+JOB_SLOTS = BoundedSemaphore(DOWNLOAD_LIMIT - 1)
 DOWNLOAD_RETRY_LOCK = Lock()
 LISTENER = {"server": None, "state": "off", "message": "Not started."}
 
@@ -842,21 +860,92 @@ def retrieve(study, patient, server, progress=lambda _: None, temporary=False, j
         return retrieve_study(study, patient, server, progress, temporary, job)
 
 
+PACS_COUNT_NAME = "pacs-count"
+
+
+def pacs_instance_count(study, patient, server):
+    """The number of objects the PACS now holds for a study, or None when it cannot say quickly."""
+    assoc = None
+    try:
+        find_model = MODELS[CONFIG["model"]][0]
+        ae = AE(ae_title=CONFIG["local"]["ae_title"])
+        ae.connection_timeout = ae.acse_timeout = 4
+        ae.dimse_timeout = ae.network_timeout = 6
+        ae.add_requested_context(find_model)
+        assoc = ae.associate(server["host"], server["port"], ae_title=server["ae_title"])
+        if not assoc.is_established:
+            return None
+        request = identifier(study, patient)
+        request.NumberOfStudyRelatedInstances = ""
+        count = None
+        for status, dataset in assoc.send_c_find(request, find_model):
+            if getattr(status, "Status", None) in (0xFF00, 0xFF01) and dataset is not None:
+                value = dataset.get("NumberOfStudyRelatedInstances")
+                if value not in (None, ""):
+                    count = int(value)
+        return count
+    except Exception:
+        return None
+    finally:
+        if assoc is not None and assoc.is_established:
+            assoc.release()
+
+
+def newer_on_pacs(study, patient, server, directory):
+    """Return the PACS count if it exceeds what this copy was fetched with, else None."""
+    known = count_objects(directory)
+    try:
+        known = max(known, int(extended_io_path(directory / PACS_COUNT_NAME).read_text(encoding="ascii")))
+    except (OSError, ValueError):
+        pass
+    count = pacs_instance_count(study, patient, server)
+    return count if count is not None and count > known else None
+
+
+def discard_replaced(directory):
+    # Remove the summary first so a partly deleted folder is never listed or reopened.
+    try:
+        extended_io_path(directory / DOWNLOAD_SUMMARY_NAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+    shutil.rmtree(extended_io_path(directory), ignore_errors=True)
+
+
 def retrieve_study(study, patient, server, progress, temporary, job, *, receive_limit=None, before_commit=None):
+    persistent_root = cache_root(server)
+    directory = persistent_study_directory(study, persistent_root.name)
+    name = persistent_root.name
+    if not directory:
+        root = retrieval_root(study, server, temporary)
+        directory, name = (root / study, root.name) if (root / study).is_dir() else (None, None)
+    options = {"receive_limit": receive_limit, "before_commit": before_commit}
+    if directory:
+        expected = newer_on_pacs(study, patient, server, directory)
+        if expected is None:
+            STUDY_DIRS[study] = directory
+            progress({"phase": "cached"})
+            return count_objects(directory), name
+        try:
+            return fetch_study(study, patient, server, progress, temporary, job,
+                               replacing=directory, expected=expected, **options)
+        except (Problem, OSError):
+            if job is not None:
+                raise
+            STUDY_DIRS[study] = directory
+            count = count_objects(directory)
+            progress({"warning": f"This is the saved copy with {count} images. The PACS now has {expected}, "
+                                 "and fetching the newer copy failed."})
+            return count, name
+    return fetch_study(study, patient, server, progress, temporary, job, **options)
+
+
+def fetch_study(study, patient, server, progress, temporary, job, *, receive_limit=None, before_commit=None,
+                replacing=None, expected=None):
     persistent_root = cache_root(server)
     root = retrieval_root(study, server, temporary)
     destination = root / study
-    existing = persistent_study_directory(study, persistent_root.name)
-    if existing:
-        STUDY_DIRS[study] = existing
-        progress({"phase": "cached"})
-        return count_objects(existing), persistent_root.name
-    if destination.is_dir():
-        STUDY_DIRS[study] = destination
-        progress({"phase": "cached"})
-        return count_objects(destination), root.name
     session_study = cache_root(server, True) / study
-    if job is not None and not temporary and not job.get("stage"):
+    if replacing is None and job is not None and not temporary and not job.get("stage"):
         match = cached_search_results([study], server, prefer_companion=True).get(study)
         source = persistent_study_directory(study, match[1]) if match else session_study
         if source and source.is_dir() and source != destination:
@@ -879,7 +968,7 @@ def retrieve_study(study, patient, server, progress, temporary, job, *, receive_
                     STUDY_DIRS[study] = destination
                     progress({"phase": "cached"})
                     return count, root.name
-    if root == persistent_root and session_study != destination and session_study.is_dir():
+    if replacing is None and root == persistent_root and session_study != destination and session_study.is_dir():
         root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="promote-", dir=root) as temporary_dir:
             staged = Path(temporary_dir) / study
@@ -925,8 +1014,17 @@ def retrieve_study(study, patient, server, progress, temporary, job, *, receive_
         with DOWNLOAD_LOCK, TRANSFER_LOCK:
             if job and job["state"] != "running":
                 raise Problem(409, "Download interrupted.")
+            if expected is not None and expected > count:
+                (stage / PACS_COUNT_NAME).write_text(str(expected), encoding="ascii")
             if root == persistent_root:
                 destination = commit_download(stage, study, root.name)
+                if replacing is not None and replacing != destination:
+                    discard_replaced(replacing)
+            elif destination.is_dir():
+                aside = root / ("replaced-" + uuid4().hex)
+                destination.rename(aside)
+                stage.rename(destination)
+                discard_replaced(aside)
             else:
                 stage.rename(destination)
             if job:
@@ -1058,7 +1156,7 @@ def queue_downloads(body):
 
 
 def run_download_job(job):
-    with DOWNLOAD_SLOTS:
+    with JOB_SLOTS, DOWNLOAD_SLOTS:
         with DOWNLOAD_LOCK:
             if job["state"] != "queued":
                 return
@@ -1205,6 +1303,8 @@ def persistent_study_directory(study, cache_key):
 
 
 def cached_directory(study, cache_key):
+    if SESSION_CACHE is not None and (session := SESSION_CACHE / cache_key / study).is_dir():
+        return session
     return persistent_study_directory(study, cache_key) or (SESSION_CACHE or download_roots()[0]) / cache_key / study
 
 
@@ -1811,6 +1911,11 @@ class Handler(BaseHTTPRequestHandler):
             targets.append((uid(entry["study"]), entry.get("patient", "")))
         server = pick_server(server_id)
         cached_results = cached_search_results([study for study, _ in targets], server) if temporary else {}
+        for study, patient in targets:
+            if study in cached_results:
+                directory = cached_directory(study, cached_results[study][1])
+                if newer_on_pacs(study, patient, server, directory) is not None:
+                    del cached_results[study]
         progressive = progressive and any(study not in cached_results for study, _ in targets)
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson")

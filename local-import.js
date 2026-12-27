@@ -54,7 +54,15 @@ async function* readDroppedEntries(entries) {
 
 async function readDesktopZip(file, reserve, accept) {
   const storage = await (window.pacsmanDesktop?.prepareZipStorage?.() ?? navigator.storage.getDirectory());
-  const directory = await storage.getDirectoryHandle(crypto.randomUUID(), { create: true });
+  const folderName = crypto.randomUUID();
+  // Held until this window closes, so other windows leave the folder alone.
+  if (navigator.locks) {
+    await new Promise(held => void navigator.locks.request("pacsman-import-" + folderName, () => {
+      held();
+      return new Promise(() => {});
+    }));
+  }
+  const directory = await storage.getDirectoryHandle(folderName, { create: true });
   let nextFile = 0;
   const operations = new Map();
   const writers = new Set();

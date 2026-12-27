@@ -524,6 +524,11 @@ fn main() {
             }
         })
         .setup(|app| {
+            gateway::remove_stale_study_caches();
+            #[cfg(windows)]
+            if let Ok(local) = app.path().app_local_data_dir() && let Some(parent) = local.parent() {
+                updates::remove_old_downloads(&parent.join("PACSman").join("Updates"));
+            }
             viewer(app.handle(), "viewer-1", true)?;
             Ok(())
         })

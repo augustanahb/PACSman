@@ -77,11 +77,15 @@ fn apply(base: &[u8], patch: &[u8], size: u64, output: &mut impl Write) -> io::R
 }
 
 fn client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder().timeout(Duration::from_secs(180)).build().map_err(to_message)
+    reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(180)).build().map_err(to_message)
 }
 
 fn download(client: &reqwest::blocking::Client, name: &str, limit: u64) -> Result<Vec<u8>, String> {
-    let response = client.get(format!("{RELEASE}/{name}")).send().map_err(to_message)?;
+    // The installer and patches are large, so slow links get longer than the small manifests.
+    let time = if limit > 1024 * 1024 { 45 * 60 } else { 60 };
+    let response = client.get(format!("{RELEASE}/{name}")).timeout(Duration::from_secs(time))
+        .send().map_err(to_message)?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Err("No matching update is available. Check the release page for the full download.".into());
     }
@@ -129,6 +133,19 @@ pub fn stage(folder: &Path) -> Result<PathBuf, String> {
     }
     staged.persist(&output).map_err(to_message)?;
     Ok(output)
+}
+
+/// Remove installers and portable builds that have already been applied.
+pub fn remove_old_downloads(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().and_then(|name| name.strip_prefix("PACSman-")) else { continue };
+        let downloaded = name.strip_suffix("-Setup.exe").or_else(|| name.strip_suffix("-Windows-x64-Portable.exe"));
+        if downloaded.and_then(version).is_some_and(|old| Some(old) <= version(env!("CARGO_PKG_VERSION"))) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 pub fn installed(exe: &Path) -> bool {

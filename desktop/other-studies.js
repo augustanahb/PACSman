@@ -69,6 +69,7 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
             if (event.total > 0) progress.total = event.total;
             if (Number.isInteger(event.instances) && event.cache) result = event;
             if (event.error) failure = event.error;
+            if (event.warning) window.alert(event.warning);
             if (event.finished) finished = true;
             showTransfer(progress);
           }

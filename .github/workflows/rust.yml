@@ -9,6 +9,22 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: python -m pip install -r desktop/requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - run: node --test tests/mpr.test.js
+
   companion:
     runs-on: windows-2025
     steps:
@@ -131,7 +147,7 @@ jobs:
 
   release:
     if: needs.version.outputs.new == 'true'
-    needs: [version, package]
+    needs: [version, package, test]
     runs-on: ubuntu-24.04
     environment: release
     permissions:
