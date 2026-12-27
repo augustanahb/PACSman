@@ -174,18 +174,21 @@ function searchEntries(result, server) {
   });
 }
 
-function showRisMessage(text) {
+// This window can be hidden while a study from the RIS opens, so the viewer shows the message too.
+// With `choose`, this window is shown instead, because the user must pick a study here.
+function showRisMessage(text, choose = false) {
   const message = byId("ris-message");
   message.textContent = text;
   message.hidden = !text;
+  window.pacsmanDesktop?.reportRisStatus?.(choose ? "" : text, choose).catch(console.error);
 }
 
 // Finds the one study with this accession number. Otherwise explains why nothing opens and returns nothing.
 async function findRisStudy(accession, current) {
   await window.pacsSettingsReady();
   if (searchButton.dataset.noServers) {
-    throw Error("No PACS server is configured, so the study from the RIS was not opened. " +
-      "Click the gear to add a server, then open the study from the RIS again.");
+    throw Error("No PACS server is configured. " +
+      "Open Search and click the gear to add a server, then open the study from the RIS again.");
   }
   const picker = byId("pacs-server");
   const server = picker.value;
@@ -199,15 +202,14 @@ async function findRisStudy(accession, current) {
     .filter(item => String(studyField(item, "00080050")).trim() === accession);
   searchResults.setItems(matches);
   if (result.length >= limit) {
-    throw Error(`${serverName} returned too many studies to be sure which one has accession number ${accession}. ` +
-      "Nothing was opened.");
+    throw Error(`${serverName} returned too many studies to be sure which one has accession number ${accession}.`);
   }
   if (!matches.length) {
-    throw Error(`No study with accession number ${accession} was found on ${serverName}. Nothing was opened.`);
+    throw Error(`No study with accession number ${accession} was found on ${serverName}.`);
   }
   if (matches.length > 1) {
-    throw Error(`${matches.length} studies on ${serverName} have accession number ${accession}, so none was opened. ` +
-      "Check the patient and date below, then double-click the right study.");
+    throw Object.assign(Error(`${matches.length} studies on ${serverName} have accession number ${accession}. ` +
+      "Check the patient and date below, then double-click the right study."), { choose: true });
   }
   return matches[0];
 }
@@ -218,7 +220,10 @@ async function openFromRis() {
   const { accession } = handoff;
   if (accession && risHandoff?.running && risHandoff.accession === accession) {
     // The same study was clicked twice. Return to it if it is already on screen.
-    if (risHandoff.preview) await window.pacsmanDesktop.openCachedStudies(risHandoff.preview, "parent", true);
+    if (risHandoff.preview) {
+      await window.pacsmanDesktop.openCachedStudies(risHandoff.preview, "parent", true);
+      showRisMessage(risHandoff.warning ?? "");
+    }
     return;
   }
   risHandoff = handoff;
@@ -236,13 +241,13 @@ async function openFromRis() {
     if (!accession) {
       // The first search starts once the server list is ready, and it would clear this message.
       await window.pacsSettingsReady().catch(() => {});
-      throw Error("The link from the RIS is not valid, so nothing was opened.");
+      throw Error("The link is not valid.");
     }
     showRisMessage(`Searching PACS for accession number ${accession}…`);
     study = await findRisStudy(accession, current);
   } catch (error) {
     if (current()) {
-      showRisMessage(error.message);
+      showRisMessage(`The study from the RIS was not opened. ${error.message}`, error.choose);
       status.textContent = "";
     }
   } finally {
@@ -250,6 +255,7 @@ async function openFromRis() {
     if (current()) setBusy(retrievalRunning);
   }
   if (study && current()) {
+    handoff.study = study;
     if (retrievalRunning) showRisMessage(`Accession number ${accession} opens when the current transfer finishes.`);
     await retrieveSelected("open", [study]);
   }
@@ -294,12 +300,18 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
   }
   if (searchButton.disabled) return;
   retrievalRunning = true;
-  showRisMessage("");
+  const ris = action === "open" && risHandoff?.study === selected[0] ? risHandoff : undefined;
+  showRisMessage(ris ? `Opening the study with accession number ${ris.accession}…` : "");
   const progressive = window.pacsmanDesktop?.progressivePacs && ["open", "add", "new"].includes(action);
   const target = action === "open" ? "parent" : action;
   const handoffAtStart = risHandoff;
   // A newer study link from the RIS takes over the viewer, so this study must not open after it.
   const replaced = () => action === "open" && risHandoff !== handoffAtStart;
+  // The viewer still shows the study that was open before, so say when this one does not replace it.
+  const reportRisResult = error => {
+    if (!ris || replaced()) return;
+    showRisMessage(error ? `The study with accession number ${ris.accession} was not opened. ${error}` : ris.warning ?? "");
+  };
   let previewOpened = false;
   let contactedPacs = false;
   const pending = new Set(selected);
@@ -344,6 +356,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
             try {
               await window.pacsmanDesktop.openCachedStudies(event.preview, target, true);
               previewOpened = true;
+              reportRisResult();
               if (action === "open" && risHandoff?.running) risHandoff.preview = event.preview;
             } catch (error) {
               status.textContent = error.message;
@@ -371,7 +384,10 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
               progress.completed = Math.max(progress.completed, event.received_instances);
             }
           }
-          if (event.warning) window.alert(event.warning);
+          if (event.warning && ris) {
+            ris.warning = event.warning;
+            if (previewOpened) reportRisResult();
+          } else if (event.warning) window.alert(event.warning);
           if (event.error) {
             lastError = event.error;
             pending.delete(entry);
@@ -405,7 +421,8 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     }
     if (completed && action !== "download" && !previewOpened) {
       await window.pacsmanDesktop.openCachedStudies(ready, target);
-    }
+      reportRisResult();
+    } else if (!completed) reportRisResult(lastError);
     const result = { download: "downloaded", add: "added", export: "exported" }[action] || "opened";
     const summary = completed + " of " + selected.length + " studies " + result + "." +
       (lastError ? " " + lastError : "");
@@ -413,6 +430,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     if (contactedPacs) pacsTransfer("PACS transfer complete", summary, true);
   } catch (error) {
     status.textContent = error.message;
+    if (!previewOpened) reportRisResult(error.message);
     if (contactedPacs) pacsTransfer("PACS transfer interrupted", error.message, true);
   } finally {
     retrievalRunning = false;

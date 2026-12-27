@@ -1706,6 +1706,13 @@ function start() {
     else if (!monitoringDownloads) showSidebarTransfer(progress);
   })?.catch(console.error);
 
+  function showRisStatus(text) {
+    byId("ris-status-text").textContent = text;
+    byId("ris-status").hidden = !text;
+  }
+  byId("close-ris-status").onclick = () => showRisStatus("");
+  window.pacsmanDesktop?.onRisStatus?.(showRisStatus)?.catch(console.error);
+
   window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
     cancelCachedOpen();
     if (progressive) {

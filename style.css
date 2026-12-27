@@ -333,6 +333,9 @@ header { position: relative; z-index: 5; }
 .incomplete-study p { margin: .15rem 0 0; overflow-wrap: anywhere; }
 .incomplete-study button { min-height: 28px; padding: .2rem .6rem; }
 .series-incomplete { flex: 0 0 auto; color: #e3b96b; font-size: 10px; }
+#ris-status { position: absolute; z-index: 5; left: 50%; top: 1rem; transform: translateX(-50%); display: flex; align-items: flex-start; gap: .6rem; width: max-content; max-width: min(520px, calc(100% - 2rem)); padding: .7rem .8rem; border: 1px solid var(--accent); border-radius: .35rem; background: var(--panel); color: var(--text); box-shadow: 0 .3rem 1rem #0009; }
+#ris-status-text { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+#close-ris-status { padding: 0 .3rem; border: 0; background: none; color: inherit; font-size: 16px; line-height: 1.2; }
 .image-stage { min-height: 260px; }
 @media (max-width: 780px) {
   header { grid-template-columns: minmax(0, 1fr); }
