@@ -37,6 +37,21 @@ ring = "0.17"
 windows-registry = "0.6"
 windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
-# Build tools compress the viewer's files, which is slow without optimization. This does not change the app.
-[profile.release.build-override]
+# These also run during the build, to pack the viewer and the gateway, and are slow there without optimization.
+# The app itself already uses this level.
+[profile.release.package.alloc-no-stdlib]
+opt-level = 3
+[profile.release.package.alloc-stdlib]
+opt-level = 3
+[profile.release.package.brotli]
+opt-level = 3
+[profile.release.package.brotli-decompressor]
+opt-level = 3
+[profile.release.package.crc32fast]
+opt-level = 3
+[profile.release.package.flate2]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.sha2]
 opt-level = 3
