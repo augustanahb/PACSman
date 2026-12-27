@@ -2259,17 +2259,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(404, "Unknown endpoint.")
             return
         name = url.path.removeprefix("/") or "index.html"
-        if name in {"viewer-preferences.js", "desktop/pacs-settings.js", "desktop/downloads.js", "desktop/search.js", "desktop/study-table.js", "desktop/export-dialog.js"}:
+        if name in {"viewer/viewer-preferences.js", "desktop/pacs-settings.js", "desktop/downloads.js", "desktop/search.js", "desktop/study-table.js", "desktop/export-dialog.js"}:
             kind = "text/javascript"
-        elif name in {"viewer.js", "viewer-performance.js", "slice-renderer.js", "reference.js", "local-import.js", "mpr.js", "mpr-threads.js", "volume-renderer.js",
-                      "registration-worker.js", "zip.js", "core.js", "loader.js", "parser.js",
-                      "index.worker.bundle.min.worker.js", "dicom-header-worker.js"}:
+        elif name in {"viewer/viewer.js", "viewer/viewer-performance.js", "viewer/slice-renderer.js", "viewer/reference.js", "viewer/local-import.js",
+                      "viewer/mpr.js", "viewer/mpr-threads.js", "viewer/volume-renderer.js", "viewer/registration-worker.js", "viewer/dicom-header-worker.js",
+                      "vendor/zip.js", "vendor/core.js", "vendor/loader.js", "vendor/parser.js", "vendor/index.worker.bundle.min.worker.js"}:
             kind = "text/javascript"
         elif name in {"index.html", "desktop/downloads.html", "desktop/search.html"}:
             kind = "text/html; charset=utf-8"
-        elif name in {"style.css", "desktop/downloads.css", "desktop/search.css", "desktop/export-dialog.css"}:
+        elif name in {"viewer/style.css", "desktop/downloads.css", "desktop/search.css", "desktop/export-dialog.css"}:
             kind = "text/css"
-        elif name == "pacsman-icon.svg":
+        elif name == "images/pacsman-icon.svg":
             kind = "image/svg+xml"
         elif name == "desktop/icons/pacsman.png":
             kind = "image/png"
