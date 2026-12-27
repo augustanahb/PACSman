@@ -15,7 +15,7 @@ const keys=k=>ps(`Add-Type -A System.Windows.Forms;$s=New-Object -ComObject WScr
 const launch=()=>spawn(setup,[],{stdio:"ignore"});
 const id="abcdefghijklmnopabcdefghijklmnop";
 launch();await sleep(4000);keys("{ENTER}");await sleep(1500);keys("{ENTER}");for(let i=0;i<60&&!existsSync(join(folder,"uninstall.exe"));i++)await sleep(1000);await sleep(6000);shot("1-after-install");
-keys("wrong");await sleep(500);shot("2-typed");keys("{ENTER}");await sleep(1500);shot("3-rejected");check("setup page rejects a wrong ID",!reg());
-keys("{ENTER}");await sleep(800);keys("^a"+id);await sleep(500);keys("{ENTER}");await sleep(2500);shot("4-finish");
+keys("{ENTER}");await sleep(1200);keys("+{TAB}wrong");await sleep(500);shot("2-typed");keys("{ENTER}");await sleep(1500);shot("3-rejected");check("setup page rejects a wrong ID",!reg());
+keys("{ENTER}");await sleep(1000);shot("3b-back");keys("{TAB}{TAB}{HOME}+{END}"+id);await sleep(500);shot("3c-typed");await sleep(500);keys("{ENTER}");await sleep(2500);shot("4-finish");
 check("setup page registers",reg().toLowerCase()===manifest.toLowerCase()&&saved()===id,reg());console.log(existsSync(manifest)?readFileSync(manifest,"utf8"):"no manifest");
 process.exit(failed?1:0);

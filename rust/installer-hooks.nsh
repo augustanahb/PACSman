@@ -51,6 +51,7 @@ Var BraveExtensionField
     ${NSD_SetTextLimit} $BraveExtensionField 64
     GetDlgItem $0 $HWNDPARENT 3
     EnableWindow $0 0
+    ${NSD_SetFocus} $BraveExtensionField
     nsDialogs::Show
   FunctionEnd
 
