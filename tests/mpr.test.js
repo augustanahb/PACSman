@@ -147,3 +147,22 @@ test("on-demand passes stay inside their memory budget and lead the scroll direc
   assert.deepStrictEqual(indices(jump, "coronal"), []);
   assert.ok(Math.min(...indices(jump, "sagittal")) < 390 && indices(jump, "sagittal").includes(400));
 });
+
+test("a thin series still fits in memory on a nearly full 8 GB PC", () => {
+  const mib = 1024 ** 2;
+  const performanceContext = vm.createContext({ Math });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "viewer-performance.js"), "utf8") +
+    "\nthis.choose = viewerPerformance.choose;", performanceContext);
+  const budget = (availableMiB, viewers = 1, commitAvailableBytes = null) => performanceContext.choose(
+    { totalBytes: 7975 * mib, availableBytes: availableMiB * mib, commitAvailableBytes, logicalCores: 8, viewers, adapters: [] },
+    { available: true, renderer: "" }, "auto").mpr;
+  const thinSeries = 359 * 512 * 512 * 2;
+  assert.ok(budget(740) > thinSeries);
+  assert.strictEqual(budget(380), 0);
+  assert.ok(budget(850, 1, 1843 * mib) > thinSeries);
+  assert.strictEqual(budget(850, 1, 1000 * mib), 0);
+  for (let available = 400; available < 6000; available += 50) {
+    assert.ok(budget(available) <= (available - 384) * mib, String(available));
+    assert.ok(budget(available, 2) * 2 <= (available - 384) * mib, String(available));
+  }
+});

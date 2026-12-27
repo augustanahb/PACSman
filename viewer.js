@@ -669,7 +669,8 @@ function start() {
         if (performanceLogging && profileKey !== lastProfileLog) {
           lastProfileLog = profileKey;
           recordPerformance("profile", { tier, requested, pressure, ramBudgetBytes: ram, gpuBudgetBytes: gpu,
-            mprBudgetBytes: comparisonBudget, availableBytes: hardware.availableBytes, totalBytes: hardware.totalBytes,
+            mprBudgetBytes: comparisonBudget, availableBytes: hardware.availableBytes,
+            commitAvailableBytes: hardware.commitAvailableBytes, totalBytes: hardware.totalBytes,
             logicalCores: hardware.logicalCores, adapter, renderer: graphicsProbe.renderer });
         }
         return true;
@@ -3884,13 +3885,14 @@ function start() {
   }
 
   let stackScrollDirection = -1;
-  async function show(position, preserve = true, saved) {
+  async function show(position, preserve = true, saved, immediate = false) {
     lastSliceRequest = performance.now();
     if (preserve) lastAxialRequest = lastSliceRequest;
     if (!stack.length || position < 0 || position >= stack.length) return;
     const ticket = ++generation;
     const item = stackItems[position];
     const imageId = stack[position];
+    const stride = Math.max(1, Math.abs(position - index));
     if (preserve && position !== index) stackScrollDirection = Math.sign(position - index);
     index = position;
     if (!preserve || !core.getImage(viewport)) setLoading("first-image", "Preparing first image…");
@@ -3900,9 +3902,10 @@ function start() {
     }
     // Pointer moves can arrive faster than the browser paints. Only draw the newest request.
     try {
-      await new Promise(resolve => requestAnimationFrame(resolve));
+      if (!immediate) await new Promise(resolve => requestAnimationFrame(resolve));
       if (ticket !== generation) return;
       const ready = volume || previewVolume;
+      if (desktopMemory && preserve && !ready?.slices[index]) loadSlicesAhead(position, stride);
       const { slab } = thicknessFor(viewport);
       let image = slab
         ? mprSlabImage(volume, "axial", index, projectionMode, slab)
@@ -3936,6 +3939,19 @@ function start() {
       return false;
     } finally {
       if (ticket === generation) setLoading("first-image");
+    }
+  }
+
+  // Start decoding the slices that the current scroll will reach next, so that they are
+  // ready or under way when needed. The idle preloader only runs between scroll steps.
+  let slicesAhead = 0;
+  function loadSlicesAhead(position, stride) {
+    if (!effectiveProfile || stride > 8) return;
+    for (let step = 1; step <= effectiveProfile.lookahead && slicesAhead < effectiveProfile.workers; step++) {
+      const id = stack[position + step * stride * stackScrollDirection];
+      if (!id || core.imageCache.getImageLoadObject(id)) continue;
+      slicesAhead++;
+      measuredSliceLoad(id, "ahead").catch(() => {}).finally(() => { slicesAhead--; });
     }
   }
 
@@ -4711,7 +4727,7 @@ function start() {
     imageStatus.textContent = loading.has("mpr") && !volume ? "" : mprMessage;
   }
 
-  function step(surface, delta) {
+  function step(surface, delta, immediate = false) {
     lastSliceRequest = performance.now();
     if (performanceLogging) {
       const previous = core.getImage(surface);
@@ -4733,7 +4749,7 @@ function start() {
       return;
     }
     if (plane === "axial") {
-      if (stack.length) show(Math.max(0, Math.min(stack.length - 1, index + delta)));
+      if (stack.length) show(Math.max(0, Math.min(stack.length - 1, index + delta)), true, undefined, immediate);
       if (crosshair) crosshair.z = index;
     } else if (volume || previewVolume || mprCuts) {
       if (mprCuts) mprCuts.directions[plane] = Math.sign(delta);
@@ -6079,7 +6095,8 @@ function start() {
         if (layout !== gridLayout || seriesAtInput !== (grid ? grid.items : stack) ||
             !core.getImage(surface) || !wheel.wheelDelta) return;
         if (surface !== activeSurface) selectSurface(surface);
-        step(surface, wheel.wheelDelta);
+        // Already in an animation frame, so the image can be drawn in this one.
+        step(surface, wheel.wheelDelta, true);
       });
     }, { passive: false });
     surface.addEventListener("keydown", event => {
