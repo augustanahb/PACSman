@@ -2,8 +2,47 @@
 
 // PACS settings: local AE Title / listener port plus a list of PACS servers.
 // Changes stay in a draft until Save. The gateway validates everything again.
+// The Search window shows them in a dialog and the viewer shows them as a section of its settings screen.
 (() => {
   const byId = (id) => document.getElementById(id);
+  byId("pacs-settings-fields").innerHTML = `
+  <fieldset>
+    <legend>This workstation</legend>
+    <div class="field-row">
+      <label>AE Title <input id="local-ae" maxlength="16" autocomplete="off" spellcheck="false"></label>
+      <label>Listener port <input id="listener-port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+    </div>
+    <p id="listener-status" class="hint" role="status"></p>
+  </fieldset>
+  <fieldset>
+    <legend>PACS servers</legend>
+    <p class="hint">PACSman searches the server selected here.</p>
+    <div class="server-manager">
+      <ul id="server-list" aria-label="Configured PACS servers"></ul>
+      <div class="server-buttons">
+        <button id="server-add" type="button">Add</button>
+        <button id="server-remove" type="button">Remove</button>
+      </div>
+    </div>
+    <div id="server-editor" class="server-editor">
+      <label>Description <input id="srv-description" maxlength="64" autocomplete="off"></label>
+      <div class="field-row">
+        <label class="grow">PACS IP address <input id="srv-host" maxlength="253" autocomplete="off" spellcheck="false"></label>
+        <label>PACS port <input id="srv-port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+      </div>
+      <label>PACS AE Title <input id="srv-ae" maxlength="16" autocomplete="off" spellcheck="false"></label>
+      <label>Retrieve protocol
+        <select id="srv-retrieve"><option value="C-GET">C-GET</option><option value="C-MOVE">C-MOVE</option></select>
+      </label>
+      <p id="retrieve-hint" class="hint"></p>
+      <label><input id="srv-last-slices-first" type="checkbox"> Last slices first when opening from PACS</label>
+      <div class="verify-row">
+        <button id="server-verify" type="button">Verify (C-ECHO)</button>
+        <span id="verify-result" role="status"></span>
+      </div>
+    </div>
+    <p id="no-server" class="hint" hidden>No PACS servers yet. Click Add to create one.</p>
+  </fieldset>`;
   const select = byId("pacs-server");
   const dialog = byId("pacs-settings");
   const form = byId("pacs-settings-form");
@@ -24,6 +63,8 @@
   let saved = { local: { ae_title: "", listener_port: "" }, servers: [], selected: "", listener: {} };
   let draft = null;
   let current = null; // id of the server shown in the editor
+  let baseline = null; // the draft as it was opened
+  const changes = "BroadcastChannel" in window ? new BroadcastChannel("pacsman-pacs-settings") : null;
 
   async function api(url, body) {
     const response = await (window.pacsmanDesktop?.request || fetch)(url, body === undefined ? undefined : {
@@ -38,9 +79,17 @@
 
   const label = (server) => server.description.trim() || `${server.ae_title || "New server"}`;
 
-  // ---- server picker in the PACS menu -------------------------------------
+  function preferredServer(selectedId) {
+    let remembered;
+    try { remembered = localStorage.getItem(STORAGE_KEY); } catch { /* storage may be blocked */ }
+    return [selectedId, remembered, saved.selected]
+      .find((id) => id && saved.servers.some((server) => server.id === id));
+  }
+
+  // ---- server picker in the Search window -----------------------------------
 
   function fillPicker(selectedId) {
+    if (!select) return;
     const search = byId("search").querySelector("button[type=submit]");
     if (saved.servers.length && search.dataset.noServers) { search.disabled = false; delete search.dataset.noServers; }
     select.replaceChildren();
@@ -51,8 +100,7 @@
       option.title = `${server.ae_title} @ ${server.host}:${server.port} (${server.retrieve})`;
       select.append(option);
     }
-    const wanted = [selectedId, localStorage.getItem(STORAGE_KEY), saved.selected]
-      .find((id) => id && saved.servers.some((server) => server.id === id));
+    const wanted = preferredServer(selectedId);
     if (wanted) select.value = wanted;
     select.disabled = !saved.servers.length;
     if (!saved.servers.length) {
@@ -63,7 +111,7 @@
     window.dispatchEvent(new Event("pacs-search-refresh"));
   }
 
-  select.addEventListener("change", () => {
+  select?.addEventListener("change", () => {
     try { localStorage.setItem(STORAGE_KEY, select.value); } catch { /* storage may be blocked */ }
   });
 
@@ -72,12 +120,12 @@
       saved = await api("/api/settings");
       fillPicker();
     } catch (error) {
-      byId("status").textContent = error.message;
+      if (select) byId("status").textContent = error.message;
       return error;
     }
   }
 
-  // ---- dialog ------------------------------------------------------------
+  // ---- form --------------------------------------------------------------
 
   const copy = (value) => JSON.parse(JSON.stringify(value));
   const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -106,6 +154,7 @@
       serverList.append(li);
     }
     byId("server-remove").disabled = !current;
+    updateActions();
   }
 
   function renderEditor() {
@@ -139,22 +188,40 @@
     });
   }
 
-  function openDialog() {
+  // Ports arrive as numbers and are edited as text.
+  const snapshot = () => JSON.stringify([draft, current], (key, value) => typeof value === "number" ? String(value) : value);
+  const unsaved = () => draft !== null && snapshot() !== baseline;
+
+  // The dialog in the Search window always offers Save. The settings screen offers it once something changed.
+  function updateActions() {
+    if (dialog) return;
+    const changed = unsaved();
+    byId("settings-save").disabled = byId("settings-cancel").disabled = !changed;
+    if (changed) byId("settings-saved").textContent = "";
+    else message.textContent = "";
+  }
+
+  function startDraft() {
     draft = copy(saved);
-    draft.selected = select.value || saved.selected;
-    current = draft.servers.some((server) => server.id === draft.selected) ? draft.selected : draft.servers[0]?.id ?? null;
+    draft.selected = preferredServer(select?.value) ?? "";
+    current = draft.selected || (draft.servers[0]?.id ?? null);
+    baseline = snapshot();
     byId("local-ae").value = draft.local.ae_title;
     byId("listener-port").value = draft.local.listener_port;
     message.textContent = "";
     renderListenerStatus();
     renderList();
     renderEditor();
-    dialog.showModal();
   }
 
-  byId("open-pacs-settings").addEventListener("click", openDialog);
-  byId("settings-close").addEventListener("click", () => dialog.close());
-  byId("settings-cancel").addEventListener("click", () => dialog.close());
+  if (dialog) {
+    byId("open-pacs-settings").addEventListener("click", () => { startDraft(); dialog.showModal(); });
+    byId("settings-close").addEventListener("click", () => dialog.close());
+    byId("settings-cancel").addEventListener("click", () => dialog.close());
+  } else {
+    byId("settings-cancel").addEventListener("click", startDraft);
+    form.addEventListener("input", updateActions);
+  }
 
   byId("server-add").addEventListener("click", () => {
     const server = { id: newId(), description: "", host: "", port: "104", ae_title: "", retrieve: "C-GET" };
@@ -254,16 +321,42 @@
         selected: current || draft.selected,
       });
       try { localStorage.setItem(STORAGE_KEY, current || saved.selected); } catch { /* ignore */ }
+      changes?.postMessage("saved");
       fillPicker(current);
-      dialog.close();
-      byId("status").textContent = saved.listener.state === "error" ? saved.listener.message : "PACS settings saved.";
+      if (dialog) {
+        dialog.close();
+        byId("status").textContent = saved.listener.state === "error" ? saved.listener.message : "PACS settings saved.";
+      } else {
+        startDraft();
+        byId("settings-saved").textContent = "Saved";
+      }
     } catch (error) {
       message.textContent = error.message;
     } finally {
       save.disabled = false;
+      updateActions();
     }
   });
 
+  if (!dialog) {
+    const fields = byId("pacs-settings-fields");
+    const show = async () => {
+      if (unsaved()) return;
+      byId("settings-saved").textContent = "";
+      const error = await loadSettings();
+      if (unsaved()) return;
+      for (const fieldset of fields.querySelectorAll("fieldset")) fieldset.hidden = Boolean(error);
+      if (error) message.textContent = error.message;
+      else startDraft();
+    };
+    changes?.addEventListener("message", () => { if (draft) void show(); });
+    const remind = () => { message.textContent = "Save or discard your PACS changes first."; };
+    window.pacsSettings = { show, unsaved, remind };
+    return;
+  }
+
+  // Another PACSman window saved new settings.
+  changes?.addEventListener("message", () => { loading = loadSettings(); });
   let loading = loadSettings();
   // Resolves once the server list is ready. Tries again if the gateway could not be reached before.
   window.pacsSettingsReady = async () => {

@@ -77,44 +77,9 @@
     <h2 id="pacs-settings-title">PACS settings</h2>
     <button id="settings-close" type="button" aria-label="Close" title="Close">×</button>
   </div>
-  <fieldset>
-    <legend>This workstation</legend>
-    <div class="field-row">
-      <label>AE Title <input id="local-ae" maxlength="16" autocomplete="off" spellcheck="false"></label>
-      <label>Listener port <input id="listener-port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
-    </div>
-    <p id="listener-status" class="hint" role="status"></p>
-  </fieldset>
-  <fieldset>
-    <legend>PACS servers</legend>
-    <div class="server-manager">
-      <ul id="server-list" aria-label="Configured PACS servers"></ul>
-      <div class="server-buttons">
-        <button id="server-add" type="button">Add</button>
-        <button id="server-remove" type="button">Remove</button>
-      </div>
-    </div>
-    <div id="server-editor" class="server-editor">
-      <label>Description <input id="srv-description" maxlength="64" autocomplete="off"></label>
-      <div class="field-row">
-        <label class="grow">PACS IP address <input id="srv-host" maxlength="253" autocomplete="off" spellcheck="false"></label>
-        <label>PACS port <input id="srv-port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
-      </div>
-      <label>PACS AE Title <input id="srv-ae" maxlength="16" autocomplete="off" spellcheck="false"></label>
-      <label>Retrieve protocol
-        <select id="srv-retrieve"><option value="C-GET">C-GET</option><option value="C-MOVE">C-MOVE</option></select>
-      </label>
-      <p id="retrieve-hint" class="hint"></p>
-      <label><input id="srv-last-slices-first" type="checkbox"> Last slices first when opening from PACS</label>
-      <div class="verify-row">
-        <button id="server-verify" type="button">Verify (C-ECHO)</button>
-        <span id="verify-result" role="status"></span>
-      </div>
-    </div>
-    <p id="no-server" class="hint" hidden>No PACS servers yet. Click Add to create one.</p>
-  </fieldset>
-  <p id="settings-message" class="form-error" role="alert"></p>
+  <div id="pacs-settings-fields"></div>
   <div class="dialog-actions">
+    <p id="settings-message" class="form-error" role="alert"></p>
     <button id="settings-cancel" type="button">Cancel</button>
     <button id="settings-save" type="submit" class="primary">Save</button>
   </div>
