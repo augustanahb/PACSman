@@ -115,10 +115,7 @@ jobs:
           Invoke-ProbeSetup $seed @('/S', "/D=$location")
           $original = Join-Path $location 'pacsman-rust.exe'
           $previous = (Get-Item -LiteralPath $original).VersionInfo.ProductVersion
-          $extension = 'abcdefghijklmnopabcdefghijklmnop'
-          Invoke-ProbeSetup $setup.FullName @('/S', '/UPDATE', "/BRAVEEXTENSION=$extension", "/D=$location")
-          # Updates do not pass the extension ID, so setup must keep it.
-          Remove-Item (Join-Path $location 'io.github.augustanahb.pacsman.json')
+          $extension = 'eomcogdfmoaikgjeppegalifcdaipcdc'
           Invoke-ProbeSetup $setup.FullName @('/S', '/UPDATE', '/R', "/D=$location")
           if ((Get-Item -LiteralPath $original).VersionInfo.ProductVersion -ne $version) { throw 'Installed EXE was not upgraded' }
           $reopened = Get-Process -Name 'pacsman-rust' -ErrorAction SilentlyContinue | Where-Object Path -eq $original

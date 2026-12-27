@@ -1,11 +1,12 @@
 //! Opens the study named by a `pacsman-ris://open/<accession>` link from the RIS.
 
-use crate::{gateway::message, owner_label, show_tool, viewer_label};
+use crate::{gateway::message, owner_label, show_tool, tool_window, viewer_label};
 use serde::Serialize;
 use std::{collections::{HashMap, HashSet}, sync::Mutex};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 const SCHEME: &str = "pacsman-ris:";
+const STATUS_EVENT: &str = "pacsman-ris-status";
 
 /// `accession` is `None` when the link was not valid. The search window reports that.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -49,7 +50,7 @@ pub fn receive(app: &AppHandle, arguments: &[String]) {
     let Ok(mut state) = handoffs.0.lock() else { return };
     state.pending.insert(viewer.clone(), handoff);
     if state.ready.contains(viewer) {
-        show_search(app, viewer.clone());
+        start_search(app, viewer.clone());
     }
 }
 
@@ -58,7 +59,7 @@ pub fn viewer_ready(app: &AppHandle, viewer: &str) {
     let Ok(mut state) = handoffs.0.lock() else { return };
     state.ready.insert(viewer.to_owned());
     if state.pending.contains_key(viewer) {
-        show_search(app, viewer.to_owned());
+        start_search(app, viewer.to_owned());
     }
 }
 
@@ -69,16 +70,20 @@ pub fn viewer_closed(app: &AppHandle, viewer: &str) {
     }
 }
 
+/// The search window finds and opens the study while hidden. The viewer comes to the front and shows progress.
 /// Windows can deadlock when a window is created from an event handler, so this runs as a task.
-fn show_search(app: &AppHandle, viewer: String) {
+fn start_search(app: &AppHandle, viewer: String) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let Some(window) = app.get_webview_window(&viewer) else { return };
         if window.is_minimized().unwrap_or(false) {
             let _ = window.unminimize();
         }
+        let _ = window.set_focus();
+        let _ = app.emit_to(&viewer, STATUS_EVENT, "Opening the study from the RIS…");
         // A search window that is still loading takes the link itself when it is ready.
-        if let Err(error) = show_tool(&app, &window, "search", "pacs-ris-handoff") {
+        if let Err(error) = tool_window(&app, &window, "search", "pacs-ris-handoff") {
+            let _ = app.emit_to(&viewer, STATUS_EVENT, "");
             rfd::AsyncMessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("PACSman")
                 .set_description(format!("PACSman could not open the study from the RIS. {error}"))
                 .show().await;
@@ -90,6 +95,21 @@ fn show_search(app: &AppHandle, viewer: String) {
 pub fn pacs_take_handoff(window: WebviewWindow, app: AppHandle) -> Result<Option<Handoff>, String> {
     let viewer = owner_label(&window)?;
     Ok(app.state::<Handoffs>().0.lock().map_err(message)?.pending.remove(viewer))
+}
+
+/// Shows the progress of a RIS study in the viewer. `choose` shows the search window to pick a study there.
+#[tauri::command]
+pub async fn pacs_handoff_status(window: WebviewWindow, app: AppHandle, text: String, choose: bool) -> Result<(), String> {
+    let owner = owner_label(&window)?;
+    if text.len() > 2048 {
+        return Err("Invalid RIS status.".into());
+    }
+    app.emit_to(owner, STATUS_EVENT, text).map_err(message)?;
+    if choose {
+        let viewer = app.get_webview_window(owner).ok_or("The viewer window is unavailable.")?;
+        show_tool(&viewer, &window)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
