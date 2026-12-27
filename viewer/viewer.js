@@ -730,9 +730,25 @@ function start() {
     return core.getEnabledElements().find(entry => entry.element === surface)?.image;
   }
 
-  // request: plan() builds the drawing, current() says it is still wanted, show(image) presents it.
-  function drawRotated(surface, request) {
-    const plan = request.plan();
+  // The graphics chip only draws while a view moves. Its rounding is not exactly the processor's, so once
+  // the view rests, every image it drew is replaced by the processor's.
+  const chipDraws = new Map();
+  let chipSettle;
+  function settleChipDraw(surface, request) {
+    chipDraws.set(surface, request);
+    clearTimeout(chipSettle);
+    chipSettle = setTimeout(() => {
+      const waiting = [...chipDraws];
+      chipDraws.clear();
+      for (const [surface, request] of waiting) {
+        if (shownImage(surface)?.fromChip && request.current()) drawRotated(surface, request, true);
+      }
+    }, 200);
+  }
+
+  // request: plan(still) builds the drawing, current() says it is still wanted, show(image) presents it.
+  function drawRotated(surface, request, still = false) {
+    const plan = request.plan(still);
     if (plan.cost <= drawNowLimit) {
       setPendingDraw(surface);
       const start = performance.now();
@@ -743,6 +759,7 @@ function start() {
         previewSamples = plan.cost * 12 / Math.max(.1, performance.now() - start);
       }
       request.show(image);
+      if (image.fromChip) settleChipDraw(surface, request);
       return;
     }
     const running = pendingDraws.get(surface);
@@ -3116,6 +3133,7 @@ function start() {
     for (const state of column.states) {
       if (state.surface.closest(".pane").hidden) continue;
       if (changedPlanes && !changedPlanes.has(state.view) && !core.getImage(state.surface)?.previewGeometry &&
+          !core.getImage(state.surface)?.fromChip &&
           !pendingDraws.has(state.surface)) {
         drawMeasurements(state.surface);
         continue;
@@ -3123,7 +3141,7 @@ function start() {
       const { oblique: frame, volume: source } = column;
       const view = state.view;
       drawRotated(state.surface, {
-        plan: () => mprThreads.plan(source, frame, view, revision, preview,
+        plan: still => mprThreads.plan(source, frame, view, revision, preview && !still,
           state.projectionMode ?? "slice", comparisonSlab(state, column), previewSamples),
         current: () => column.oblique === frame && column.volume === source && state.view === view &&
           !!comparison?.columns.includes(column),
@@ -5356,7 +5374,7 @@ function start() {
   function displayOblique(surface, frame, plane, revision, preview) {
     const source = volume, mode = projectionMode;
     drawRotated(surface, {
-      plan: () => mprThreads.plan(source, frame, plane, revision, preview, mode, thicknessFor(surface).slab, previewSamples),
+      plan: still => mprThreads.plan(source, frame, plane, revision, preview && !still, mode, thicknessFor(surface).slab, previewSamples),
       current: () => volume === source && oblique === frame && projectionMode === mode &&
         surface.closest(".pane").dataset.plane === plane,
       show: image => {
@@ -5416,7 +5434,8 @@ function start() {
       if (obliqueScrollJobs.get(surface) !== job) return;
       obliqueScrollJobs.delete(surface);
       if (oblique !== frame || !volume) return;
-      displayOblique(surface, frame, plane, revision, false);
+      // The chip can draw full-size images while this scroll lasts. Otherwise each one is drawn as a still image.
+      displayOblique(surface, frame, plane, revision, mprGpu.quick(volume));
       mprSurfaces.forEach(drawMeasurements);
     });
   }

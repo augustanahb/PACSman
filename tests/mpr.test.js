@@ -202,8 +202,8 @@ test("the processor draws a rotated view when the graphics chip is not ready, no
   source.slices = source.slices.map(({ pixels }) => ({ pixels: Pixels.from(pixels), slope: 1, intercept: 0 }));
   const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
   const expected = [...context.obliqueMprImage(source, frame, "coronal", 1, false, "mip", 6).getPixelData()];
-  const draw = from => {
-    const plan = shared.threads.plan(from, frame, "coronal", 1, false, "mip", 6);
+  const draw = (from, preview = true) => {
+    const plan = shared.threads.plan(from, frame, "coronal", 1, preview, "mip", 6);
     for (let step = 0; step < plan.steps; step++) plan.run(step);
     return [...plan.image().getPixelData()];
   };
@@ -217,6 +217,8 @@ test("the processor draws a rotated view when the graphics chip is not ready, no
   await settle();
   assert.strictEqual(shared.chip.ready, true);
   assert.ok(draw(source).every(value => value === 7));
+  assert.strictEqual(reads, 1);
+  assert.deepStrictEqual(draw(source, false), expected, "a still image never comes from the chip");
   assert.strictEqual(reads, 1);
   // One scale for the whole volume is a condition for the chip.
   const mixed = { ...source, slices: source.slices.map((slice, z) => ({ ...slice, slope: z % 2 ? 1 : 1.5 })) };

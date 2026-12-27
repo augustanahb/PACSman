@@ -197,7 +197,8 @@ const mprGpu = (() => {
       },
       image() {
         const image = local.image();
-        return data ? { ...image, getPixelData: () => data } : image;
+        // Its own id, because an image is only drawn again when the id changes.
+        return data ? { ...image, imageId: image.imageId + ":chip", fromChip: true, getPixelData: () => data } : image;
       },
     };
   }
