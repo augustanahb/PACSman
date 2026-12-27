@@ -392,7 +392,7 @@ function planObliqueMpr(volume, frame, plane, revision, preview = false, mode = 
 
 
 // Comparison retains only the requested planes, so multiple large series can stay open.
-async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent, progress, concurrency = 1) {
+async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent, progress, concurrency = 1, checkpoint) {
   const defaultVoi = seriesDicomWindow(geometry.items);
   const { rows, cols, spacing, axes, dz } = geometry;
   const depth = stack.length;
@@ -437,6 +437,7 @@ async function readComparisonCuts(loadImage, geometry, stack, planes, isCurrent,
     }
   }
   for (let z = 0; z < depth; z += concurrency) {
+    if (checkpoint) await checkpoint();
     if (!isCurrent()) return null;
     const count = Math.min(concurrency, depth - z);
     const settled = await Promise.allSettled(Array.from({ length: count }, (_, i) => readSlice(z + i)));
