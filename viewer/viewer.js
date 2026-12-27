@@ -2291,7 +2291,8 @@ function start() {
     const { items, geometry } = retained
       ? { items: retained.geometry.items, geometry: retained.geometry }
       : orderSeries(groupItems);
-    resetMpr();
+    resetMprState();
+    seriesLayoutPending = true;
     if (value(studyMetadata ?? {}, "0020000D") !== value(items[0], "0020000D")) showPatientDetails(items[0]);
     currentGeometry = geometry;
     markSeries(Number(series.value));
@@ -4133,7 +4134,10 @@ function start() {
       if (selectedSeriesWindow && !image.voiLUT && !missingCtRescale(item)) {
         image = { ...image, ...selectedSeriesWindow };
       }
+      // Resizing a pane clears it. Leave the current frame first, so the next one draws every pane before it is painted.
+      if (seriesLayoutPending) await new Promise(resolve => setTimeout(resolve));
       if (ticket !== generation) return;
+      applySeriesLayout();
       const settings = preserve && core.getImage(viewport) ? core.getViewport(viewport) : undefined;
       presentImage(viewport, image, settings);
       if (!settings) core.reset(viewport);
@@ -4147,6 +4151,7 @@ function start() {
       return true;
     } catch (error) {
       if (ticket !== generation) return;
+      applySeriesLayout();
       core.disable(viewport);
       core.enable(viewport);
       viewport.classList.remove("has-image");
@@ -4480,11 +4485,25 @@ function start() {
   }
 
   function resetMpr() {
+    resetMprState();
+    resetMprLayout();
+  }
+
+  // The old image stays on screen until the next series' first image is ready. Changing the
+  // panes before then would stretch it, so the layout waits for that image.
+  let seriesLayoutPending = false;
+  function applySeriesLayout() {
+    if (!seriesLayoutPending) return;
+    resetMprLayout();
+    if (receivingMprSeries() || activeMprGroup()) setMprLayout(true);
+    core.resize(viewport);
+  }
+
+  function resetMprState() {
     const place = stackItems.length && seriesPlaces.get(displayedSeriesKey(stackItems[0]));
     if (place && (volume || previewVolume || mprCuts)) {
       place.planes = { coronal: { index: positions.coronal }, sagittal: { index: positions.sagittal } };
     }
-    setPacsMprPlaceholder(false);
     restoredPlanes = undefined;
     exitVolumeRendering();
     setLoading("mpr");
@@ -4504,6 +4523,14 @@ function start() {
     byId("reset-planes").disabled = true;
     if (dragging) dragging = undefined;
     activeSurface = viewport;
+  }
+
+  function resetMprLayout() {
+    seriesLayoutPending = false;
+    // The other planes stay usable until they are cleared here.
+    if (dragging) dragging = undefined;
+    activeSurface = viewport;
+    setPacsMprPlaceholder(false);
     mprSurfaces.map(surface => surface.closest(".pane")).forEach((pane, i) => {
       pane.classList.toggle("pane-main", i === 0);
       pane.style.order = "";
@@ -4595,9 +4622,14 @@ function start() {
     reportTools();
   }
 
-  function prepareMpr(keepLoadingPanes = false) {
+  function receivingMprSeries() {
     const selected = series.value === "" ? null : groups[Number(series.value)];
-    if (preferMpr && !gridLayout && selected && !isJoinedSeries(selected) && pacsLoadingStudies.has(value(selected[0], "0020000D"))) {
+    return preferMpr && !gridLayout && selected && !isJoinedSeries(selected) &&
+      pacsLoadingStudies.has(value(selected[0], "0020000D"));
+  }
+
+  function prepareMpr(keepLoadingPanes = false) {
+    if (receivingMprSeries()) {
       setMprLayout(true);
       setPacsMprPlaceholder(true);
       return;
@@ -4959,7 +4991,8 @@ function start() {
   }
 
   function step(surface, delta, immediate = false) {
-    if (!gridPanes.has(surface.id) && mprBlocksScrolling()) return;
+    // Before a series' first image is up, a scroll step would replace it and leave MPR unbuilt.
+    if (!gridPanes.has(surface.id) && (mprBlocksScrolling() || (seriesLayoutPending && activeMprGroup()))) return;
     lastSliceRequest = performance.now();
     if (performanceLogging) {
       const previous = core.getImage(surface);
