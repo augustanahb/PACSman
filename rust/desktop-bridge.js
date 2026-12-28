@@ -67,11 +67,13 @@
       if (resource.origin !== connection?.origin || !resource.pathname.startsWith("/dicomweb/")) {
         throw Error("Unknown cached DICOM image.");
       }
+      const refuse = status => Object.assign(new Error(`Could not read the cached DICOM image (HTTP ${status}).`), { status });
+      const read = await sliceReader.read(url, "application/dicom;session=" + connection.token).catch(() => undefined);
+      if (read?.buffer) return read.buffer;
+      if (read) throw refuse(read.status);
+      // The gateway or the reading thread stopped. A plain request also connects to a restarted gateway.
       const response = await request(resource.pathname + resource.search);
-      if (!response.ok) {
-        throw Object.assign(new Error(`Could not read the cached DICOM image (HTTP ${response.status}).`),
-          { status: response.status });
-      }
+      if (!response.ok) throw refuse(response.status);
       return response.arrayBuffer();
     },
     dicomHeaders: requestUrl => {
