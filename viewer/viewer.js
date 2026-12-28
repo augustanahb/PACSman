@@ -1650,6 +1650,7 @@ function start() {
             seriesArrivals.set(displayedSeriesKey(item), checked);
           }
         }
+        const arrived = additions.size;
         updateSeriesProgress(checked);
         displayed ||= append && groups.length > 0;
         // A study that is not listed yet appears at once.
@@ -1719,8 +1720,10 @@ function start() {
         if (outcomes.length) showIncompleteStudies();
         imageStatus.textContent = transferError || "";
         updateSeriesProgress(checked);
-        // Until something is on screen, look for the first images more often.
-        if (pacsLoadingStudies.size) await new Promise(resolve => setTimeout(resolve, displayed ? 1000 : 100));
+        // Until something is on screen, look for the first images more often. Also do so while MPR waits for the end of
+        // its series, but not after new images: those rebuild the series list, which takes time.
+        const pause = !displayed ? 100 : pacsMprPlaceholder && !arrived ? 200 : 1000;
+        if (pacsLoadingStudies.size) await new Promise(resolve => setTimeout(resolve, pause));
       }
       if (!displayed && !transferError) imageStatus.textContent = "No supported images in the selected studies.";
     } finally {
@@ -4945,7 +4948,7 @@ function start() {
               previewVolume = null;
               showMprJobProgress(job);
             }
-          } else if (visible()) showMprJobProgress(job);
+          } else if (visible() && performance.now() - mprProgressAt >= 100) showMprJobProgress(job);
         }, allowedBytes, mprConcurrency, waitForPriority, item => kept?.slices.get(item));
       if (!current() || !ready) return;
       if (kept && keptSlices === kept) keptSlices = undefined;
@@ -5091,7 +5094,12 @@ function start() {
     }
     const current = () => mprCuts === source && !reading.cancelled;
     const resources = source.geometry.items.map(item => desktopMemory ? { id: desktopImageId(item) } : openImage(item));
+    const itemsById = new Map(resources.map(({ id }, i) => [id, source.geometry.items[i]]));
     const load = id => {
+      // Slices kept while the study arrived did not all fit, but those that did need no second read.
+      const item = itemsById.get(id);
+      const kept = keptSlices?.slices.get(item);
+      if (kept) return { promise: Promise.resolve(keptSliceImage(item, kept, id)) };
       const cached = desktopMemory && core.imageCache.getImageLoadObject(id);
       return cached ? { promise: cached.promise } : loadSliceImage(id);
     };
