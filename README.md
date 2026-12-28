@@ -59,7 +59,7 @@ In **Search**, a filled dot marks a study that is stored on this PC or the cache
 
 Sharing is off by default and read-only. Connections are encrypted. The pairing code holds an access key and identifies the cache PC, so keep it private. **New code** in Companion shuts out every PC that has the old one.
 
-Companion is released on its own, as `companion-v…`. Raise `VERSION` in `desktop/companion_update.py` to publish one when the change reaches `rust`. **Check for updates** in Companion's tray menu installs it.
+Companion is released on its own, as `companion-v…`. Raise `VERSION` in `desktop/companion_update.py` to publish one when the change reaches `rust`. Companion looks for one a minute after it starts and then every 3 hours, and installs it by itself. It lets its own downloads finish, waits until no other PC has read a study for a minute and Settings is closed, and then restarts. Its settings, pairing code and cached studies stay. **Automatically update** in the tray menu turns this off, and **Check for updates** looks at once. Companion must be in a folder that Windows lets you change, not in Program Files. Versions before 0.2.46 only do this if **Automatically update** was turned on.
 
 ## Open a study from the RIS
 

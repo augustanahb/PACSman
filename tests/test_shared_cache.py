@@ -358,6 +358,30 @@ class SharedCacheTests(unittest.TestCase):
             time.sleep(.1)
         self.assertEqual((job["state"], job["completed"], SENT), ("finished", 20, []), job)
 
+    def test_a_waiting_companion_update_lets_downloads_finish(self):
+        for number in range(30, 36):
+            STUDIES[f"{ROOT_UID}.{number}"] = [ct(f"{ROOT_UID}.{number}", n) for n in range(1, 4)]
+        SENT.clear()
+        # The update arrives as soon as the first downloads have started.
+        companion.reconcile(gateway, self.settings, lambda: False, lambda _: None, pausing=lambda: bool(SENT))
+        saved = [study for study in STUDIES if self.share.directory(study)]
+        self.assertEqual(len(saved), 4)
+        self.assertEqual({gateway.count_objects(self.share.directory(study)) for study in saved}, {3})
+        companion.reconcile(gateway, self.settings, lambda: False, lambda _: None, pausing=lambda: True)
+        self.assertEqual(len([study for study in STUDIES if self.share.directory(study)]), 4)
+        self.sync()
+        self.assertEqual(len([study for study in STUDIES if self.share.directory(study)]), 6)
+
+    def test_companion_knows_when_another_pc_reads_a_study(self):
+        study = self.cache_study(36)
+        self.share.used_at = None
+        self.call("/api/companion/studies")
+        self.assertFalse(self.share.used_within(60))
+        self.open(study)
+        self.assertTrue(self.share.used_within(60))
+        self.share.used_at -= 61
+        self.assertFalse(self.share.used_within(60))
+
     def test_companion_updates_a_study_cached_during_the_scan(self):
         study = self.cache_study(10)
         old = self.share.directory(study)
