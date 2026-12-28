@@ -34,7 +34,7 @@ function studyColumns(includeDownloadDetails = false) {
   return columns;
 }
 
-function createStudyTable(table, columns, { reorder = false, sortable = reorder, defaultSort, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false } = {}) {
+function createStudyTable(table, columns, { reorder = false, sortable = reorder, defaultSort, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false, mark } = {}) {
   const header = table.tHead.rows[0];
   const body = table.tBodies[0];
   const selected = new Set();
@@ -166,6 +166,20 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
     renderRows();
   }
 
+  // `mark` describes a dot in front of the first column: { complete, text }, or nothing for no dot.
+  function paintMarks() {
+    if (!mark) return;
+    const items = visibleItems();
+    [...body.rows].forEach((row, index) => {
+      const dot = row.querySelector(".study-mark");
+      const { complete, text = "" } = mark(items[index]) ?? {};
+      dot.className = "study-mark" + (text ? complete ? " complete" : " incomplete" : "");
+      dot.title = text;
+      if (text) { dot.setAttribute("role", "img"); dot.setAttribute("aria-label", text); }
+      else { dot.removeAttribute("role"); dot.removeAttribute("aria-label"); }
+    });
+  }
+
   function renderRows() {
     body.replaceChildren();
     visibleItems().forEach((item, index) => {
@@ -178,6 +192,11 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
         const display = format ? format(data) : data;
         cell.textContent = display === "" ? "—" : (display ?? "—");
         cell.title = cell.textContent;
+      }
+      if (mark) {
+        const dot = document.createElement("span");
+        dot.className = "study-mark";
+        row.cells[0].prepend(dot);
       }
       row.onclick = event => {
         if (openSelection && event.detail === 2 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
@@ -237,6 +256,7 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
         render();
       };
     });
+    paintMarks();
     paintSelection();
   }
 
@@ -281,6 +301,7 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
   }
   return {
     selection,
+    paintMarks,
     setItems(next, preserve = false, keepOrder = preserve) {
       if (preserve) {
         const remaining = new Map(next.map(item => [key(item), item]));

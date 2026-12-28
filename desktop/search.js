@@ -67,10 +67,38 @@ const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), action => {
     refreshSearch();
   } else retrieveSelected(action);
 });
+// Image counts of the studies stored on this PC and on the cache PC.
+let onThisPc = {};
+let onCachePc = {};
+let storedRun = 0;
+
+function storedMark(entry) {
+  const here = onThisPc[entry.study] ?? 0;
+  const there = onCachePc[entry.study] ?? 0;
+  const count = Math.max(here, there);
+  if (!count) return;
+  const total = Number(studyField(entry, "00201208")) || 0;
+  const place = here >= there ? "this PC" : "the cache PC";
+  if (count < total) return { complete: false, text: `${count} of ${total} images on ${place}. The rest come from the PACS.` };
+  return { complete: true, text: total ? `Ready on ${place}` : `${count} images on ${place}. The PACS gave no image count.` };
+}
+
+async function refreshStored() {
+  const run = ++storedRun;
+  // The cache PC can take a moment to answer, so this PC's studies are marked first.
+  await Promise.all([
+    json("/api/stored-studies").then(counts => { if (run === storedRun) onThisPc = counts; }),
+    json("/api/shared-cache/studies").then(({ studies: listed }) => {
+      if (run === storedRun) onCachePc = Object.fromEntries(listed.map(({ study, instances }) => [study, instances]));
+    }),
+  ].map(request => request.then(() => searchResults.paintMarks()).catch(console.warn)));
+}
+
 const searchResults = createStudyTable(studies, studyColumns(), {
   sortable: true,
   defaultSort: { id: "date", direction: -1 },
   openSelection: true,
+  mark: storedMark,
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {
     const selected = searchResults.selection();
@@ -80,6 +108,10 @@ const searchResults = createStudyTable(studies, studyColumns(), {
   },
 });
 
+
+const refreshShown = () => { if (!document.hidden && studies.tBodies[0].rows.length) void refreshStored(); };
+window.addEventListener("focus", refreshShown);
+setInterval(refreshShown, 15000);
 
 function setBusy(busy) {
   searchButton.disabled = busy || Boolean(searchButton.dataset.noServers);
@@ -160,6 +192,7 @@ byId("search").addEventListener("submit", async (event) => {
     status.textContent = result.length ? result.length + " matching studies" : "No matching studies.";
     const server = query.get("server") || "";
     searchResults.setItems(searchEntries(result, server));
+    void refreshStored();
   } catch (error) {
     if (run === searchRun) status.textContent = error.message;
   } finally {
@@ -201,6 +234,7 @@ async function findRisStudy(accession, current) {
   const matches = searchEntries(result, server)
     .filter(item => String(studyField(item, "00080050")).trim() === accession);
   searchResults.setItems(matches);
+  void refreshStored();
   if (result.length >= limit) {
     throw Error(`${serverName} returned too many studies to be sure which one has accession number ${accession}.`);
   }

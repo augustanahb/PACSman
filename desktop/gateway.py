@@ -339,6 +339,32 @@ def use_shared_cache():
     SHARED_CACHE = shared_cache.SharedCache(**saved) if saved.get("host") and not COMPANION_MODE else None
 
 
+SHARED_STUDY_FIELDS = ("00080020", "00080030", "00081030", "00100010", "00100020", "instances", "size", "modalities")
+
+
+def shared_studies(retry=False):
+    """List the studies on the cache PC, without the ones that Companion also keeps on this PC."""
+    cache = SHARED_CACHE
+    if cache is None:
+        return {"configured": False, "studies": [], "error": None}
+    if not cache.available() and not retry:
+        return {"configured": True, "studies": [], "error": "Could not reach the cache PC."}
+    try:
+        with closing(cache.connection()) as connection:
+            listed = cache.studies(connection)
+        if listed is None:
+            raise shared_cache.SharedCacheError("Update PACSman Companion on the cache PC to see its studies here.")
+        own = {stored_study_key(directory)[0] for directory in cache_study_directories(companion=True)}
+        studies = [{"study": uid(str(item.get("study", ""))), "shared": True,
+                    **{key: item[key] for key in SHARED_STUDY_FIELDS if key in item}}
+                   for item in listed if item.get("study") not in own]
+    except shared_cache.SharedCacheError as error:
+        return {"configured": True, "studies": [], "error": str(error)}
+    except Problem:
+        return {"configured": True, "studies": [], "error": "The cache PC sent an unexpected answer."}
+    return {"configured": True, "studies": studies, "error": None}
+
+
 def check_shared_cache(body):
     """Try a cache PC without saving it."""
     settings = clean_shared_cache(body)
@@ -1904,6 +1930,21 @@ def downloaded_studies(*, companion=False):
     return sorted(result, key=study_order, reverse=True)
 
 
+def stored_counts():
+    """The number of images in the largest copy of each study that Downloads or Companion keeps on this PC."""
+    counts = {}
+    for companion in (False, True):
+        for directory in cache_study_directories(companion=companion):
+            if directory.name.startswith("incoming-"):
+                continue  # Still arriving.
+            key = (directory.name, directory.parent.name) if re.fullmatch(
+                UID_PATTERN, directory.name, re.ASCII) else stored_study_key(directory)
+            summary = cache_download_summary(directory, *key)
+            if summary:
+                counts[key[0]] = max(counts.get(key[0], 0), summary["instances"])
+    return counts
+
+
 def export_study_labels(path, compact=False):
     dataset = dcmread(path, stop_before_pixels=True, specific_tags=[
         "PatientName", "PatientID", "IssuerOfPatientID", "PatientBirthDate", "StudyInstanceUID", "StudyDate", "StudyTime",
@@ -2469,6 +2510,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/api/companion/studies":
             self.json(200, downloaded_studies(companion=True))
+            return
+        if url.path == "/api/stored-studies":
+            self.json(200, stored_counts())
+            return
+        if url.path == "/api/shared-cache/studies":
+            self.json(200, shared_studies(parse_qs(url.query).get("retry") == ["1"]))
             return
         progress = re.fullmatch(r"/dicomweb/cache/([a-f0-9]{16})/studies/([^/]+)/progress", url.path)
         if progress:

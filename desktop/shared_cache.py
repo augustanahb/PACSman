@@ -96,6 +96,16 @@ class SharedCache:
         except ValueError:
             raise SharedCacheError("The cache PC sent an unexpected answer.") from None
 
+    def studies(self, connection):
+        """List the studies as Companion describes them, or None if that Companion is too old to list them."""
+        listing = self.read_json(connection, "/v1/studies")
+        if listing is None:
+            return None
+        studies = listing.get("studies") if isinstance(listing, dict) else None
+        if not isinstance(studies, list) or not all(isinstance(study, dict) for study in studies):
+            raise SharedCacheError("The cache PC sent an unexpected answer.")
+        return studies
+
     def files(self, connection, study):
         """List the study's files in viewing order, as (series folder, file name)."""
         listing = self.read_json(connection, f"/v1/studies/{study}")

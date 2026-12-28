@@ -27,3 +27,6 @@
 .search-window .modality-options { gap: .45rem; }
 .search-window #date-range-field:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .45rem; }
 .search-window #date-range-field input { min-width: 0; width: 100%; }
+.study-mark { display: inline-block; box-sizing: border-box; width: .5rem; height: .5rem; margin-inline-end: .5rem; border-radius: 50%; }
+.study-mark.complete { background: #82c5b8; }
+.study-mark.incomplete { border: 1.5px solid #d9a35c; }
