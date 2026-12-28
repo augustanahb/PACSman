@@ -38,6 +38,17 @@ The release executable is `rust/target/release/pacsman-rust.exe`. If Python is c
 
 Open **Settings > PACS connection**, or use the cog in **Search**, to enter the PACS host, port, remote AE Title, workstation AE Title, and retrieval protocol. Use **Verify** to test the connection. C-MOVE requires a return destination registered on the PACS for this workstation and an available listener port. The app stores its own settings and cache. **Downloads** reopens cached studies and manages that cache.
 
+## Share one study cache on the network
+
+PACSman Companion keeps recent CT and MR studies on one PC. PACSman on other PCs can copy them from there.
+
+1. On the cache PC, open Companion's **Settings**, turn on **Share cached studies with PACSman on this network** and save. If Windows asks, allow Companion on private networks. Other PCs must be able to reach its sharing port, normally TCP 11114.
+2. On each other PC, open **Settings > PACS connection > Cache PC**. Enter the computer name, port and pairing code that Companion shows, use **Verify**, and save.
+
+When a study opens or downloads, PACSman asks the cache PC first and copies the original files. It also asks the PACS how many images the study has, and gets only the missing ones from there. The whole study comes from the PACS if the cache PC is off or does not have it. If the PACS cannot be asked, PACSman opens the copy and says so.
+
+Sharing is off by default and read-only. Connections are encrypted. The pairing code holds an access key and identifies the cache PC, so keep it private. **New code** in Companion shuts out every PC that has the old one.
+
 ## Open a study from the RIS
 
 The Windows installer registers `pacsman-ris://` links for the current user. A link such as `pacsman-ris://open/TEST123` starts PACSman, or uses the copy that is already running, and searches the server selected in **Search** for that exact accession number. One match opens in the viewer, which shows progress while Search stays hidden. With several matches, the Search window appears so you can choose. With no match, no server, or a failed transfer, nothing opens and the viewer explains why. The accession number may have up to 64 letters, digits, dots, underscores and hyphens, and must start with a letter or digit.

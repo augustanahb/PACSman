@@ -14,9 +14,10 @@ import time
 import webbrowser
 from collections import deque
 from contextlib import closing, contextmanager, nullcontext
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from itertools import batched, chain, groupby
 from pathlib import Path
 from queue import Empty
@@ -34,6 +35,8 @@ from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian
 from pynetdicom import AE, build_role, evt
 from pynetdicom import sop_class as sop
 from pynetdicom.transport import AssociationSocket
+
+import shared_cache
 
 ROOT = Path(os.environ.get("PACSMAN_ASSETS", Path(__file__).resolve().parent.parent))
 DATA = Path(os.environ["PACSMAN_DATA"])
@@ -102,6 +105,9 @@ MAX_SERVERS = 30
 HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 
 CONFIG = {}
+# The cache that Companion shares on another computer, or None.
+SHARED_CACHE = None
+SHARED_CACHE_CONNECTIONS = 4
 # Where each study was last cached, so cached routes find it whichever server it came from.
 STUDY_DIRS = {}
 STUDY_LOCATIONS = {}
@@ -291,6 +297,43 @@ def clean_server(raw, http_port=None):
             "last_slices_first": raw.get("last_slices_first") is True}
 
 
+def clean_shared_cache(raw):
+    label = "Cache PC"
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict) or not all(isinstance(raw.get(key, ""), str) for key in ("host", "code")):
+        raise Problem(400, "Invalid cache PC settings.")
+    if not raw.get("host", "").strip():
+        return {"host": "", "port": shared_cache.DEFAULT_PORT, "code": ""}
+    code = shared_cache.clean_code(raw.get("code"))
+    if code is None:
+        raise Problem(400, f"{label}: enter the 32-character pairing code shown in Companion's settings.")
+    return {"host": host_name(raw["host"], label), "port": port_number(raw.get("port"), label), "code": code}
+
+
+def use_shared_cache():
+    global SHARED_CACHE
+    saved = CONFIG.get("shared_cache") or {}
+    SHARED_CACHE = shared_cache.SharedCache(**saved) if saved.get("host") and not COMPANION_MODE else None
+
+
+def check_shared_cache(body):
+    """Try a cache PC without saving it."""
+    settings = clean_shared_cache(body)
+    if not settings["host"]:
+        raise Problem(400, "Enter the cache PC's name or IP address.")
+    cache = shared_cache.SharedCache(**settings)
+    try:
+        with closing(cache.connection()) as connection:
+            status = cache.read_json(connection, "/v1/status")
+        count = int(status["studies"])
+    except shared_cache.SharedCacheError as error:
+        return {"ok": False, "message": str(error)}
+    except (TypeError, KeyError, ValueError):
+        return {"ok": False, "message": "That computer did not answer like PACSman Companion."}
+    return {"ok": True, "message": f"Connected. {count} {'study is' if count == 1 else 'studies are'} ready."}
+
+
 def clean_settings(data, http_port):
     if not isinstance(data, dict) or not isinstance(data.get("local"), dict) \
             or not isinstance(data.get("servers"), list):
@@ -307,7 +350,8 @@ def clean_settings(data, http_port):
     selected = data.get("selected", "")
     if selected not in {s["id"] for s in servers}:
         selected = servers[0]["id"] if servers else ""
-    return {"local": local, "servers": servers, "selected": selected}
+    return {"local": local, "servers": servers, "selected": selected,
+            "shared_cache": clean_shared_cache(data.get("shared_cache"))}
 
 
 def load_config():
@@ -319,7 +363,7 @@ def load_config():
         raise SystemExit('pacs.json model must be "study" or "patient".')
     http_port = port_number(raw.get("http_port", DEFAULTS["http_port"]), "Viewer web port")
     merged = {"local": raw.get("local", DEFAULTS["local"]), "servers": raw.get("servers", []),
-              "selected": raw.get("selected", "")}
+              "selected": raw.get("selected", ""), "shared_cache": raw.get("shared_cache")}
     return {**clean_settings(merged, http_port), "model": model, "http_port": http_port}
 
 
@@ -331,6 +375,7 @@ def write_config(config):
 
 def public_settings():
     return {"local": CONFIG["local"], "servers": CONFIG["servers"], "selected": CONFIG["selected"],
+            "shared_cache": CONFIG["shared_cache"],
             "listener": {"state": LISTENER["state"], "message": LISTENER["message"]}}
 
 
@@ -343,6 +388,7 @@ def save_settings(data):
         updated = {**CONFIG, **clean}
         write_config(updated)
         CONFIG = updated
+        use_shared_cache()
         start_listener()
     return public_settings()
 
@@ -799,12 +845,8 @@ def retrieve_ordered_get(study, patient, server, stage, progress, receipt, trans
             for series, entries in groupby(chain((first,), plan), key=lambda pair: pair[0]):
                 directory = stage / compact_uid(series)
                 for instances in batched((instance for _, instance in entries), 16):
-                    request = identifier(study, patient)
-                    request.QueryRetrieveLevel = "IMAGE"
-                    request.SeriesInstanceUID = series
-                    request.SOPInstanceUID = list(instances)
                     code = None
-                    for status, _ in assoc.send_c_get(request, model):
+                    for status, _ in assoc.send_c_get(image_identifier(study, patient, series, instances), model):
                         if receipt.stopped.is_set():
                             raise Problem(409, "Download interrupted.")
                         code = getattr(status, "Status", None)
@@ -914,6 +956,159 @@ def identifier(study, patient):
     if CONFIG["model"] == "patient":
         request.PatientID = patient
     return request
+
+
+def image_identifier(study, patient, series, instances):
+    request = identifier(study, patient)
+    request.QueryRetrieveLevel = "IMAGE"
+    request.SeriesInstanceUID = series
+    request.SOPInstanceUID = list(instances)
+    return request
+
+
+def retrieve_images(study, patient, server, stage, receipt, job, wanted):
+    """Get only these (series, instance) pairs from the PACS. Return False if it does not deliver them that way."""
+    moving = server["retrieve"] == "C-MOVE"
+    if moving and LISTENER["state"] != "listening":
+        return False
+    model = MODELS[CONFIG["model"]][2 if moving else 1]
+    if moving:
+        with ACTIVE_LOCK:
+            ACTIVE[study] = (stage, receipt)
+    try:
+        assoc = association(model, server, None if moving else
+                            lambda event: store_received(event, study, stage, receipt))
+        try:
+            bind_download_association(job, assoc)
+            for series, entries in groupby(wanted, key=lambda pair: pair[0]):
+                for instances in batched((instance for _, instance in entries), 16):
+                    request = image_identifier(study, patient, series, instances)
+                    statuses = (assoc.send_c_move(request, CONFIG["local"]["ae_title"], model) if moving
+                                else assoc.send_c_get(request, model))
+                    code = None
+                    for status, _ in statuses:
+                        if receipt.stopped.is_set():
+                            raise Problem(409, "Download interrupted.")
+                        code = getattr(status, "Status", None)
+                    if code != 0:
+                        return False
+        finally:
+            if assoc.is_established and not receipt.stopped.is_set():
+                assoc.release()
+        paths = [stage / compact_uid(series) / (compact_uid(instance) + ".dcm") for series, instance in wanted]
+        # After a C-MOVE the last images can still be arriving on the other connection.
+        deadline = time.monotonic() + (5 if moving else 0)
+        while not (complete := all(path.is_file() for path in paths)) and time.monotonic() < deadline:
+            if receipt.stopped.wait(.1):
+                raise Problem(409, "Download interrupted.")
+        return complete
+    except (TransferUnavailable, ValueError, RuntimeError):
+        return False
+    finally:
+        if moving:
+            with ACTIVE_LOCK:
+                ACTIVE.pop(study, None)
+
+
+def copy_shared_files(cache, study, files, stage, receipt):
+    """Copy files from the cache PC into the staging folder. Files it no longer has are left out."""
+    remaining = deque(files)
+
+    def copy():
+        with closing(cache.connection()) as connection:
+            while not receipt.stopped.is_set():
+                try:
+                    series, name = remaining.popleft()
+                except IndexError:
+                    return
+                if (stage / series / name).is_file():
+                    continue  # A resumed download already has it.
+                data = cache.read(connection, f"/v1/studies/{study}/{series}/{name}")
+                if data is None:
+                    continue
+                try:
+                    dataset = dcmread(BytesIO(data), stop_before_pixels=True, specific_tags=VIEWER_METADATA_TAGS)
+                    if (compact_uid(dataset.SeriesInstanceUID), compact_uid(dataset.SOPInstanceUID) + ".dcm") != (series, name):
+                        continue
+                    header = viewer_header(dataset)
+                except (InvalidDicomError, AttributeError, ValueError, Problem):
+                    continue  # The PACS replaces a damaged file.
+                with receipt.store_lock:
+                    if receipt.stopped.is_set():
+                        return
+                    if store_object(dataset, data, study, stage, header) == 0:
+                        receipt.record(len(data), name.removesuffix(".dcm"))
+                        receipt.index_image(dataset, header)
+
+    with ThreadPoolExecutor(max_workers=SHARED_CACHE_CONNECTIONS) as pool:
+        copies = [pool.submit(copy) for _ in range(min(SHARED_CACHE_CONNECTIONS, len(files)))]
+        for task in copies:
+            try:
+                task.result()
+            except shared_cache.SharedCacheError:
+                remaining.clear()  # What has not arrived comes from the PACS.
+
+
+def retrieve_shared(study, patient, server, stage, progress, receipt, job):
+    """Copy the study from the cache PC and get only what it lacks from the PACS.
+
+    Return the image count, or None if the whole study has to come from the PACS.
+    """
+    cache = SHARED_CACHE
+    if cache is None or not cache.available():
+        return None
+    try:
+        with closing(cache.connection()) as connection:
+            files = cache.files(connection, study)
+    except shared_cache.SharedCacheError:
+        return None
+    if not files:
+        return None
+    if server.get("last_slices_first") is True:
+        files = [file for _, series in groupby(files, key=lambda file: file[0]) for file in reversed(list(series))]
+        with TRANSFER_LOCK:
+            transfer = TRANSFERS.get((study, stage.parent.name))
+            if transfer:
+                transfer["reverse"] = True
+    progress({"phase": "downloading", "source": "cache"})
+    count_series(study, patient, server, stage)
+    # The PACS is asked while the images are copied, so the check adds little or no waiting.
+    checker = ThreadPoolExecutor(max_workers=1)
+    try:
+        checking = checker.submit(pacs_instance_count, study, patient, server)
+        checking.add_done_callback(lambda task: progress({"total": max(len(files), task.result() or 0)}))
+        copy_shared_files(cache, study, files, stage, receipt)
+        while True:
+            if receipt.stopped.is_set():
+                raise Problem(409, "Download interrupted.")
+            try:
+                expected = checking.result(timeout=.1)
+                break
+            except FutureTimeout:
+                continue
+    finally:
+        checker.shutdown(wait=False)
+    count = count_objects(stage)
+    if not count:
+        return None
+    if expected is not None and expected <= count:
+        return count
+    try:
+        inventory = list(reverse_get_plan(study, patient, server))
+    except (Problem, ValueError, TypeError, AttributeError, RuntimeError):
+        if expected is not None or count < len(files):
+            return None
+        progress({"warning": f"This is the cache PC's copy with {count} images. PACSman could not ask the PACS "
+                             "whether any images are missing."})
+        return count
+    present = {(path.parent.name, path.stem) for path in stage.glob("*/*.dcm")}
+    missing = [(series, instance) for series, instance in inventory
+               if (compact_uid(series), compact_uid(instance)) not in present]
+    if missing:
+        progress({"phase": "downloading"})
+        if not retrieve_images(study, patient, server, stage, receipt, job, missing):
+            return None
+    return count_objects(stage)
 
 
 def retrieval_root(study, server, temporary):
@@ -1060,13 +1255,15 @@ def refresh_downloads(body):
     # Entries for one endpoint share a cache; the selected one is listed last so it wins.
     servers = {cache_root(server).name: server
                for server in sorted(CONFIG["servers"], key=lambda server: server["id"] == CONFIG["selected"])}
-    unreachable, warnings = set(), []
+    unreachable, warnings, replacements = set(), [], []
     for entry in entries:
         study = uid(entry.get("study", ""))
         cache = str(entry.get("cache", ""))
-        server = servers.get(cache)
-        directory = persistent_study_directory(study, cache) if server and cache not in unreachable else None
-        if not directory:
+        directory = persistent_study_directory(study, cache) if cache not in unreachable else None
+        # Companion keeps its copies under a name of its own, and only Companion changes them.
+        companion = directory is not None and COMPANION_ROOT is not None and directory.is_relative_to(COMPANION_ROOT)
+        server = pick_server() if companion and CONFIG["servers"] else servers.get(cache)
+        if not directory or not server:
             continue
         count = pacs_instance_count(study, "", server)
         if count is None:
@@ -1077,11 +1274,14 @@ def refresh_downloads(body):
         summary = cache_download_summary(directory, study, cache) or {}
         patient = str((summary.get("00100020", {}).get("Value") or [""])[0])
         try:
-            retrieve(study, patient, server,
-                     lambda event: warnings.append(event["warning"]) if "warning" in event else None)
+            _, fetched = retrieve(study, patient, server,
+                                  lambda event: warnings.append(event["warning"]) if "warning" in event else None,
+                                  temporary=companion)
+            if companion:
+                replacements.append({"study": study, "cache": cache, "replacement": fetched})
         except (Problem, OSError) as error:
             warnings.append(f"Could not update a study from the PACS. {error}")
-    return {"warnings": warnings}
+    return {"warnings": warnings, "replacements": replacements}
 
 
 def discard_replaced(directory):
@@ -1183,7 +1383,9 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
                 if job["state"] != "running":
                     raise Problem(409, "Download interrupted.")
                 job["receipt"] = receipt
-        count = run(study, patient, server, stage, progress, receipt, job) if job else run(study, patient, server, stage, progress, receipt)
+        count = retrieve_shared(study, patient, server, stage, progress, receipt, job)
+        if count is None:
+            count = run(study, patient, server, stage, progress, receipt, job) if job else run(study, patient, server, stage, progress, receipt)
         if receipt.stopped.is_set():
             raise Problem(409, "Download interrupted.")
         receipt.finish()
@@ -1197,6 +1399,8 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
             if job and job["state"] != "running":
                 raise Problem(409, "Download interrupted.")
             wait_for_stage_reads(stage)
+            if replacing is not None:
+                wait_for_stage_reads(replacing)
             if expected is not None and expected > count:
                 (stage / PACS_COUNT_NAME).write_text(str(expected), encoding="ascii")
             if root == persistent_root:
@@ -2095,6 +2299,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(200, {"instances": instances})
         elif self.path == "/api/settings":
             self.json(200, save_settings(self.read_json(65536)))
+        elif self.path == "/api/shared-cache/check":
+            self.json(200, check_shared_cache(self.read_json(4096)))
         elif self.path == "/api/echo":
             body = self.read_json(4096)
             server = clean_server({**body, "description": "", "retrieve": "C-GET"})
@@ -2379,6 +2585,7 @@ if __name__ == "__main__":
     DATA.mkdir(parents=True, exist_ok=True)
     DOWNLOAD_LOCATION = load_download_location()
     CONFIG = load_config()
+    use_shared_cache()
     try:
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             CONFIG["http_port"] = server.server_port

@@ -9,6 +9,7 @@ from pathlib import Path
 from queue import Empty, Queue
 import re
 import shutil
+import socket
 import sys
 from threading import Event, RLock, Thread
 import time
@@ -25,7 +26,7 @@ DEFAULTS = {
     "automatically_update": False,
     "count": 200, "storage": 50, "interval": 15, "speed": 0, "host": "",
     "port": 104, "ae_title": "", "local_ae": "", "listener_port": 11113,
-    "retrieve": "C-GET", "model": "study",
+    "retrieve": "C-GET", "model": "study", "share": False, "share_port": 11114,
 }
 
 
@@ -120,11 +121,14 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
         nonlocal total
         if directory.resolve() != directory or not directory.is_relative_to(base):
             raise OSError("Companion cache path changed.")
-        try:
-            shutil.rmtree(directory)
-        except FileNotFoundError:
-            if directory.exists():
-                raise
+        # Other computers can be reading this study. Holding the lock keeps new reads out until it is gone.
+        with gateway.TRANSFER_LOCK:
+            gateway.wait_for_stage_reads(directory)
+            try:
+                shutil.rmtree(directory)
+            except FileNotFoundError:
+                if directory.exists():
+                    raise
         study, cache, size = cached.pop(directory)
         total -= size
         gateway.STUDY_LOCATIONS.pop((study, cache), None)
@@ -161,6 +165,10 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
             break
         existing.discard(cached[directory][0])
         delete(directory)
+
+    # A study cached during the scan has more images on the PACS now.
+    outdated = {study for directory, (study, _, _) in cached.items() if study in existing and study in eligible
+                and int(tag(items[study], "00201208") or 0) > gateway.fetched_count(directory)}
 
     active_root.mkdir(parents=True, exist_ok=True)
     queue = {study: {
@@ -247,7 +255,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
                 status(f"Downloading {prefix}{downloading[newest]}")
 
         with lock:
-            if interrupted() or study in existing:
+            if interrupted() or (study in existing and study not in outdated):
                 return
             downloading[study] = download_label(items[study])
             queue[study]["state"] = "downloading"
@@ -257,8 +265,11 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
             gateway.retrieve_study(study, tag(items[study], "00100020"), server, lambda _: None,
                                    False, None, receive_limit=receive, before_commit=before_commit)
             with lock:
-                if committed:
-                    cached[gateway.STUDY_LOCATIONS[study, active_root.name]] = (study, active_root.name, committed)
+                location = gateway.STUDY_LOCATIONS.get((study, active_root.name))
+                if committed and location not in cached:
+                    for replaced in [path for path, entry in cached.items() if entry[0] == study]:
+                        total -= cached.pop(replaced)[2]
+                    cached[location] = (study, active_root.name, committed)
                     total += committed
                 reservations.pop(study, None)
                 existing.add(study)
@@ -280,7 +291,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
                 show_downloads()
 
     try:
-        pending = [study for study in order if study in eligible and study not in existing]
+        pending = [study for study in order if study in eligible and (study not in existing or study in outdated)]
         if pending and server["retrieve"] == "C-MOVE":
             gateway.start_listener()
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -304,6 +315,7 @@ def run():
     from PIL import Image
     import pystray
     import companion_update
+    import study_share
 
     kernel = ctypes.windll.kernel32
     kernel.CreateMutexW.restype = ctypes.c_void_p
@@ -320,6 +332,7 @@ def run():
         settings.update(json.loads(SETTINGS.read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError):
         pass
+    share = study_share.StudyShare(gateway, APP_DATA / "share.pem")
     commands = Queue()
     changed = Event()
     stopping = Event()
@@ -425,6 +438,17 @@ def run():
         schedule_updates()
         tray.update_menu()
 
+    def apply_sharing():
+        """Start or stop sharing as the settings say, and return what went wrong."""
+        share.stop()
+        if not settings["share"]:
+            return None
+        try:
+            share.start(settings["share_port"])
+        except (OSError, ValueError) as error:
+            return f"Could not share studies on port {settings['share_port']}: {error}"
+        return None
+
     def worker():
         while not stopping.is_set():
             changed.clear()
@@ -464,16 +488,61 @@ def run():
             widget = (ttk.Combobox(form, values=choices, textvariable=value, state="readonly", width=21)
                       if choices else ttk.Entry(form, textvariable=value, width=24))
             widget.grid(row=row, column=1, sticky="ew")
+        row = len(rows)
+        sharing = tk.BooleanVar(value=settings["share"])
+        ttk.Checkbutton(form, text="Share cached studies with PACSman on this network", variable=sharing).grid(
+            row=row, columnspan=2, sticky="w", pady=(10, 0))
+        ttk.Label(form, text="Sharing port").grid(row=row + 1, column=0, sticky="w", padx=(0, 12), pady=3)
+        fields["share_port"] = tk.StringVar(value=settings["share_port"])
+        ttk.Entry(form, textvariable=fields["share_port"], width=24).grid(row=row + 1, column=1, sticky="ew")
+        ttk.Label(form, text="This computer's name").grid(row=row + 2, column=0, sticky="w", padx=(0, 12), pady=3)
+        name = ttk.Entry(form, width=24)
+        name.insert(0, socket.gethostname())
+        name.configure(state="readonly")
+        name.grid(row=row + 2, column=1, sticky="ew")
+        ttk.Label(form, text="Pairing code").grid(row=row + 3, column=0, sticky="w", padx=(0, 12), pady=3)
+        code = tk.StringVar()
+        ttk.Entry(form, textvariable=code, state="readonly", width=40, font="TkFixedFont").grid(row=row + 3, column=1, sticky="ew")
+        code_buttons = ttk.Frame(form)
+        code_buttons.grid(row=row + 4, column=1, sticky="e")
+
+        def show_code():
+            try:
+                code.set(study_share.load_identity(share.identity))
+            except (OSError, ValueError) as error:
+                code.set(f"Unavailable: {error}")
+
+        def copy_code():
+            dialog.clipboard_clear()
+            dialog.clipboard_append(code.get())
+
+        def replace_code():
+            if not messagebox.askyesno(APP, "Make a new pairing code? Every other computer then needs the new code.",
+                                       parent=dialog):
+                return
+            try:
+                study_share.create_identity(share.identity)
+            except OSError as error:
+                messagebox.showerror(APP, str(error), parent=dialog)
+                return
+            show_code()
+            if problem := apply_sharing():
+                messagebox.showerror(APP, problem, parent=dialog)
+
+        ttk.Button(code_buttons, text="Copy code", command=copy_code).grid(row=0, column=0, padx=(0, 6))
+        ttk.Button(code_buttons, text="New code", command=replace_code).grid(row=0, column=1)
+        show_code()
+        row += 5
         login = None
         if getattr(sys, "frozen", False):
             try:
                 login = tk.BooleanVar(value=starts_on_login())
                 ttk.Checkbutton(form, text="Start on Windows sign-in", variable=login).grid(
-                    row=len(rows), columnspan=2, sticky="w", pady=(8, 0))
+                    row=row, columnspan=2, sticky="w", pady=(8, 0))
             except OSError as error:
                 ttk.Label(form, text=f"Windows sign-in setting unavailable: {error}",
-                          wraplength=390).grid(row=len(rows), columnspan=2, sticky="w")
-        ttk.Label(form, textvariable=activity, wraplength=390).grid(row=len(rows) + 1, columnspan=2,
+                          wraplength=390).grid(row=row, columnspan=2, sticky="w")
+        ttk.Label(form, textvariable=activity, wraplength=390).grid(row=row + 1, columnspan=2,
                                                                   sticky="w", pady=10)
 
         def save():
@@ -482,7 +551,7 @@ def run():
                 updated = {key: value.get().strip() for key, value in fields.items()}
                 gateway.clean_server(updated)
                 gateway.ae_title(updated["local_ae"], "Local AE")
-                for key in ("port", "listener_port"):
+                for key in ("port", "listener_port", "share_port"):
                     updated[key] = gateway.port_number(updated[key], key)
                 for key in ("interval", "count"):
                     updated[key] = int(updated[key])
@@ -491,6 +560,9 @@ def run():
                 if (updated["count"] not in COUNTS or not 1 <= updated["interval"] <= 1440
                         or not .1 <= updated["storage"] <= 100000 or not 0 <= updated["speed"] <= 10000):
                     raise ValueError("Use 1–1440 minutes, 0.1–100000 GiB, and 0–10000 MiB/s.")
+                updated["share"] = sharing.get()
+                if updated["share"] and updated["retrieve"] == "C-MOVE" and updated["share_port"] == updated["listener_port"]:
+                    raise ValueError("The sharing port must differ from the local listener port.")
                 if login is not None and (login.get() or starts_on_login()):
                     set_start_on_login(login.get())
                 updated = {**settings, **updated}
@@ -500,14 +572,18 @@ def run():
                 return
             settings = updated
             changed.set()
+            problem = apply_sharing()
             dialog.destroy()
+            if problem:
+                messagebox.showerror(APP, problem)
 
-        ttk.Button(form, text="Save", command=save).grid(row=len(rows) + 2, column=1, sticky="e")
+        ttk.Button(form, text="Save", command=save).grid(row=row + 2, column=1, sticky="e")
         dialog.focus_force()
 
     def quit_app():
         stopping.set()
         changed.set()
+        share.stop()
         tray.stop()
         root.destroy()
 
@@ -540,6 +616,8 @@ def run():
     Thread(target=tray.run, daemon=True).start()
     Thread(target=worker, daemon=True).start()
     schedule_updates()
+    if problem := apply_sharing():
+        commands.put(lambda: messagebox.showerror(APP, problem))
     root.after(100, process_commands)
     root.mainloop()
 
