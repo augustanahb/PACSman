@@ -261,7 +261,7 @@ jobs:
         run: |
           gh release create "companion-v$VERSION" companion/PACSman-Companion.exe companion/PACSman-Companion.json companion/PACSman-Companion.sig \
             --target "$GITHUB_SHA" --latest=false --title "PACSman Companion $VERSION" \
-            --notes "Since 0.2.46, installs its own updates while nobody is copying a study. Automatically update in the tray menu turns that off. Shares its cached studies, and since 0.2.44 their list, with PACSman on other PCs, when you turn that on. Can keep them in a folder you choose. Not yet tested between two real PCs, so check image counts."
+            --notes "Since 0.2.46, installs its own updates while nobody is copying a study. Automatically update in the tray menu turns that off. Shares its cached studies, and since 0.2.44 their list, with PACSman on other PCs, when you turn that on. Can keep them in a folder you choose. Can keep running while nobody is signed in, as a Windows service, when you turn that on in Settings. Not yet tested between two real PCs, so check image counts."
 
   # A test release is a pre-release, so neither updater offers it. It can be downloaded without signing in.
   test-release:
