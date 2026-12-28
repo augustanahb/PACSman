@@ -1396,6 +1396,7 @@ function start() {
   }
 
   let cachedOpen;
+  let openingSession = 0; // Changes when the viewer is closed or opens another study instead.
   function cancelCachedOpen() {
     cachedOpen?.abort();
     cachedOpen = undefined;
@@ -1430,10 +1431,14 @@ function start() {
     }
   }
 
+  function studiesOnScreen() {
+    return new Set(groups.map(items => value(items[0], "0020000D")));
+  }
+
   async function displayCachedStudies(entries, append, signal) {
     const loaded = [];
     const imageItems = [];
-    const existing = new Set(append ? groups.map(items => value(items[0], "0020000D")) : []);
+    const existing = append ? studiesOnScreen() : new Set();
     const seen = new Set(existing);
     const requests = [];
     for (const { study, cache } of entries) {
@@ -1463,7 +1468,10 @@ function start() {
         clearViewer();
         updateLayoutChoice();
       }
-      displaySeries(imageItems, loaded, { append: append && existing.size > 0, compare: false });
+      // Studies already on screen stay above the new ones, also while one of them is still arriving.
+      const order = append ? [...studiesOnScreen(), ...loaded] : loaded;
+      if (append) pacsTransfer?.order.push(...loaded);
+      displaySeries(imageItems, order, { append: append && groups.length > 0, compare: false });
     }
     return loaded.length;
   }
@@ -1576,19 +1584,35 @@ function start() {
   }
 
   async function browsePacsTransfer(entries, append, retry = false) {
-    const transfer = {};
+    if (append && pacsTransfer) {
+      // Another study is still arriving. Follow both, or the first one would stay incomplete.
+      const known = new Set([...studiesOnScreen(), ...pacsTransfer.states.map(state => state.study)]);
+      for (const entry of entries) {
+        if (known.has(entry.study)) continue;
+        pacsTransfer.order.push(entry.study);
+        pacsTransfer.states.push({ ...entry, offset: 0, finished: false });
+        pacsLoadingStudies.add(entry.study);
+      }
+      return;
+    }
+    const transfer = { states: [],
+      order: [...new Set([...(append ? studiesOnScreen() : []), ...entries.map(entry => entry.study)])] };
     pacsTransfer = transfer;
     pacsLoadingStudies.clear();
     seriesArrivals.clear();
     seriesTotals.clear();
     // A retry adds the missing images to the study already on screen.
-    const existing = new Set(append && !retry ? groups.map(items => value(items[0], "0020000D")) : []);
-    const states = entries.filter(({ study }) => !existing.has(study))
-      .map(entry => ({ ...entry, offset: 0, finished: false }));
+    const existing = append && !retry ? studiesOnScreen() : new Set();
+    const { order, states } = transfer;
+    states.push(...entries.filter(({ study }) => !existing.has(study))
+      .map(entry => ({ ...entry, offset: 0, finished: false })));
     for (const { study } of states) pacsLoadingStudies.add(study);
     let displayed = append && groups.length > 0;
     let transferError;
-    if (!states.length) return;
+    if (!states.length) {
+      pacsTransfer = undefined;
+      return;
+    }
     try {
       while (pacsTransfer === transfer && states.some(state => !state.finished)) {
         const pending = states.filter(state => !state.finished);
@@ -1625,10 +1649,15 @@ function start() {
           }
         }
         updateSeriesProgress(checked);
+        displayed ||= append && groups.length > 0;
+        // A study that is not listed yet appears at once.
+        const listed = studiesOnScreen();
+        const unlisted = [...additions.values()].some(item => !listed.has(value(item, "0020000D")));
         // Adding images rebuilds the series list, so wait for a pause in scrolling, up to 3 seconds.
         // Once everything has arrived MPR can start, so don't wait then.
-        for (const held = performance.now(); displayed && additions.size && states.some(state => !state.finished) &&
-             performance.now() - lastSliceRequest < 400 && performance.now() - held < 3000;) {
+        const followed = states.length;
+        for (const held = performance.now(); displayed && !unlisted && additions.size &&
+             states.length === followed && states.some(state => !state.finished) && performance.now() - lastSliceRequest < 400 && performance.now() - held < 3000;) {
           await new Promise(resolve => setTimeout(resolve, 100));
           if (pacsTransfer !== transfer) return;
         }
@@ -1638,12 +1667,12 @@ function start() {
           openedLocalStudies.clear();
           clearViewer(transfer);
           updateLayoutChoice();
-          displaySeries([...additions.values()], entries.map(entry => entry.study), { compare: false });
+          displaySeries([...additions.values()], order, { compare: false });
           displayed = true;
         } else if (additions.size && series.value === "" && !gridLayout && !stackItems.length) {
           // A scout often arrives first, on its own. It is hidden, so nothing could be opened then.
           const items = new Map([...additions, ...groups.flat().map(item => [value(item, "00080018"), item])]);
-          displaySeries([...items.values()], entries.map(entry => entry.study), { compare: false });
+          displaySeries([...items.values()], order, { compare: false });
         } else if (displayed && (additions.size || settled)) {
           const selected = series.value === "" ? -1 : Number(series.value);
           const active = groups[selected];
@@ -1659,7 +1688,7 @@ function start() {
             .filter(state => state.group != null && state.view === "axial")
             .map(state => ({ state, group: groups[state.group],
               saved: { views: { axial: saveView(state.surface, state.index, state.items[state.index]) } } })) : [];
-          displaySeries([...all, ...additions.values()], entries.map(entry => entry.study),
+          displaySeries([...all, ...additions.values()], order,
             { append: true, reconcile: true, completedThumbnails: thumbnails });
           for (const { state, group, saved } of paneSnapshots) {
             if (groups[state.group] !== group) assignGridSeries(state, state.group, true, saved, true);
@@ -1790,30 +1819,52 @@ function start() {
   window.pacsmanDesktop?.onRisStatus?.(showRisStatus)?.catch(console.error);
 
   window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
-    cancelCachedOpen();
-    if (progressive) {
-      try { await browsePacsTransfer(entries, append); }
-      catch (error) { imageStatus.textContent = error.message; }
-      return;
+    const session = append ? openingSession : ++openingSession;
+    if (append) {
+      // Let a study that is being indexed get on screen first. Closing the viewer cancels both.
+      while (cachedOpen) await cachedOpen.settled;
+      if (session !== openingSession) return;
+    } else {
+      cancelCachedOpen();
+      // This study replaces what is on screen, so nothing may be added to that anymore.
+      otherStudies?.show("", []);
     }
+    try {
+      if (progressive) await browsePacsTransfer(entries, append);
+      else await openCached(entries, append);
+    } catch (error) {
+      imageStatus.textContent = error.message;
+    }
+    // If nothing could be opened, the previous study is still on screen.
+    if (!append && session === openingSession && studyMetadata) showPatientDetails(studyMetadata);
+  });
+
+  async function openCached(entries, append) {
     const controller = new AbortController();
     cachedOpen = controller;
+    let settle;
+    controller.settled = new Promise(resolve => { settle = resolve; });
     setLoading("cached-study", entries.length === 1 ? "Opening downloaded study…" : `Opening ${entries.length} downloaded studies…`);
     try {
-      pacsTransfer = undefined;
-      pacsLoadingStudies.clear();
+      // Adding a study leaves the ones that are still arriving alone.
+      if (!append) {
+        pacsTransfer = undefined;
+        pacsLoadingStudies.clear();
+      }
       if (!await displayCachedStudies(entries, append, controller.signal) && !append && !controller.signal.aborted) {
         imageStatus.textContent = "No supported images in the selected studies.";
       }
     } catch (error) {
-      if (!controller.signal.aborted) imageStatus.textContent = error.message;
+      if (!controller.signal.aborted) throw error;
     } finally {
       if (cachedOpen === controller) cancelCachedOpen();
+      settle();
     }
-  });
+  }
 
   byId("close-study").onclick = () => {
     if (importing) return;
+    openingSession++;
     cancelCachedOpen();
     openedLocalStudies.clear();
     gridLayout = "";
