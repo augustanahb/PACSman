@@ -92,9 +92,12 @@ KEYS = ("StudyInstanceUID", "PatientID", "PatientName", "StudyDate", "StudyTime"
 UID_PATTERN = r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+"
 LEGACY_CACHE_BASE = Path(tempfile.gettempdir()).resolve() / "PACSman Desktop" / sha256(str(DATA).encode()).hexdigest()[:16] / "cache"
 CACHE_BASE = (Path(os.environ.get("LOCALAPPDATA", DATA.parent)) / "PACSman" / "Studies").resolve() if sys.platform == "win32" else LEGACY_CACHE_BASE
-COMPANION_ROOT = CACHE_BASE.parent / "Companion" / "Studies" if sys.platform == "win32" else (
+COMPANION_DEFAULT = CACHE_BASE.parent / "Companion" / "Studies" if sys.platform == "win32" else (
     DATA / "Companion" / "Studies" if sys.platform.startswith("linux") else None
 )
+# The folder chosen in Companion's settings. Companion sets it; PACSman reads it from Companion's settings file.
+COMPANION_FOLDER = None
+COMPANION_FOLDER_READ = None
 COMPANION_MODE = os.environ.get("PACSMAN_COMPANION") == "1"
 SESSION_CACHE = Path(os.environ["PACSMAN_SESSION_CACHE"]).resolve() if os.environ.get("PACSMAN_SESSION_CACHE") else None
 SETTINGS_FILE = DATA / "pacs.json"
@@ -168,11 +171,30 @@ def load_download_location():
     return None, ()
 
 
+def companion_root():
+    """The folder that Companion keeps its studies in, or None where there is no Companion."""
+    global COMPANION_FOLDER, COMPANION_FOLDER_READ
+    if COMPANION_DEFAULT is not None and not COMPANION_MODE:
+        settings = COMPANION_DEFAULT.parent / "settings.json"
+        try:
+            details = settings.stat()
+            version = details.st_mtime_ns, details.st_size
+            if version != COMPANION_FOLDER_READ:
+                folder = json.loads(settings.read_text(encoding="utf-8")).get("folder")
+                COMPANION_FOLDER = Path(folder) if folder and Path(folder).is_absolute() else None
+                COMPANION_FOLDER_READ = version
+        except FileNotFoundError:
+            COMPANION_FOLDER = COMPANION_FOLDER_READ = None
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    return COMPANION_FOLDER or COMPANION_DEFAULT
+
+
 def download_roots():
     if COMPANION_MODE:
-        return (COMPANION_ROOT,)
+        return (companion_root(),)
     current, previous = DOWNLOAD_LOCATION
-    companion = (COMPANION_ROOT,) if COMPANION_ROOT is not None else ()
+    companion = (companion_root(),) if companion_root() is not None else ()
     return tuple(dict.fromkeys((current or CACHE_BASE, CACHE_BASE, *previous, LEGACY_CACHE_BASE, *companion)))
 
 
@@ -200,7 +222,7 @@ def set_download_location(folder):
                     current = (selection / "PACSman Studies").resolve()
                     if current.parent != selection:
                         raise Problem(400, "The PACSman Studies folder redirects to another location.")
-                    if current == COMPANION_ROOT or any(current != root and (current.is_relative_to(root) or root.is_relative_to(current))
+                    if current == companion_root() or any(current != root and (current.is_relative_to(root) or root.is_relative_to(current))
                            for root in download_roots()):
                         raise Problem(400, "Choose a folder outside the existing PACSman study directories.")
                 target = extended_io_path(current or CACHE_BASE)
@@ -209,7 +231,7 @@ def set_download_location(folder):
                     probe.write(b"pacsman")
                     probe.flush()
                 previous = tuple(path for path in download_roots()
-                                 if path not in (current, CACHE_BASE, LEGACY_CACHE_BASE, COMPANION_ROOT))
+                                 if path not in (current, CACHE_BASE, LEGACY_CACHE_BASE, companion_root()))
                 temporary = DOWNLOAD_LOCATION_FILE.with_suffix(".tmp")
                 temporary.write_text(json.dumps({"current": str(current) if current else None,
                                                  "previous": [str(path) for path in previous]}), encoding="utf-8")
@@ -1261,7 +1283,7 @@ def refresh_downloads(body):
         cache = str(entry.get("cache", ""))
         directory = persistent_study_directory(study, cache) if cache not in unreachable else None
         # Companion keeps its copies under a name of its own, and only Companion changes them.
-        companion = directory is not None and COMPANION_ROOT is not None and directory.is_relative_to(COMPANION_ROOT)
+        companion = directory is not None and companion_root() is not None and directory.is_relative_to(companion_root())
         server = pick_server() if companion and CONFIG["servers"] else servers.get(cache)
         if not directory or not server:
             continue
@@ -1795,7 +1817,7 @@ def viewer_metadata(directory, progress=None):
 
 def cache_study_directories(*, companion=False):
     for base in download_roots():
-        if (base == COMPANION_ROOT) != companion:
+        if (base == companion_root()) != companion:
             continue
         for root in base.glob("*/"):
             if not re.fullmatch(r"[a-f0-9]{16}", root.name):

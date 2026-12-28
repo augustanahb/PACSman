@@ -271,7 +271,7 @@ class SharedCacheTests(unittest.TestCase):
         copy = self.share.directory(study)
         key = gateway.stored_study_key(copy)[1]
         # This PC runs Companion too, and its copy is from before the last images arrived.
-        shutil.copytree(copy, self.folder / "data" / "Companion" / "Studies" / copy.relative_to(gateway.COMPANION_ROOT))
+        shutil.copytree(copy, self.folder / "data" / "Companion" / "Studies" / copy.relative_to(gateway.companion_root()))
         entries = [{"study": study, "cache": key}]
         self.assertEqual(json.loads(self.call("/api/downloads/refresh", {"entries": entries})),
                          {"warnings": [], "replacements": []})
@@ -279,6 +279,47 @@ class SharedCacheTests(unittest.TestCase):
         result = json.loads(self.call("/api/downloads/refresh", {"entries": entries}))
         self.assertEqual(result["warnings"], [])
         self.check_pixels(study, result["replacements"][0]["replacement"])
+
+    def test_cache_folder_can_be_changed(self):
+        study = self.cache_study(15)
+        old = gateway.companion_root()
+        keep = old / "notes.txt"
+        keep.write_text("not ours")
+        chosen = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, chosen, True)
+        original = self.settings
+        self.addCleanup(setattr, type(self), "settings", original)
+        updated = companion.choose_folder(gateway, original, str(chosen))
+        type(self).settings = {**original, **updated}
+        self.sync()
+        location = self.share.directory(study)
+        self.assertTrue(location.is_relative_to(chosen / companion.FOLDER_NAME))
+        # Moved, not downloaded again, and nothing else in the old folder was touched.
+        self.assertEqual((SENT, list(old.iterdir())), ([], [keep]))
+        final, _ = self.open(study)
+        self.assertEqual((final.get("instances"), SENT), (20, []), final)
+        self.check_pixels(study, final["cache"])
+
+        # PACSman on the cache PC finds the new folder in Companion's settings.
+        settings = self.folder / "data" / "Companion" / "settings.json"
+        settings.parent.mkdir(exist_ok=True)
+        settings.write_text(json.dumps(updated))
+        self.addCleanup(settings.unlink)
+        listed = [item["study"] for item in json.loads(self.call("/api/companion/studies"))]
+        self.assertIn(study, listed)
+
+        for bad in (str(location), str(chosen / "missing"), "relative"):
+            with self.assertRaises((OSError, ValueError)):
+                companion.choose_folder(gateway, self.settings, bad)
+        back = companion.choose_folder(gateway, self.settings, "")
+        self.assertEqual((back["folder"], back["previous_folders"]), ("", [str(chosen / companion.FOLDER_NAME)]))
+        type(self).settings = {**original, **back}
+        self.sync()
+        self.assertTrue(self.share.directory(study).is_relative_to(old))
+        self.assertFalse((chosen / companion.FOLDER_NAME).exists())
+        self.assertEqual(SENT, [])
+        keep.unlink()
+        type(self).settings = original
 
     def test_cache_pc_off_falls_back_to_the_pacs(self):
         study = self.cache_study(11)

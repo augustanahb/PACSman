@@ -47,6 +47,8 @@ PACSman Companion keeps recent CT and MR studies on one PC. PACSman on other PCs
 
 When a study opens or downloads, PACSman asks the cache PC first and copies the original files. It also asks the PACS how many images the study has, and gets only the missing ones from there. The whole study comes from the PACS if the cache PC is off or does not have it. If the PACS cannot be asked, PACSman opens the copy and says so.
 
+**Cache folder** in Companion's settings chooses the drive or folder for its studies, in a subfolder named `PACSman Companion Studies`. Companion moves the studies it already has. PACSman on the same PC finds the new folder by itself.
+
 Sharing is off by default and read-only. Connections are encrypted. The pairing code holds an access key and identifies the cache PC, so keep it private. **New code** in Companion shuts out every PC that has the old one.
 
 ## Open a study from the RIS

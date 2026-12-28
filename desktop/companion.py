@@ -11,6 +11,7 @@ import re
 import shutil
 import socket
 import sys
+import tempfile
 from threading import Event, RLock, Thread
 import time
 from uuid import uuid4
@@ -27,6 +28,7 @@ DEFAULTS = {
     "count": 200, "storage": 50, "interval": 15, "speed": 0, "host": "",
     "port": 104, "ae_title": "", "local_ae": "", "listener_port": 11113,
     "retrieve": "C-GET", "model": "study", "share": False, "share_port": 11114,
+    "folder": "", "previous_folders": [],
 }
 
 
@@ -80,6 +82,76 @@ def recent_studies(gateway, server, count):
     return studies
 
 
+FOLDER_NAME = "PACSman Companion Studies"
+
+
+def choose_folder(gateway, settings, selection):
+    """Check a new location for the studies and return the settings to save. An empty selection means the default."""
+    current = Path(settings["folder"] or gateway.COMPANION_DEFAULT)
+    if selection:
+        parent = Path(selection)
+        if not parent.is_absolute():
+            raise ValueError("Choose a full folder path.")
+        parent = parent.resolve(strict=True)
+        # Selecting the study folder itself means that folder, not another one inside it.
+        folder = parent if parent.name == FOLDER_NAME else (parent / FOLDER_NAME).resolve()
+        if folder.name != FOLDER_NAME or "PACSman Studies" in folder.parts:
+            raise ValueError("Choose a folder outside PACSman's other study folders.")
+    else:
+        folder = gateway.COMPANION_DEFAULT
+    known = [current, *map(Path, settings["previous_folders"])]
+    if any(folder != other and (folder.is_relative_to(other) or other.is_relative_to(folder)) for other in known):
+        raise ValueError("Choose a folder outside the current study folder.")
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder) as probe:
+        probe.write(b"pacsman")
+        probe.flush()
+    return {"folder": str(folder) if selection else "",
+            "previous_folders": [str(path) for path in dict.fromkeys(known) if path != folder]}
+
+
+def move_studies(gateway, source, target, interrupted, status):
+    """Move the cached studies out of an earlier folder. Can be interrupted, and continues the next time."""
+    if source == target or not source.is_dir() or source.resolve() != source:
+        return
+    studies = [directory for directory in source.glob("*/*/") if directory.resolve() == directory
+               and not directory.name.startswith("incoming-") and (
+                   gateway.stored_study_key(directory)[0]
+                   or re.fullmatch(gateway.UID_PATTERN, directory.name, re.ASCII))]
+    for number, directory in enumerate(studies, 1):
+        if interrupted():
+            return
+        status(f"Moving cached studies to the new folder · {number} of {len(studies)}")
+        destination = target / directory.relative_to(source)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        marker = directory.parent / ".pacsman-patient"
+        if marker.is_file() and not (destination.parent / marker.name).exists():
+            shutil.copyfile(marker, destination.parent / marker.name)
+        if not destination.exists():
+            # Another drive needs a copy, which only gets its final name once it is complete.
+            staging = target / ("0" * 16)
+            staging.mkdir(exist_ok=True)
+            stage = Path(tempfile.mkdtemp(prefix="incoming-", dir=staging)) / "study"
+            try:
+                shutil.copytree(directory, stage)
+                stage.rename(destination)
+            finally:
+                shutil.rmtree(stage.parent, ignore_errors=True)
+        with gateway.TRANSFER_LOCK:
+            gateway.wait_for_stage_reads(directory)
+            shutil.rmtree(directory)
+        if marker.is_file() and list(directory.parent.iterdir()) == [marker]:
+            marker.unlink()
+            directory.parent.rmdir()
+    # What is left of Companion's own folders is its queue and unfinished downloads.
+    for root in [*source.glob("*/"), target / ("0" * 16)]:
+        if re.fullmatch("[a-f0-9]{16}", root.name) and root.is_dir() and root.resolve() == root and all(
+                entry.name in ("queue.json", "queue.tmp") or entry.name.startswith("incoming-") for entry in root.iterdir()):
+            shutil.rmtree(root)
+    if not any(source.iterdir()):
+        source.rmdir()
+
+
 def tree_bytes(directory):
     return sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
 
@@ -91,7 +163,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
                   "listener_port": settings["listener_port"]},
         "model": settings["model"], "servers": [server], "selected": server["id"],
     }
-    base = gateway.COMPANION_ROOT
+    base = gateway.COMPANION_FOLDER = Path(settings["folder"] or gateway.COMPANION_DEFAULT)
     if base.resolve() != base:
         raise OSError("Companion study directory redirects to another location.")
     active_root = gateway.cache_root(server)
@@ -101,6 +173,13 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
     for stage in base.glob("*/incoming-*"):
         if stage.is_dir() and stage.resolve() == stage and re.fullmatch("[a-f0-9]{16}", stage.parent.name):
             shutil.rmtree(stage)
+    for folder in settings["previous_folders"]:
+        try:
+            move_studies(gateway, Path(folder), base, interrupted, status)
+        except OSError as error:
+            raise OSError(f"Could not move cached studies to the new folder: {error}") from error
+        if interrupted():
+            return
     cached = {}
     empty = set()
     for directory in gateway.cache_study_directories(companion=True):
@@ -310,7 +389,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
 
 def run():
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import filedialog, messagebox, ttk
 
     from PIL import Image
     import pystray
@@ -489,6 +568,22 @@ def run():
                       if choices else ttk.Entry(form, textvariable=value, width=24))
             widget.grid(row=row, column=1, sticky="ew")
         row = len(rows)
+        ttk.Label(form, text="Cache folder").grid(row=row, column=0, sticky="w", padx=(0, 12), pady=3)
+        default_folder = str(gateway.COMPANION_DEFAULT)
+        folder = tk.StringVar(value=settings["folder"] or default_folder)
+        ttk.Entry(form, textvariable=folder, state="readonly", width=24).grid(row=row, column=1, sticky="ew")
+        folder_buttons = ttk.Frame(form)
+        folder_buttons.grid(row=row + 1, column=1, sticky="e")
+        ttk.Label(form, text="Cached studies move when you save.").grid(row=row + 1, column=0, sticky="w")
+
+        def change_folder():
+            selection = filedialog.askdirectory(parent=dialog, mustexist=True, title="Choose where to keep cached studies")
+            if selection:
+                folder.set(str(Path(selection)))
+
+        ttk.Button(folder_buttons, text="Change folder…", command=change_folder).grid(row=0, column=0, padx=(0, 6))
+        ttk.Button(folder_buttons, text="Use default", command=lambda: folder.set(default_folder)).grid(row=0, column=1)
+        row += 2
         sharing = tk.BooleanVar(value=settings["share"])
         ttk.Checkbutton(form, text="Share cached studies with PACSman on this network", variable=sharing).grid(
             row=row, columnspan=2, sticky="w", pady=(10, 0))
@@ -563,6 +658,8 @@ def run():
                 updated["share"] = sharing.get()
                 if updated["share"] and updated["retrieve"] == "C-MOVE" and updated["share_port"] == updated["listener_port"]:
                     raise ValueError("The sharing port must differ from the local listener port.")
+                if folder.get() != (settings["folder"] or default_folder):
+                    updated.update(choose_folder(gateway, settings, "" if folder.get() == default_folder else folder.get()))
                 if login is not None and (login.get() or starts_on_login()):
                     set_start_on_login(login.get())
                 updated = {**settings, **updated}
