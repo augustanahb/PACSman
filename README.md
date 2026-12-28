@@ -49,6 +49,8 @@ When a study opens or downloads, PACSman asks the cache PC first and copies the 
 
 **Cache folder** in Companion's settings chooses the drive or folder for its studies, in a subfolder named `PACSman Companion Studies`. Companion moves the studies it already has. PACSman on the same PC finds the new folder by itself.
 
+**Worklist** in PACSman lists the studies on the cache PC, newest first, also on PCs without Companion. This needs Companion 0.2.44 or later on the cache PC. Opening or exporting one copies it in the same way.
+
 Sharing is off by default and read-only. Connections are encrypted. The pairing code holds an access key and identifies the cache PC, so keep it private. **New code** in Companion shuts out every PC that has the old one.
 
 Companion is released on its own, as `companion-v…`. Raise `VERSION` in `desktop/companion_update.py` to publish one when the change reaches `rust`. **Check for updates** in Companion's tray menu installs it.

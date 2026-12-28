@@ -321,6 +321,33 @@ class SharedCacheTests(unittest.TestCase):
         keep.unlink()
         type(self).settings = original
 
+    def test_worklist_lists_the_cache_pc_without_companion_here(self):
+        study = self.cache_study(16)
+        self.share.listed = None
+        listing = json.loads(self.call("/api/shared-cache/studies"))
+        self.assertEqual((listing["configured"], listing["error"]), (True, None))
+        entry = next(item for item in listing["studies"] if item["study"] == study)
+        self.assertEqual((entry["instances"], entry["shared"], entry["modalities"]), (20, True, ["CT"]))
+        self.assertEqual(entry["00100020"]["Value"], ["DEMO"])
+        # The key of the copy on the other PC means nothing here.
+        self.assertNotIn("cache", entry)
+        final, _ = self.open(study, "")
+        self.assertEqual((final.get("instances"), SENT), (20, []), final)
+
+        # A study that Companion also keeps on this PC is listed once.
+        copy = self.share.directory(study)
+        own = self.folder / "data" / "Companion" / "Studies" / copy.relative_to(gateway.companion_root())
+        shutil.copytree(copy, own)
+        self.addCleanup(shutil.rmtree, own)
+        self.assertNotIn(study, [item["study"] for item in json.loads(self.call("/api/shared-cache/studies"))["studies"]])
+
+    def test_worklist_explains_an_old_companion(self):
+        read = self.share.read
+        self.share.read = lambda path: None if path == "/v1/studies" else read(path)
+        self.addCleanup(self.share.__dict__.pop, "read")
+        listing = json.loads(self.call("/api/shared-cache/studies"))
+        self.assertIn("Update PACSman Companion", listing["error"])
+
     def test_cache_pc_off_falls_back_to_the_pacs(self):
         study = self.cache_study(11)
         self.share.stop()

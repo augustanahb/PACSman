@@ -8,7 +8,8 @@ import os
 import re
 from socketserver import TCPServer
 import ssl
-from threading import Thread
+from threading import Lock, Thread
+import time
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -16,6 +17,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from shared_cache import CODE_LENGTH, SECRET_BYTES, STORED_FILE, pairing_code
+
+
+LIST_SECONDS = 5
 
 
 def create_identity(path):
@@ -103,6 +107,9 @@ class StudyShare:
         self.identity = identity
         self.server = None
         self.directories = {}
+        self.listed = None
+        self.listed_at = 0
+        self.list_lock = Lock()
 
     def start(self, port, host="0.0.0.0"):
         self.stop()
@@ -137,6 +144,21 @@ class StudyShare:
                 return directory
         return None
 
+    def studies(self):
+        """Describe the cached studies. PCs that show the list ask again and again, so an answer is reused briefly."""
+        with self.list_lock:
+            if self.listed is None or time.monotonic() - self.listed_at >= LIST_SECONDS:
+                found = {}
+                for directory in self.gateway.cache_study_directories(companion=True):
+                    study, cache = self.gateway.stored_study_key(directory)
+                    if study and not directory.name.startswith("incoming-"):
+                        summary = self.gateway.cache_download_summary(directory, study, cache)
+                        if summary:
+                            found[study] = summary
+                self.listed = json.dumps({"studies": list(found.values())}).encode()
+                self.listed_at = time.monotonic()
+            return self.listed
+
     def read(self, path):
         """Return the reply to a request, or None if there is no such study or file."""
         if path == "/v1/status":
@@ -144,6 +166,8 @@ class StudyShare:
                        for directory in self.gateway.cache_study_directories(companion=True)
                        if not directory.name.startswith("incoming-")}
             return json.dumps({"studies": len(studies - {None})}).encode()
+        if path == "/v1/studies":
+            return self.studies()
         match = re.fullmatch(r"/v1/studies/([0-9.]{1,64})(?:/(.+))?", path)
         if not match or (match[2] and not STORED_FILE.fullmatch(match[2])):
             return None
