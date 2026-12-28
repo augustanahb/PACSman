@@ -470,40 +470,64 @@ async fn pacs_check_update(window: WebviewWindow) -> Result<Option<String>, Stri
     Ok(None)
 }
 
+/// An update that is downloaded and verified, waiting for the user to relaunch.
+#[cfg(windows)]
+static READY_UPDATE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+#[cfg(windows)]
+fn updates_folder(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().app_local_data_dir().map_err(message)?.parent()
+        .ok_or("Local application data is unavailable.")?.join("PACSman").join("Updates"))
+}
+
 #[tauri::command]
-async fn pacs_portable_update(window: WebviewWindow, app: AppHandle, full: bool) -> Result<Option<String>, String> {
+async fn pacs_portable_update(window: WebviewWindow, app: AppHandle, full: bool) -> Result<(), String> {
     if !viewer_label(window.label()) {
         return Err("Unknown PACSman viewer.".into());
     }
     #[cfg(windows)]
-    {
-        let folder = app.path().app_local_data_dir().map_err(message)?.parent()
-            .ok_or("Local application data is unavailable.")?.join("PACSman").join("Updates");
-        return tauri::async_runtime::spawn_blocking(move || {
-            if full {
-                std::process::Command::new("explorer.exe")
-                    .arg("https://github.com/augustanahb/PACSman/releases/latest")
-                    .spawn().map_err(message)?;
-                return Ok(None);
-            }
-            static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if UPDATING.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                return Err("A PACSman update is already in progress.".into());
-            }
-            if let Err(error) = updates::schedule_restart(&folder) {
-                UPDATING.store(false, std::sync::atomic::Ordering::Release);
-                return Err(error);
-            }
-            if let Some(viewer) = app.get_webview_window("viewer-1") {
-                remember_viewer_position(&viewer, true);
-            }
-            app.exit(0);
-            Ok(None)
-        }).await.map_err(message)?;
-    }
+    return tauri::async_runtime::spawn_blocking(move || {
+        if full {
+            std::process::Command::new("explorer.exe")
+                .arg("https://github.com/augustanahb/PACSman/releases/latest")
+                .spawn().map_err(message)?;
+            return Ok(());
+        }
+        let Ok(mut ready) = READY_UPDATE.try_lock() else {
+            return Err("A PACSman update is already in progress.".into());
+        };
+        *ready = Some(updates::stage(&updates_folder(&app)?)?);
+        Ok(())
+    }).await.map_err(message)?;
     #[cfg(not(windows))]
     {
         let _ = (app, full);
+        Err("Portable updates are available on Windows.".into())
+    }
+}
+
+#[tauri::command]
+async fn pacs_relaunch_update(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    if !viewer_label(window.label()) {
+        return Err("Unknown PACSman viewer.".into());
+    }
+    #[cfg(windows)]
+    return tauri::async_runtime::spawn_blocking(move || {
+        let Ok(mut ready) = READY_UPDATE.try_lock() else {
+            return Err("A PACSman update is already in progress.".into());
+        };
+        // Taking the update means a second click cannot start a second helper.
+        let update = ready.take().ok_or("Download the update first.")?;
+        updates::schedule_restart(&updates_folder(&app)?, &update)?;
+        if let Some(viewer) = app.get_webview_window("viewer-1") {
+            remember_viewer_position(&viewer, true);
+        }
+        app.exit(0);
+        Ok(())
+    }).await.map_err(message)?;
+    #[cfg(not(windows))]
+    {
+        let _ = app;
         Err("Portable updates are available on Windows.".into())
     }
 }
@@ -530,7 +554,7 @@ fn main() {
         .manage(LastViewerPosition::default())
         .manage(handoff::Handoffs::default())
         .manage(files::OpenedFiles::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, handoff::pacs_ris_extension, handoff::pacs_take_handoff, handoff::pacs_handoff_status, files::pacs_take_files, files::pacs_files_beside, files::pacs_read_file, files::pacs_default_app, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_check_update, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, handoff::pacs_ris_extension, handoff::pacs_take_handoff, handoff::pacs_handoff_status, files::pacs_take_files, files::pacs_files_beside, files::pacs_read_file, files::pacs_default_app, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_check_update, pacs_portable_update, pacs_relaunch_update, viewer_hardware, pacs_transfer_progress])
         .on_window_event(|window, event| {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }) && let Some(viewer) = window.app_handle().get_webview_window("viewer-1") {
                 remember_viewer_position(&viewer, matches!(event, WindowEvent::CloseRequested { .. }));

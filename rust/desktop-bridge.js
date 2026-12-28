@@ -88,6 +88,7 @@
       ? () => invoke("pacs_show_tool", { tool: "companion" }) : undefined,
     setDownloadLocation: reset => invoke("pacs_set_download_location", { reset }),
     portableUpdate: navigator.userAgent.includes("Windows") ? full => invoke("pacs_portable_update", { full }) : undefined,
+    relaunchUpdate: () => invoke("pacs_relaunch_update"),
     checkUpdate: navigator.userAgent.includes("Windows") ? () => invoke("pacs_check_update") : undefined,
     progressivePacs: true,
     managedDownloads: true,
