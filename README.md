@@ -51,6 +51,8 @@ When a study opens or downloads, PACSman asks the cache PC first and copies the 
 
 Sharing is off by default and read-only. Connections are encrypted. The pairing code holds an access key and identifies the cache PC, so keep it private. **New code** in Companion shuts out every PC that has the old one.
 
+Companion is released on its own, as `companion-v…`. Raise `VERSION` in `desktop/companion_update.py` to publish one when the change reaches `rust`. **Check for updates** in Companion's tray menu installs it.
+
 ## Open a study from the RIS
 
 The Windows installer registers `pacsman-ris://` links for the current user. A link such as `pacsman-ris://open/TEST123` starts PACSman, or uses the copy that is already running, and searches the server selected in **Search** for that exact accession number. One match opens in the viewer, which shows progress while Search stays hidden. With several matches, the Search window appears so you can choose. With no match, no server, or a failed transfer, nothing opens and the viewer explains why. The accession number may have up to 64 letters, digits, dots, underscores and hyphens, and must start with a letter or digit.
