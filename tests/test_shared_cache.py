@@ -23,12 +23,17 @@ from test_gateway import GATEWAY, TOKEN, free_port, instance
 
 sys.path.insert(0, str(GATEWAY.parent))
 COMPANION_DATA = Path(tempfile.mkdtemp())
+ENVIRONMENT = dict(os.environ)
 os.environ.update(PACSMAN_COMPANION="1", PACSMAN_DATA=str(COMPANION_DATA), LOCALAPPDATA=str(COMPANION_DATA),
                   PACSMAN_GATEWAY_TOKEN="c" * 32, PACSMAN_SESSION_CACHE="")
 import companion  # noqa: E402
 import gateway  # noqa: E402
 import shared_cache  # noqa: E402
 import study_share  # noqa: E402
+
+# The gateway reads these once, on import. The other tests share this process and must not start in Companion mode.
+os.environ.clear()
+os.environ.update(ENVIRONMENT)
 
 ROOT_UID = "1.2.826.0.1.3680043.10.543.8"
 STUDIES = {}
@@ -128,7 +133,7 @@ class SharedCacheTests(unittest.TestCase):
         (cls.folder / "data" / "pacs.json").write_text(json.dumps(cls.config))
         temp = str(cls.folder / "temp")
         environment = dict(os.environ, PACSMAN_DATA=str(cls.folder / "data"), PACSMAN_GATEWAY_TOKEN=TOKEN,
-                           PACSMAN_SESSION_CACHE=str(cls.folder / "session"), PACSMAN_TAURI="1", PACSMAN_COMPANION="",
+                           PACSMAN_SESSION_CACHE=str(cls.folder / "session"), PACSMAN_TAURI="1",
                            LOCALAPPDATA=temp, TMPDIR=temp, TEMP=temp, TMP=temp)
         cls.gateway = subprocess.Popen([sys.executable, str(GATEWAY)], env=environment, stdout=subprocess.PIPE, text=True)
         cls.origin = cls.gateway.stdout.readline().split()[1]
