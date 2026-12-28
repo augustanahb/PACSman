@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from pydicom.errors import InvalidDicomError
 
-from shared_cache import CODE_LENGTH, SECRET_BYTES, STORED_FILE, pairing_code
+from shared_cache import CODE_LENGTH, CODING, SECRET_BYTES, STORED_FILE, encode, pairing_code
 
 
 LIST_SECONDS = 5
@@ -60,8 +60,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def reply(self, code, data=b""):
+    def reply(self, code, data=b"", headers=()):
         self.send_response(code)
+        for name, value in headers:
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -73,12 +75,22 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.reply(403)
             return
+        started = time.monotonic()
         try:
             data = self.server.share.read(self.path)
         except (OSError, ValueError):
             self.reply(500)
             return
-        self.reply(200 if data is not None else 404, data or b"")
+        headers = []
+        if data and self.path.endswith(".dcm"):
+            headers.append(("X-Disk-Seconds", f"{time.monotonic() - started:.6f}"))
+            if self.headers.get("Accept-Encoding") == CODING:
+                smaller = encode(data)
+                if len(smaller) < .9 * len(data):
+                    headers += [("Content-Encoding", CODING), ("X-Size", str(len(data))),
+                                ("X-SHA256", sha256(data).hexdigest())]
+                    data = smaller
+        self.reply(200 if data is not None else 404, data or b"", headers)
         self.server.share.note_use(self.path)
 
 

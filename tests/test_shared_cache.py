@@ -13,11 +13,13 @@ import unittest
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
 from unittest import mock
 
+import numpy
 from pydicom.dataset import Dataset
 from pydicom.uid import ExplicitVRLittleEndian
 from pynetdicom import AE, build_context, evt
@@ -498,6 +500,56 @@ class SharedCacheTests(unittest.TestCase):
             saved = json.loads(self.call("/api/settings", self.config))
         self.assertEqual(saved["shared_cache"]["code"], self.code)
 
+    def test_images_are_compressed_without_loss(self):
+        rows = numpy.arange(512, dtype="<i2")
+        smooth = (rows[:, None] + rows - 1024).astype("<i2").tobytes()
+        extremes = numpy.array([0, 65535, 0, 32768, 32767, 1], "<u2").tobytes()
+        for data in (b"", b"\0", b"abc", smooth, smooth + b"x", extremes, os.urandom(100001)):
+            self.assertEqual(shared_cache.decode(shared_cache.encode(data), len(data)), data)
+        self.assertLess(len(shared_cache.encode(smooth)), len(smooth) / 10)
+        for size in (len(smooth) - 2, len(smooth) + 2):
+            with self.assertRaises(ValueError):
+                shared_cache.decode(shared_cache.encode(smooth), size)
+
+        study = f"{ROOT_UID}.23"
+        STUDIES[study] = [ct(study, n) for n in range(1, 21)]
+        for image in STUDIES[study]:
+            image.Rows = image.Columns = 512
+            image.PixelData = smooth
+        self.sync()
+        SENT.clear()
+        final, _ = self.open(study)
+        self.assertEqual((final["instances"], SENT), (20, []))
+        self.check_pixels(study, final["cache"])
+        entry = json.loads((self.folder / "data" / "shared-cache.log").read_text().splitlines()[-1])
+        self.assertLess(entry["network_megabytes"], entry["megabytes"] / 4)
+        self.assertNotIn(study, json.dumps(entry))
+
+    def test_changed_image_is_not_accepted(self):
+        study = self.cache_study(24)
+        encode = shared_cache.encode
+        with mock.patch.object(study_share, "encode", lambda data: encode(data[:-2] + b"\1\1")[:len(data) // 2]):
+            final, _ = self.open(study)
+        self.assertEqual((final["instances"], len(SENT)), (20, 20))
+        self.check_pixels(study, final["cache"])
+
+    def test_cache_pc_is_reached_by_ipv4(self):
+        asked = []
+
+        def lookup(host, port, family=0, kind=0, *_):
+            if host != "cache-pc":
+                return find_address(host, port, family, kind)
+            asked.append(family)
+            return [(family, kind, 6, "", (ip, port)) for ip in ("127.0.0.2", "127.0.0.1")]
+        find_address = socket.getaddrinfo
+        cache = shared_cache.SharedCache("cache-pc", self.share_port, self.code)
+        with mock.patch.object(shared_cache.socket, "getaddrinfo", lookup):
+            for _ in range(2):
+                with closing(cache.connection()) as connection:
+                    self.assertIn("studies", cache.read_json(connection, "/v1/status"))
+        self.assertEqual(asked, [socket.AF_INET])  # The second connection needs no lookup.
+        self.assertEqual(cache.known, {"cache-pc": "127.0.0.1"})
+
     def test_verify_explains_what_is_wrong(self):
         self.cache_study(12)
 
@@ -505,6 +557,7 @@ class SharedCacheTests(unittest.TestCase):
             return json.loads(self.call("/api/shared-cache/check", {**self.config["shared_cache"], **changes}))
 
         self.assertTrue(check()["ok"], check())
+        self.assertRegex(check()["message"], r"^Connected in \d\.\d s\. .* Copy speed: \d+ MB/s of images, \d+ MB/s on the network\.")
         self.assertTrue(check(code=self.code.replace("-", " ").lower())["ok"])
         first = "B" if self.code[0] != "B" else "C"
         self.assertIn("refused the pairing code", check(code=first + self.code[1:])["message"])

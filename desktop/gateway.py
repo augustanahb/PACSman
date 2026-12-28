@@ -21,7 +21,7 @@ from io import BytesIO
 from itertools import batched, chain, groupby
 from pathlib import Path
 from queue import Empty
-from threading import BoundedSemaphore, Condition, Event, Lock, RLock, Thread
+from threading import Barrier, BoundedSemaphore, BrokenBarrierError, Condition, Event, Lock, RLock, Thread
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -369,21 +369,38 @@ def shared_studies(retry=False):
 
 
 def shared_speed(cache, connection):
-    """Copy images into memory for up to two seconds and return the speed in MB/s, or None without a study to try."""
+    """Copy images into memory for two seconds and describe the speed, or return nothing without a study to try."""
     study = max(cache.studies(connection) or [], key=lambda item: item.get("size") or 0, default={}).get("study")
     copies = SharedCopy(cache.files(connection, uid(study))[0] if study else [])
-    started = time.monotonic()
+    if not copies.waiting:
+        return ""
+    ready = Barrier(SHARED_CACHE_CONNECTIONS)
 
     def copy():
-        size = 0
+        size = images = 0
         with closing(cache.connection()) as own:
+            try:
+                own.connect()
+                ready.wait(10)  # Connecting is not part of the speed.
+            except (OSError, BrokenBarrierError):
+                ready.abort()
+                return 0, 0, 0
+            started = time.monotonic()
             while time.monotonic() - started < 2 and (file := copies.next()):
                 size += len(cache.read(own, f"/v1/studies/{study}/{'/'.join(file)}") or b"")
-        return size
+                images += 1
+            copies.count(own)
+            return size, images, time.monotonic() - started
 
     with ThreadPoolExecutor(max_workers=SHARED_CACHE_CONNECTIONS) as pool:
-        size = sum(pool.map(lambda _: copy(), range(SHARED_CACHE_CONNECTIONS)))
-    return size / 1e6 / max(time.monotonic() - started, .001) if size else None
+        parts = list(pool.map(lambda _: copy(), range(SHARED_CACHE_CONNECTIONS)))
+    size, images, seconds = sum(part[0] for part in parts), sum(part[1] for part in parts), max(part[2] for part in parts)
+    if not size:
+        return ""
+    text = (f" Copy speed: {size / 1e6 / seconds:.0f} MB/s of images, {copies.network_bytes / 1e6 / seconds:.0f} MB/s on the "
+            f"network. The cache PC needs {1000 * copies.disk_seconds / images:.0f} ms to read an image.")
+    pacs = pacs_speed()
+    return text + (f" The last large study from the PACS came at {pacs:.0f} MB/s." if pacs else "")
 
 
 def check_shared_cache(body):
@@ -394,15 +411,16 @@ def check_shared_cache(body):
     cache = shared_cache.SharedCache(**settings)
     try:
         with closing(cache.connection()) as connection:
+            started = time.monotonic()
             status = cache.read_json(connection, "/v1/status")
+            answered = time.monotonic() - started
             count = int(status["studies"])
             speed = shared_speed(cache, connection)
     except shared_cache.SharedCacheError as error:
         return {"ok": False, "message": str(error)}
     except (TypeError, KeyError, ValueError):
         return {"ok": False, "message": "That computer did not answer like PACSman Companion."}
-    return {"ok": True, "message": f"Connected. {count} {'study is' if count == 1 else 'studies are'} ready."
-                                  + (f" Copy speed: {speed:.0f} MB/s." if speed else "")}
+    return {"ok": True, "message": f"Connected in {answered:.1f} s. {count} {'study is' if count == 1 else 'studies are'} ready." + speed}
 
 
 def clean_settings(data, http_port):
@@ -1104,6 +1122,13 @@ class SharedCopy:
         self.waiting = OrderedDict.fromkeys(files)
         self.copying = set()
         self.changed = Condition()
+        self.network_bytes = 0
+        self.disk_seconds = 0
+
+    def count(self, connection):
+        with self.changed:
+            self.network_bytes += connection.received
+            self.disk_seconds += connection.disk_seconds
 
     def next(self):
         with self.changed:
@@ -1154,11 +1179,14 @@ def copy_shared_files(cache, study, copies, stage, receipt):
 
     def copy():
         with closing(cache.connection(shared_cache.COPY_TIMEOUT)) as connection:
-            while not receipt.stopped.is_set() and (file := copies.next()):
-                try:
-                    copy_file(connection, *file)
-                finally:
-                    copies.done(file)
+            try:
+                while not receipt.stopped.is_set() and (file := copies.next()):
+                    try:
+                        copy_file(connection, *file)
+                    finally:
+                        copies.done(file)
+            finally:
+                copies.count(connection)
 
     try:
         with ThreadPoolExecutor(max_workers=SHARED_CACHE_CONNECTIONS) as pool:
@@ -1240,7 +1268,7 @@ def retrieve_shared(study, patient, server, stage, progress, receipt, job):
     finally:
         checker.shutdown(wait=False)
     count = complete_shared(study, patient, server, stage, progress, receipt, job, len(files), accounted, expected)
-    log_shared_copy(len(files), copied, receipt.received, copied_at - started, time.monotonic() - copied_at, expected, count)
+    log_shared_copy(copies, len(files), copied, receipt.received, copied_at - started, time.monotonic() - copied_at, expected, count)
     return count
 
 
@@ -1352,11 +1380,25 @@ def log_transfer_error(server, error, received, total):
                                   "error": detail})
 
 
-def log_shared_copy(listed, copied, size, seconds, check_seconds, expected, count):
+def log_shared_copy(copies, listed, copied, size, seconds, check_seconds, expected, count):
     """Record how fast the cache PC was, and whether the PACS had to send the study after all."""
     write_log(SHARED_LOG_NAME, {
-        "listed": listed, "copied": copied, "megabytes": round(size / 1e6, 1), "seconds": round(seconds, 2),
+        "source": "cache", "listed": listed, "copied": copied, "megabytes": round(size / 1e6, 1),
+        "network_megabytes": round(copies.network_bytes / 1e6, 1), "seconds": round(seconds, 2),
+        "disk_ms_per_image": round(1000 * copies.disk_seconds / max(copied, 1), 1),
         "pacs_seconds": round(check_seconds, 2), "expected": expected, "images": count, "whole_from_pacs": count is None})
+
+
+def pacs_speed():
+    """The speed in MB/s of the last study that came whole from the PACS, or None."""
+    try:
+        for line in reversed((DATA / SHARED_LOG_NAME).read_text(encoding="utf-8").splitlines()):
+            entry = json.loads(line)
+            if entry.get("source") == "pacs":
+                return entry["megabytes"] / max(entry["seconds"], .01)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
 
 
 def write_log(name, entry):
@@ -1584,7 +1626,12 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
                 job["receipt"] = receipt
         count = retrieve_shared(study, patient, server, stage, progress, receipt, job)
         if count is None:
+            before, started = receipt.received, time.monotonic()
             count = run(study, patient, server, stage, progress, receipt, job) if job else run(study, patient, server, stage, progress, receipt)
+            if SHARED_CACHE is not None and receipt.received - before > 5e6:
+                # Kept so that Verify can compare the cache PC with it.
+                write_log(SHARED_LOG_NAME, {"source": "pacs", "megabytes": round((receipt.received - before) / 1e6, 1),
+                                            "seconds": round(time.monotonic() - started, 2)})
         if receipt.stopped.is_set():
             raise Problem(409, "Download interrupted.")
         receipt.finish()

@@ -51,7 +51,9 @@ PACSman also asks the PACS how many images the study has, and gets only the miss
 
 **Cache folder** in Companion's settings chooses the drive or folder for its studies, in a subfolder named `PACSman Companion Studies`. Companion moves the studies it already has. PACSman on the same PC finds the new folder by itself.
 
-**Verify** in the Cache PC settings also measures the copy speed. PACSman records the time of each copy, without patient or study details, in `shared-cache.log` in its data folder.
+Images are compressed without any loss on the way and checked after they arrive, so a 100 Mbit network carries them two to three times as fast. This needs Companion 0.2.47 or later on the cache PC.
+
+**Verify** in the Cache PC settings also measures the copy speed, and compares it with the last large study that came from the PACS. PACSman records the time of each copy, without patient or study details, in `shared-cache.log` in its data folder.
 
 **Worklist** in PACSman lists the studies on the cache PC, newest first, also on PCs without Companion. This needs Companion 0.2.44 or later on the cache PC. Opening or exporting one copies it in the same way.
 
