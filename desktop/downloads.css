@@ -42,6 +42,9 @@ main { overflow: auto; }
 .study-table tbody tr[aria-selected="true"] { background: #262b29; }
 .study-table tbody tr[aria-selected="true"] td { box-shadow: inset 0 1px #57726a, inset 0 -1px #57726a; }
 .study-drag-selection { user-select: none; }
+.study-mark { display: inline-block; box-sizing: border-box; width: .5rem; height: .5rem; margin-inline-end: .5rem; border-radius: 50%; }
+.study-mark.complete { background: #82c5b8; }
+.study-mark.incomplete { border: 1.5px solid #d9a35c; }
 .study-row-grip { padding-inline-end: .4rem; color: #aaa; cursor: grab; }
 .study-table tr:focus-visible { outline: 1px solid #82c5b8; outline-offset: -1px; }
 footer { border-top: 1px solid #393939; padding: .55rem 1rem; min-height: 2.3rem; overflow-wrap: anywhere; }

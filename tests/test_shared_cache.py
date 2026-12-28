@@ -341,6 +341,14 @@ class SharedCacheTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, own)
         self.assertNotIn(study, [item["study"] for item in json.loads(self.call("/api/shared-cache/studies"))["studies"]])
 
+    def test_search_can_tell_which_studies_are_stored_here(self):
+        study = self.cache_study(17)
+        self.assertNotIn(study, json.loads(self.call("/api/stored-studies")))
+        self.open(study)  # Opening keeps only a temporary copy.
+        self.assertNotIn(study, json.loads(self.call("/api/stored-studies")))
+        self.call("/api/retrieve", {"server": "demo", "studies": [{"study": study, "patient": "DEMO"}]})
+        self.assertEqual(json.loads(self.call("/api/stored-studies"))[study], 20)
+
     def test_worklist_explains_an_old_companion(self):
         read = self.share.read
         self.share.read = lambda path: None if path == "/v1/studies" else read(path)

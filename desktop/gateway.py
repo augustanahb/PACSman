@@ -1930,6 +1930,21 @@ def downloaded_studies(*, companion=False):
     return sorted(result, key=study_order, reverse=True)
 
 
+def stored_counts():
+    """The number of images in the largest copy of each study that Downloads or Companion keeps on this PC."""
+    counts = {}
+    for companion in (False, True):
+        for directory in cache_study_directories(companion=companion):
+            if directory.name.startswith("incoming-"):
+                continue  # Still arriving.
+            key = (directory.name, directory.parent.name) if re.fullmatch(
+                UID_PATTERN, directory.name, re.ASCII) else stored_study_key(directory)
+            summary = cache_download_summary(directory, *key)
+            if summary:
+                counts[key[0]] = max(counts.get(key[0], 0), summary["instances"])
+    return counts
+
+
 def export_study_labels(path, compact=False):
     dataset = dcmread(path, stop_before_pixels=True, specific_tags=[
         "PatientName", "PatientID", "IssuerOfPatientID", "PatientBirthDate", "StudyInstanceUID", "StudyDate", "StudyTime",
@@ -2495,6 +2510,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/api/companion/studies":
             self.json(200, downloaded_studies(companion=True))
+            return
+        if url.path == "/api/stored-studies":
+            self.json(200, stored_counts())
             return
         if url.path == "/api/shared-cache/studies":
             self.json(200, shared_studies(parse_qs(url.query).get("retry") == ["1"]))
