@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 import webbrowser
-from collections import deque
+from collections import Counter, OrderedDict, deque
 from contextlib import closing, contextmanager, nullcontext
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from hashlib import sha256
@@ -111,6 +111,8 @@ CONFIG = {}
 # The cache that Companion shares on another computer, or None.
 SHARED_CACHE = None
 SHARED_CACHE_CONNECTIONS = 4
+# How long an image request waits for an image that is listed but has not arrived, in seconds.
+LISTED_IMAGE_TIMEOUT = 60
 # Where each study was last cached, so cached routes find it whichever server it came from.
 STUDY_DIRS = {}
 STUDY_LOCATIONS = {}
@@ -139,6 +141,7 @@ JOB_SLOTS = BoundedSemaphore(DOWNLOAD_LIMIT - 1)
 DOWNLOAD_RETRY_LOCK = Lock()
 LISTENER = {"server": None, "state": "off", "message": "Not started."}
 TRANSFER_LOG_NAME = "transfer-errors.log"
+SHARED_LOG_NAME = "shared-cache.log"
 TRANSFER_LOG_LINES = 200
 TRANSFER_LOG_LOCK = Lock()
 
@@ -365,6 +368,24 @@ def shared_studies(retry=False):
     return {"configured": True, "studies": studies, "error": None}
 
 
+def shared_speed(cache, connection):
+    """Copy images into memory for up to two seconds and return the speed in MB/s, or None without a study to try."""
+    study = max(cache.studies(connection) or [], key=lambda item: item.get("size") or 0, default={}).get("study")
+    copies = SharedCopy(cache.files(connection, uid(study))[0] if study else [])
+    started = time.monotonic()
+
+    def copy():
+        size = 0
+        with closing(cache.connection()) as own:
+            while time.monotonic() - started < 2 and (file := copies.next()):
+                size += len(cache.read(own, f"/v1/studies/{study}/{'/'.join(file)}") or b"")
+        return size
+
+    with ThreadPoolExecutor(max_workers=SHARED_CACHE_CONNECTIONS) as pool:
+        size = sum(pool.map(lambda _: copy(), range(SHARED_CACHE_CONNECTIONS)))
+    return size / 1e6 / max(time.monotonic() - started, .001) if size else None
+
+
 def check_shared_cache(body):
     """Try a cache PC without saving it."""
     settings = clean_shared_cache(body)
@@ -374,12 +395,14 @@ def check_shared_cache(body):
     try:
         with closing(cache.connection()) as connection:
             status = cache.read_json(connection, "/v1/status")
-        count = int(status["studies"])
+            count = int(status["studies"])
+            speed = shared_speed(cache, connection)
     except shared_cache.SharedCacheError as error:
         return {"ok": False, "message": str(error)}
     except (TypeError, KeyError, ValueError):
         return {"ok": False, "message": "That computer did not answer like PACSman Companion."}
-    return {"ok": True, "message": f"Connected. {count} {'study is' if count == 1 else 'studies are'} ready."}
+    return {"ok": True, "message": f"Connected. {count} {'study is' if count == 1 else 'studies are'} ready."
+                                  + (f" Copy speed: {speed:.0f} MB/s." if speed else "")}
 
 
 def clean_settings(data, http_port):
@@ -588,8 +611,10 @@ def store_object(ds, encoded, study, stage, header=None):
                 new = not path.exists()
                 temporary.replace(path)
                 transfer = TRANSFERS.get((study, stage.parent.name))
-                if new and transfer and transfer["stage"] == stage:
-                    file = (directory.name, path.name)
+                file = (directory.name, path.name)
+                if transfer and transfer["stage"] == stage and file in transfer["awaited"]:
+                    del transfer["awaited"][file]  # The viewer already lists it.
+                elif new and transfer and transfer["stage"] == stage:
                     transfer["files"].append(file)
                     if header is not None and len(transfer["headers"]) < VIEWER_INDEX_LIMIT:
                         transfer["headers"][file] = header
@@ -844,26 +869,32 @@ def reverse_get_plan(study, patient, server):
             assoc.release()
 
 
+def series_counts(study, patient, server):
+    """The number of images in each series, for the series whose count the PACS tells."""
+    find_model = MODELS[CONFIG["model"]][0]
+    request = identifier(study, patient)
+    request.QueryRetrieveLevel = "SERIES"
+    request.SeriesInstanceUID = ""
+    request.NumberOfSeriesRelatedInstances = ""
+    assoc = association(find_model, server)
+    counts = {}
+    try:
+        for status, dataset in assoc.send_c_find(request, find_model):
+            if getattr(status, "Status", None) in (0xFF00, 0xFF01) and dataset is not None:
+                series, count = dataset.get("SeriesInstanceUID"), dataset.get("NumberOfSeriesRelatedInstances")
+                if series and count:
+                    counts[str(series)] = int(count)
+    finally:
+        if assoc.is_established:
+            assoc.release()
+    return counts
+
+
 def count_series(study, patient, server, stage):
     """Ask how many images each series has, so the viewer can finish one before the whole study arrives."""
     def ask():
         try:
-            find_model = MODELS[CONFIG["model"]][0]
-            request = identifier(study, patient)
-            request.QueryRetrieveLevel = "SERIES"
-            request.SeriesInstanceUID = ""
-            request.NumberOfSeriesRelatedInstances = ""
-            assoc = association(find_model, server)
-            counts = {}
-            try:
-                for status, dataset in assoc.send_c_find(request, find_model):
-                    if getattr(status, "Status", None) in (0xFF00, 0xFF01) and dataset is not None:
-                        series, count = dataset.get("SeriesInstanceUID"), dataset.get("NumberOfSeriesRelatedInstances")
-                        if series and count:
-                            counts[str(series)] = int(count)
-            finally:
-                if assoc.is_established:
-                    assoc.release()
+            counts = series_counts(study, patient, server)
         except Exception:
             return  # The viewer then waits for the whole study.
         with TRANSFER_LOCK:
@@ -1014,8 +1045,12 @@ def image_identifier(study, patient, series, instances):
     return request
 
 
-def retrieve_images(study, patient, server, stage, receipt, job, wanted):
-    """Get only these (series, instance) pairs from the PACS. Return False if it does not deliver them that way."""
+def retrieve_images(study, patient, server, stage, receipt, job, wanted, whole_series=False):
+    """Get only these (series, instance) pairs from the PACS, or every image of their series.
+
+    Return False if the PACS does not deliver them that way. Whole series count as delivered once the PACS
+    says it has sent everything, as for a whole study.
+    """
     moving = server["retrieve"] == "C-MOVE"
     if moving and LISTENER["state"] != "listening":
         return False
@@ -1029,8 +1064,13 @@ def retrieve_images(study, patient, server, stage, receipt, job, wanted):
         try:
             bind_download_association(job, assoc)
             for series, entries in groupby(wanted, key=lambda pair: pair[0]):
-                for instances in batched((instance for _, instance in entries), 16):
-                    request = image_identifier(study, patient, series, instances)
+                for instances in ([None] if whole_series else batched((instance for _, instance in entries), 16)):
+                    if whole_series:
+                        request = identifier(study, patient)
+                        request.QueryRetrieveLevel = "SERIES"
+                        request.SeriesInstanceUID = series
+                    else:
+                        request = image_identifier(study, patient, series, instances)
                     statuses = (assoc.send_c_move(request, CONFIG["local"]["ae_title"], model) if moving
                                 else assoc.send_c_get(request, model))
                     code = None
@@ -1043,13 +1083,13 @@ def retrieve_images(study, patient, server, stage, receipt, job, wanted):
         finally:
             if assoc.is_established and not receipt.stopped.is_set():
                 assoc.release()
-        paths = [stage / compact_uid(series) / (compact_uid(instance) + ".dcm") for series, instance in wanted]
+        paths = [stage / compact_uid(series) / (compact_uid(instance) + ".dcm") for series, instance in wanted if instance]
         # After a C-MOVE the last images can still be arriving on the other connection.
         deadline = time.monotonic() + (5 if moving else 0)
         while not (complete := all(path.is_file() for path in paths)) and time.monotonic() < deadline:
             if receipt.stopped.wait(.1):
                 raise Problem(409, "Download interrupted.")
-        return complete
+        return complete or whole_series
     except (TransferUnavailable, ValueError, RuntimeError):
         return False
     finally:
@@ -1058,43 +1098,101 @@ def retrieve_images(study, patient, server, stage, receipt, job, wanted):
                 ACTIVE.pop(study, None)
 
 
-def copy_shared_files(cache, study, files, stage, receipt):
+class SharedCopy:
+    """The files still to copy from the cache PC. An image that the viewer asks for goes to the front."""
+    def __init__(self, files):
+        self.waiting = OrderedDict.fromkeys(files)
+        self.copying = set()
+        self.changed = Condition()
+
+    def next(self):
+        with self.changed:
+            if not self.waiting:
+                return None
+            file, _ = self.waiting.popitem(last=False)
+            self.copying.add(file)
+            return file
+
+    def done(self, file):
+        with self.changed:
+            self.copying.discard(file)
+            self.changed.notify_all()
+
+    def stop(self):
+        with self.changed:
+            self.waiting.clear()
+            self.changed.notify_all()
+
+    def wait(self, file, timeout):
+        with self.changed:
+            if file in self.waiting:
+                self.waiting.move_to_end(file, last=False)
+            self.changed.wait_for(lambda: file not in self.waiting and file not in self.copying, timeout)
+
+
+def copy_shared_files(cache, study, copies, stage, receipt):
     """Copy files from the cache PC into the staging folder. Files it no longer has are left out."""
-    remaining = deque(files)
+    def copy_file(connection, series, name):
+        if (stage / series / name).is_file():
+            return  # A resumed download already has it.
+        data = cache.read(connection, f"/v1/studies/{study}/{series}/{name}")
+        if data is None:
+            return
+        try:
+            dataset = dcmread(BytesIO(data), stop_before_pixels=True, specific_tags=VIEWER_METADATA_TAGS)
+            if (compact_uid(dataset.SeriesInstanceUID), compact_uid(dataset.SOPInstanceUID) + ".dcm") != (series, name):
+                return
+            header = viewer_header(dataset)
+        except (InvalidDicomError, AttributeError, ValueError, Problem):
+            return  # The PACS replaces a damaged file.
+        with receipt.store_lock:
+            if receipt.stopped.is_set():
+                return
+            if store_object(dataset, data, study, stage, header) == 0:
+                receipt.record(len(data), name.removesuffix(".dcm"))
+                receipt.index_image(dataset, header)
 
     def copy():
-        with closing(cache.connection()) as connection:
-            while not receipt.stopped.is_set():
+        with closing(cache.connection(shared_cache.COPY_TIMEOUT)) as connection:
+            while not receipt.stopped.is_set() and (file := copies.next()):
                 try:
-                    series, name = remaining.popleft()
-                except IndexError:
-                    return
-                if (stage / series / name).is_file():
-                    continue  # A resumed download already has it.
-                data = cache.read(connection, f"/v1/studies/{study}/{series}/{name}")
-                if data is None:
-                    continue
-                try:
-                    dataset = dcmread(BytesIO(data), stop_before_pixels=True, specific_tags=VIEWER_METADATA_TAGS)
-                    if (compact_uid(dataset.SeriesInstanceUID), compact_uid(dataset.SOPInstanceUID) + ".dcm") != (series, name):
-                        continue
-                    header = viewer_header(dataset)
-                except (InvalidDicomError, AttributeError, ValueError, Problem):
-                    continue  # The PACS replaces a damaged file.
-                with receipt.store_lock:
-                    if receipt.stopped.is_set():
-                        return
-                    if store_object(dataset, data, study, stage, header) == 0:
-                        receipt.record(len(data), name.removesuffix(".dcm"))
-                        receipt.index_image(dataset, header)
+                    copy_file(connection, *file)
+                finally:
+                    copies.done(file)
 
-    with ThreadPoolExecutor(max_workers=SHARED_CACHE_CONNECTIONS) as pool:
-        copies = [pool.submit(copy) for _ in range(min(SHARED_CACHE_CONNECTIONS, len(files)))]
-        for task in copies:
-            try:
-                task.result()
-            except shared_cache.SharedCacheError:
-                remaining.clear()  # What has not arrived comes from the PACS.
+    try:
+        with ThreadPoolExecutor(max_workers=SHARED_CACHE_CONNECTIONS) as pool:
+            tasks = [pool.submit(copy) for _ in range(min(SHARED_CACHE_CONNECTIONS, len(copies.waiting)))]
+            for task in tasks:
+                try:
+                    task.result()
+                except shared_cache.SharedCacheError:
+                    copies.stop()  # What has not arrived comes from the PACS.
+    finally:
+        copies.stop()
+
+
+def list_shared_files(study, stage, files, index, copies):
+    """Show the viewer the whole study at once. Each image it asks for is then copied first."""
+    headers, index_series = {}, {}
+    for item in index:
+        try:
+            if item["0020000D"]["Value"][0] == study:
+                file = compact_uid(item["0020000E"]["Value"][0]), compact_uid(item["00080018"]["Value"][0]) + ".dcm"
+                index_series[file] = item["0020000E"]["Value"][0]
+                headers[file] = json.dumps(item, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        except (KeyError, IndexError, TypeError, AttributeError, UnicodeError, Problem):
+            continue
+    with TRANSFER_LOCK:
+        transfer = TRANSFERS.get((study, stage.parent.name))
+        if not transfer or transfer["stage"] != stage:
+            return
+        transfer["copies"] = copies
+        for file in files:
+            if file in headers and len(transfer["headers"]) < VIEWER_INDEX_LIMIT:
+                transfer["files"].append(file)
+                transfer["headers"][file] = headers[file]
+                transfer["awaited"][file] = index_series[file]
 
 
 def retrieve_shared(study, patient, server, stage, progress, receipt, job):
@@ -1105,12 +1203,14 @@ def retrieve_shared(study, patient, server, stage, progress, receipt, job):
     cache = SHARED_CACHE
     if cache is None or not cache.available():
         return None
+    started = time.monotonic()
     try:
         with closing(cache.connection()) as connection:
-            files = cache.files(connection, study)
+            files, accounted = cache.files(connection, study)
+            if not files:
+                return None
+            index = cache.index(connection, study) if job is None else []
     except shared_cache.SharedCacheError:
-        return None
-    if not files:
         return None
     if server.get("last_slices_first") is True:
         files = [file for _, series in groupby(files, key=lambda file: file[0]) for file in reversed(list(series))]
@@ -1119,13 +1219,16 @@ def retrieve_shared(study, patient, server, stage, progress, receipt, job):
             if transfer:
                 transfer["reverse"] = True
     progress({"phase": "downloading", "source": "cache"})
+    copies = SharedCopy(files)
+    list_shared_files(study, stage, files, index, copies)
     count_series(study, patient, server, stage)
     # The PACS is asked while the images are copied, so the check adds little or no waiting.
     checker = ThreadPoolExecutor(max_workers=1)
     try:
         checking = checker.submit(pacs_instance_count, study, patient, server)
         checking.add_done_callback(lambda task: progress({"total": max(len(files), task.result() or 0)}))
-        copy_shared_files(cache, study, files, stage, receipt)
+        copy_shared_files(cache, study, copies, stage, receipt)
+        copied, copied_at = count_objects(stage), time.monotonic()
         while True:
             if receipt.stopped.is_set():
                 raise Problem(409, "Download interrupted.")
@@ -1136,27 +1239,64 @@ def retrieve_shared(study, patient, server, stage, progress, receipt, job):
                 continue
     finally:
         checker.shutdown(wait=False)
+    count = complete_shared(study, patient, server, stage, progress, receipt, job, len(files), accounted, expected)
+    log_shared_copy(len(files), copied, receipt.received, copied_at - started, time.monotonic() - copied_at, expected, count)
+    return count
+
+
+def complete_shared(study, patient, server, stage, progress, receipt, job, listed, accounted, expected):
+    """Get what the copy lacks from the PACS. Return the image count, or None if the whole study has to come from it."""
     count = count_objects(stage)
     if not count:
         return None
     if expected is not None and expected <= count:
         return count
+    if expected is not None and count >= listed and expected <= accounted:
+        # The PACS also counts objects that it did not send to Companion.
+        (stage / PACS_COUNT_NAME).write_text(str(expected), encoding="ascii")
+        return count
     try:
         inventory = list(reverse_get_plan(study, patient, server))
     except (Problem, ValueError, TypeError, AttributeError, RuntimeError):
-        if expected is not None or count < len(files):
-            return None
-        progress({"warning": f"This is the cache PC's copy with {count} images. PACSman could not ask the PACS "
-                             "whether any images are missing."})
-        return count
-    present = {(path.parent.name, path.stem) for path in stage.glob("*/*.dcm")}
-    missing = [(series, instance) for series, instance in inventory
-               if (compact_uid(series), compact_uid(instance)) not in present]
-    if missing:
+        inventory = None
+
+    def absent():
+        present = {(path.parent.name, path.stem) for path in stage.glob("*/*.dcm")}
+        return [(series, instance) for series, instance in inventory
+                if (compact_uid(series), compact_uid(instance)) not in present]
+
+    if inventory is not None:
+        missing = absent()
+        if not missing:
+            return count
         progress({"phase": "downloading"})
-        if not retrieve_images(study, patient, server, stage, receipt, job, missing):
-            return None
-    return count_objects(stage)
+        if retrieve_images(study, patient, server, stage, receipt, job, missing):
+            return count_objects(stage)
+        missing = absent()
+    else:
+        try:
+            counts = series_counts(study, patient, server)
+        except (Problem, ValueError, TypeError, AttributeError, RuntimeError):
+            counts = {}
+        missing = [(series, None) for series, total in counts.items()
+                   if total > len(list((stage / compact_uid(series)).glob("*.dcm")))]
+        if expected is not None and sum(counts.values()) < expected:
+            return None  # The series do not explain which images are missing.
+        if not counts:
+            if count < listed:
+                return None
+            progress({"warning": f"This is the cache PC's copy with {count} images. PACSman could not ask the PACS "
+                                 "whether any images are missing."})
+            return count
+        if not missing:
+            return count
+        progress({"phase": "downloading"})
+    if missing and not retrieve_images(study, patient, server, stage, receipt, job, missing, whole_series=True):
+        return None
+    count = count_objects(stage)
+    if expected is not None and expected > count:
+        (stage / PACS_COUNT_NAME).write_text(str(expected), encoding="ascii")
+    return count
 
 
 def retrieval_root(study, server, temporary):
@@ -1208,9 +1348,20 @@ def log_transfer_error(server, error, received, total):
     """Record why a transfer failed. Entries never name the patient or study."""
     # Only a Problem has a message written here; others can contain file paths.
     detail = str(error) if isinstance(error, Problem) else type(error).__name__
-    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "protocol": server["retrieve"],
-             "received": received, "expected": total, "error": detail}
-    path = DATA / TRANSFER_LOG_NAME
+    write_log(TRANSFER_LOG_NAME, {"protocol": server["retrieve"], "received": received, "expected": total,
+                                  "error": detail})
+
+
+def log_shared_copy(listed, copied, size, seconds, check_seconds, expected, count):
+    """Record how fast the cache PC was, and whether the PACS had to send the study after all."""
+    write_log(SHARED_LOG_NAME, {
+        "listed": listed, "copied": copied, "megabytes": round(size / 1e6, 1), "seconds": round(seconds, 2),
+        "pacs_seconds": round(check_seconds, 2), "expected": expected, "images": count, "whole_from_pacs": count is None})
+
+
+def write_log(name, entry):
+    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **entry}
+    path = DATA / name
     try:
         with TRANSFER_LOG_LOCK:
             lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
@@ -1748,6 +1899,42 @@ def cached_directory(study, cache_key):
     if SESSION_CACHE is not None and (session := SESSION_CACHE / cache_key / study).is_dir():
         return session
     return persistent_study_directory(study, cache_key) or (SESSION_CACHE or download_roots()[0]) / cache_key / study
+
+
+def arriving_file(study, series, instance, cache_key):
+    """Read an image of a study that is arriving or arrived in part. Also tell whether the study is still arriving."""
+    if not series:
+        return None, False
+    file = compact_uid(series), compact_uid(instance) + ".dcm"
+    deadline = time.monotonic() + LISTED_IMAGE_TIMEOUT
+    while True:
+        with TRANSFER_LOCK:
+            transfer = TRANSFERS.get((study, cache_key))
+            active = transfer["stage"] if transfer and not transfer["finished"] else None
+            awaited = active is not None and file in transfer["awaited"]
+            copies = transfer.get("copies") if awaited else None
+            stages = [active] if active else []
+            stages += [stage for stage in PARTIAL_STAGES.get((study, cache_key), []) if stage != active]
+            for stage in stages:
+                hold_stage(stage)
+        try:
+            for stage in stages:
+                preview = stage.joinpath(*file)
+                if not extended_io_path(preview).is_file():
+                    preview = stage / uid(series) / (uid(instance) + ".dcm")
+                if extended_io_path(preview).is_file():
+                    return extended_io_path(preview).read_bytes(), active is not None
+        finally:
+            for stage in stages:
+                release_stage(stage)
+        # The stage is not held here, or a finished study could not be moved into place.
+        if not awaited or time.monotonic() >= deadline:
+            return None, active is not None
+        copies.wait(file, 5)
+        with TRANSFER_LOCK:
+            arrived = file not in transfer["awaited"]
+        if not arrived:
+            time.sleep(.1)  # The cache PC did not deliver it, so the PACS sends it.
 
 
 def cached(study, series=None, instance=None, cache_key=None):
@@ -2418,7 +2605,7 @@ class Handler(BaseHTTPRequestHandler):
             with TRANSFER_LOCK:
                 for entry in manifest:
                     TRANSFERS[entry["study"], entry["cache"]] = {
-                        "stage": None, "files": [], "headers": {},
+                        "stage": None, "files": [], "headers": {}, "awaited": {},
                         "finished": entry["study"] in cached_results, "error": None,
                         "partial": False, "total": None, "server": server["id"],
                     }
@@ -2456,6 +2643,7 @@ class Handler(BaseHTTPRequestHandler):
                         entry = manifest[index]
                         transfer = TRANSFERS[study, entry["cache"]]
                         transfer.update(finished=True, error=failure, total=total)
+                        transfer["received"] = len(transfer["files"]) - len(transfer["awaited"])
                         if transfer["partial"]:
                             transfer["received"] = len({path.relative_to(stage) for stage in PARTIAL_STAGES[
                                 study, entry["cache"]] for path in stage.glob("*/*.dcm")})
@@ -2541,8 +2729,9 @@ class Handler(BaseHTTPRequestHandler):
                     hold_stage(stage)
                 snapshot = {"finished": finished, "error": transfer["error"],
                             "reverse": transfer.get("reverse", False), "partial": transfer["partial"],
-                            "received": transfer.get("received", len(transfer["files"])), "total": transfer["total"],
-                            "server": transfer["server"], "series": transfer.get("series", {})}
+                            "received": transfer.get("received", len(transfer["files"]) - len(transfer["awaited"])), "total": transfer["total"],
+                            "server": transfer["server"], "series": transfer.get("series", {}),
+                            "awaited": Counter(transfer["awaited"].values())}
             if stage:
                 try:
                     items = [header if header is not None else json.dumps(metadata(stage.joinpath(*entry))).encode()
@@ -2576,27 +2765,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.write(b'{"items":' + payload + b"}\n")
                 return
             if action == "/file" and instance:
-                data = None
-                with TRANSFER_LOCK:
-                    transfer = TRANSFERS.get((uid(study), cache_key))
-                    active = transfer["stage"] if transfer and not transfer["finished"] else None
-                    stages = [active] if active else []
-                    stages += [stage for stage in PARTIAL_STAGES.get((uid(study), cache_key), []) if stage != active]
-                    if not series:
-                        active, stages = None, []
-                    for stage in stages:
-                        hold_stage(stage)
-                try:
-                    for stage in stages:
-                        preview = stage / compact_uid(series) / (compact_uid(instance) + ".dcm")
-                        if not extended_io_path(preview).is_file():
-                            preview = stage / uid(series) / (uid(instance) + ".dcm")
-                        if extended_io_path(preview).is_file():
-                            data = extended_io_path(preview).read_bytes()
-                            break
-                finally:
-                    for stage in stages:
-                        release_stage(stage)
+                data, active = arriving_file(uid(study), series, instance, cache_key)
                 if data is None and active:
                     raise Problem(404, "That image has not arrived yet.")
                 if data is None:

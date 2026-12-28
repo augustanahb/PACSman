@@ -12,6 +12,8 @@ SECRET_BYTES = 10
 CODE_LENGTH = 32
 CONNECT_TIMEOUT = 2
 READ_TIMEOUT = 15
+# While files are copied, a cache PC that goes quiet is given up sooner, so the PACS can send the rest.
+COPY_TIMEOUT = 5
 # After a failed connection, studies come straight from the PACS for this many seconds.
 RETRY_AFTER = 30
 STORED_FILE = re.compile(r"([a-f0-9]{16})/([a-f0-9]{16}\.dcm)")
@@ -38,13 +40,14 @@ def clean_code(value):
 
 
 class Connection(HTTPSConnection):
-    def __init__(self, host, port, code):
+    def __init__(self, host, port, code, read_timeout=READ_TIMEOUT):
         # The code identifies the certificate, so no certificate authority is involved.
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         super().__init__(host, port, timeout=CONNECT_TIMEOUT, context=context)
         self.code = code
+        self.read_timeout = read_timeout
 
     def connect(self):
         super().connect()
@@ -52,7 +55,7 @@ class Connection(HTTPSConnection):
         if pairing_code(b"\0" * SECRET_BYTES, self.sock.getpeercert(True))[-19:] != self.code[-19:]:
             self.close()
             raise SharedCacheError("The pairing code does not match that computer. Copy the code from Companion again.")
-        self.sock.settimeout(READ_TIMEOUT)
+        self.sock.settimeout(self.read_timeout)
 
 
 class SharedCache:
@@ -63,8 +66,8 @@ class SharedCache:
     def available(self):
         return time.monotonic() >= self.unavailable_until
 
-    def connection(self):
-        return Connection(*self.address)
+    def connection(self, read_timeout=READ_TIMEOUT):
+        return Connection(*self.address, read_timeout)
 
     def read(self, connection, path):
         """Return the reply, or None if the cache does not have it."""
@@ -107,12 +110,21 @@ class SharedCache:
         return studies
 
     def files(self, connection, study):
-        """List the study's files in viewing order, as (series folder, file name)."""
+        """List the study's files in viewing order, as (series folder, file name).
+
+        Also return how many objects Companion's copy accounts for, with those the PACS counted but did not send.
+        """
         listing = self.read_json(connection, f"/v1/studies/{study}")
         if listing is None:
-            return []
+            return [], 0
         matches = [STORED_FILE.fullmatch(name) if isinstance(name, str) else None
                    for name in (listing.get("files") if isinstance(listing, dict) else None) or [None]]
         if None in matches:
             raise SharedCacheError("The cache PC sent an unexpected answer.")
-        return [match.groups() for match in matches]
+        accounted = listing.get("accounted")
+        return [match.groups() for match in matches], accounted if isinstance(accounted, int) else 0
+
+    def index(self, connection, study):
+        """Return the header of each image, or nothing if that Companion is too old to send them."""
+        index = self.read_json(connection, f"/v1/studies/{study}/index")
+        return index if isinstance(index, list) else []
