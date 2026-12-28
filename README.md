@@ -45,9 +45,13 @@ PACSman Companion keeps recent CT and MR studies on one PC. PACSman on other PCs
 1. On the cache PC, open Companion's **Settings**, turn on **Share cached studies with PACSman on this network** and save. If Windows asks, allow Companion on private networks. Other PCs must be able to reach its sharing port, normally TCP 11114.
 2. On each other PC, open **Settings > PACS connection > Cache PC**. Enter the computer name, port and pairing code that Companion shows, use **Verify**, and save.
 
-When a study opens or downloads, PACSman asks the cache PC first and copies the original files. It also asks the PACS how many images the study has, and gets only the missing ones from there. The whole study comes from the PACS if the cache PC is off or does not have it. If the PACS cannot be asked, PACSman opens the copy and says so.
+A study on the cache PC opens at once, with every image listed. PACSman copies the original files in the background and fetches the image you scroll to first. MPR starts when its series has been copied. This needs Companion 0.2.45 or later on the cache PC; with an older one, images appear as they are copied.
+
+PACSman also asks the PACS how many images the study has, and gets only the missing ones from there. If the cache PC is turned off while you read, the remaining images come from the PACS. The whole study comes from the PACS if the cache PC does not have it. If the PACS cannot be asked, PACSman opens the copy and says so.
 
 **Cache folder** in Companion's settings chooses the drive or folder for its studies, in a subfolder named `PACSman Companion Studies`. Companion moves the studies it already has. PACSman on the same PC finds the new folder by itself.
+
+**Verify** in the Cache PC settings also measures the copy speed. PACSman records the time of each copy, without patient or study details, in `shared-cache.log` in its data folder.
 
 **Worklist** in PACSman lists the studies on the cache PC, newest first, also on PCs without Companion. This needs Companion 0.2.44 or later on the cache PC. Opening or exporting one copies it in the same way.
 

@@ -15,6 +15,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from pydicom.errors import InvalidDicomError
 
 from shared_cache import CODE_LENGTH, SECRET_BYTES, STORED_FILE, pairing_code
 
@@ -169,7 +170,7 @@ class StudyShare:
         if path == "/v1/studies":
             return self.studies()
         match = re.fullmatch(r"/v1/studies/([0-9.]{1,64})(?:/(.+))?", path)
-        if not match or (match[2] and not STORED_FILE.fullmatch(match[2])):
+        if not match or (match[2] and match[2] != "index" and not STORED_FILE.fullmatch(match[2])):
             return None
         # Companion waits for this read before it removes the study.
         with self.gateway.TRANSFER_LOCK:
@@ -179,12 +180,18 @@ class StudyShare:
             self.gateway.hold_stage(directory)
         try:
             folder = self.gateway.extended_io_path(directory)
+            if match[2] == "index":
+                try:
+                    return self.gateway.viewer_metadata(directory)
+                except (InvalidDicomError, ValueError, self.gateway.Problem):
+                    return None  # The images are then shown as they arrive.
             if match[2]:
                 try:
                     return folder.joinpath(*match[2].split("/")).read_bytes()
                 except FileNotFoundError:
                     return None
-            return json.dumps({"files": self.listing(folder)}).encode()
+            return json.dumps({"files": self.listing(folder),
+                               "accounted": self.gateway.fetched_count(directory)}).encode()
         finally:
             self.gateway.release_stage(directory)
 

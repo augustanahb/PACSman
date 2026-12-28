@@ -8,11 +8,16 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
+from unittest import mock
 
 from pydicom.dataset import Dataset
 from pydicom.uid import ExplicitVRLittleEndian
@@ -39,6 +44,7 @@ ROOT_UID = "1.2.826.0.1.3680043.10.543.8"
 STUDIES = {}
 SENT = []  # Images the PACS sent, as SOP Instance UIDs
 NO_INVENTORY = set()
+COUNTED_ONLY = {}  # Objects the PACS counts and lists but never sends, such as unsupported ones
 MOVE_PORT = []
 
 
@@ -63,11 +69,16 @@ def find(event):
                 row = Dataset()
                 row.QueryRetrieveLevel, row.StudyInstanceUID = "STUDY", study
                 row.StudyDate, row.StudyTime, row.PatientID = images[0].StudyDate, "120000", "DEMO"
-                row.NumberOfStudyRelatedInstances = len(images)
+                row.NumberOfStudyRelatedInstances = len(images) + COUNTED_ONLY.get(study, 0)
                 yield 0xFF00, row
         return
     images = STUDIES.get(wanted, [])
     if request.QueryRetrieveLevel == "SERIES":
+        if COUNTED_ONLY.get(wanted):
+            row = Dataset()
+            row.QueryRetrieveLevel, row.StudyInstanceUID, row.SeriesInstanceUID = "SERIES", wanted, wanted + ".9"
+            row.SeriesNumber, row.NumberOfSeriesRelatedInstances = 9, COUNTED_ONLY[wanted]
+            yield 0xFF00, row
         row = Dataset()
         row.QueryRetrieveLevel, row.StudyInstanceUID, row.SeriesInstanceUID = "SERIES", wanted, images[0].SeriesInstanceUID
         row.SeriesNumber, row.NumberOfSeriesRelatedInstances = 1, len(images)
@@ -75,6 +86,12 @@ def find(event):
         return
     if wanted in NO_INVENTORY:
         yield 0xA900, None
+        return
+    if request.SeriesInstanceUID == wanted + ".9":
+        for number in range(COUNTED_ONLY[wanted]):
+            row = Dataset()
+            row.QueryRetrieveLevel, row.SOPInstanceUID, row.InstanceNumber = "IMAGE", f"{wanted}.9.{number}", number
+            yield 0xFF00, row
         return
     for image in images:
         row = Dataset()
@@ -85,7 +102,9 @@ def find(event):
 def selection(event):
     wanted = event.identifier.get("SOPInstanceUID")
     wanted = [wanted] if isinstance(wanted, str) else wanted
-    chosen = [ds for ds in STUDIES.get(event.identifier.StudyInstanceUID, []) if not wanted or ds.SOPInstanceUID in wanted]
+    series = event.identifier.get("SeriesInstanceUID")
+    chosen = [ds for ds in STUDIES.get(event.identifier.StudyInstanceUID, [])
+              if (not wanted or ds.SOPInstanceUID in wanted) and series in (None, ds.SeriesInstanceUID)]
     SENT.extend(str(ds.SOPInstanceUID) for ds in chosen)
     return chosen
 
@@ -100,6 +119,20 @@ def get(event):
 def move(event):
     yield "127.0.0.1", MOVE_PORT[0], {"contexts": [build_context(sop.CTImageStorage, ExplicitVRLittleEndian)]}
     yield from get(event)
+
+
+def session_key(server, local):
+    """The name of the folder for studies opened from this server, as gateway.cache_root() makes it."""
+    endpoint = [server["host"], server["port"], server["ae_title"], local["ae_title"], gateway.CONFIG["model"], "session"]
+    return sha256(json.dumps(endpoint).encode()).hexdigest()[:16]
+
+
+def hang_up(handler, read):
+    """Answer until read() raises, then close every connection without an answer, like a PC that was turned off."""
+    try:
+        handler.reply(200, read(handler.path) or b"")
+    except ConnectionResetError:
+        handler.close_connection = True
 
 
 class SharedCacheTests(unittest.TestCase):
@@ -177,11 +210,32 @@ class SharedCacheTests(unittest.TestCase):
         final = [event for event in events if "instances" in event or "error" in event][-1]
         return final, events
 
+    def image(self, study, cache, ds):
+        return self.call(f"/dicomweb/cache/{cache}/studies/{study}/series/{ds.SeriesInstanceUID}"
+                         f"/instances/{ds.SOPInstanceUID}/file")
+
     def check_pixels(self, study, cache):
         for ds in STUDIES[study]:
-            data = self.call(f"/dicomweb/cache/{cache}/studies/{study}/series/{ds.SeriesInstanceUID}"
-                             f"/instances/{ds.SOPInstanceUID}/file")
-            self.assertTrue(data.endswith(ds.PixelData))
+            self.assertTrue(self.image(study, cache, ds).endswith(ds.PixelData))
+
+    def open_in_background(self, study):
+        pool = ThreadPoolExecutor(1)
+        self.addCleanup(pool.shutdown)
+        return pool.submit(self.open, study)
+
+    def follow(self, study, ready):
+        """Wait until the study's progress is as wanted, as the viewer sees it."""
+        self.cache = session_key(self.config["servers"][0], self.config["local"])
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                state = json.loads(self.call(f"/dicomweb/cache/{self.cache}/studies/{study}/progress?offset=0"))
+                if ready(state):
+                    return state
+            except urllib.error.HTTPError:
+                pass  # The transfer has not started.
+            time.sleep(.02)
+        self.fail("The study did not get that far.")
 
     def test_cached_study_comes_from_the_cache_pc(self):
         study = self.cache_study(1)
@@ -220,6 +274,60 @@ class SharedCacheTests(unittest.TestCase):
         final, _ = self.open(study)
         self.assertEqual((final.get("instances"), len(SENT)), (20, 1), final)
         self.check_pixels(study, final["cache"])
+
+    def test_images_open_before_the_copy_reaches_them(self):
+        study, release = self.cache_study(20, images=60), threading.Event()
+        self.addCleanup(release.set)
+        read, wanted, asked = self.share.read, STUDIES[study][-1], []
+        name = gateway.compact_uid(wanted.SOPInstanceUID)
+
+        def slow(path):
+            if path.endswith(".dcm"):
+                asked.append(path)
+                if name not in path and len(asked) > 4:
+                    release.wait(20)
+            return read(path)
+        with mock.patch.object(self.share, "read", slow):
+            opening = self.open_in_background(study)
+            progress = self.follow(study, lambda state: len(state["items"]) == 60)
+            self.assertFalse(progress["finished"])
+            self.assertLess(progress["received"], 60)
+            # The other copies are stuck, so only an image that jumps the queue can arrive.
+            self.assertTrue(self.image(study, self.cache, wanted).endswith(wanted.PixelData))
+            self.assertLess(len(asked), 12)
+            release.set()
+            final, _ = opening.result()
+        self.assertEqual((final["instances"], SENT), (60, []))
+        self.check_pixels(study, final["cache"])
+
+    def test_cache_pc_turned_off_while_reading_falls_back_to_the_pacs(self):
+        study, off = self.cache_study(21, images=60), []
+        # Saving the settings again forgets the failed connection.
+        self.addCleanup(self.call, "/api/settings", self.config)
+        read = self.share.read
+
+        def fails(path):
+            off.append(path)
+            if len([path for path in off if path.endswith(".dcm")]) > 20:
+                raise ConnectionResetError
+            return read(path)
+        with mock.patch.object(study_share.Handler, "do_GET", lambda handler: hang_up(handler, fails)):
+            opening = self.open_in_background(study)
+            self.follow(study, lambda state: len(state["items"]) == 60)
+            # The viewer asks for an image that the cache PC can no longer deliver.
+            for image in (STUDIES[study][-1], STUDIES[study][30]):
+                self.assertTrue(self.image(study, self.cache, image).endswith(image.PixelData))
+            final, _ = opening.result()
+        self.assertEqual(final["instances"], 60)
+        self.assertTrue(0 < len(SENT) < 60, len(SENT))
+        self.check_pixels(study, final["cache"])
+
+    def test_objects_the_pacs_never_sends_do_not_cause_a_second_download(self):
+        study = self.cache_study(22)
+        COUNTED_ONLY[study] = 3
+        self.addCleanup(COUNTED_ONLY.clear)
+        final, _ = self.open(study)
+        self.assertEqual((final["instances"], SENT), (20, []))
 
     def test_other_studies_come_from_the_pacs(self):
         study = f"{ROOT_UID}.6"

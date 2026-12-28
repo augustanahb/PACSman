@@ -1465,14 +1465,28 @@ function start() {
   // Image count of each series according to the PACS, when it tells.
   const seriesTotals = new Map();
 
-  function seriesReceived(items) {
+  // Images of each series that are listed but still on their way from the cache PC.
+  const seriesAwaited = new Map();
+
+  function seriesListed(items) {
     const total = seriesTotals.get(value(items[0], "0020000E"));
     return total > 0 && items.length >= total;
   }
 
+  function seriesReceived(items) {
+    return seriesListed(items) && !seriesAwaited.get(value(items[0], "0020000E"));
+  }
+
   function updateSeriesProgress(checked) {
     for (const bar of seriesList.querySelectorAll(".pacs-series-progress")) {
-      bar.hidden = checked - (seriesArrivals.get(bar.dataset.series) ?? -Infinity) >= 1000;
+      const awaited = seriesAwaited.get(bar.dataset.uid) ?? 0;
+      if (bar.dataset.expected) {
+        bar.value = bar.dataset.listed - awaited;
+        if (bar.value >= bar.max) bar.remove();
+      }
+      const arrived = Math.max(seriesArrivals.get(bar.dataset.series) ?? -Infinity,
+        seriesArrivals.get(bar.dataset.uid) ?? -Infinity);
+      bar.hidden = checked - arrived >= 1000;
     }
   }
 
@@ -1582,6 +1596,7 @@ function start() {
     pacsLoadingStudies.clear();
     seriesArrivals.clear();
     seriesTotals.clear();
+    seriesAwaited.clear();
     // A retry adds the missing images to the study already on screen.
     const existing = append && !retry ? studiesOnScreen() : new Set();
     const { order, states } = transfer;
@@ -1612,8 +1627,14 @@ function start() {
         const additions = new Map();
         let settled = false;
         const outcomes = [];
-        for (const { state, items, finished, error, reverse, partial, received, total, server, series: totals } of snapshots) {
+        for (const { state, items, finished, error, reverse, partial, received, total, server, series: totals, awaited = {} } of snapshots) {
           for (const [uid, count] of Object.entries(totals ?? {})) seriesTotals.set(uid, count);
+          for (const uid of new Set([...(state.awaited ?? []), ...Object.keys(awaited)])) {
+            const count = finished ? 0 : awaited[uid] ?? 0;
+            if (seriesAwaited.get(uid) !== count) seriesArrivals.set(uid, checked);
+            seriesAwaited.set(uid, count);
+          }
+          state.awaited = Object.keys(awaited);
           if (reverse) reversePacsStudies.add(state.study);
           state.offset += items.length;
           state.finished = finished;
@@ -1698,7 +1719,8 @@ function start() {
         if (outcomes.length) showIncompleteStudies();
         imageStatus.textContent = transferError || "";
         updateSeriesProgress(checked);
-        if (pacsLoadingStudies.size) await new Promise(resolve => setTimeout(resolve, 1000));
+        // Until something is on screen, look for the first images more often.
+        if (pacsLoadingStudies.size) await new Promise(resolve => setTimeout(resolve, displayed ? 1000 : 100));
       }
       if (!displayed && !transferError) imageStatus.textContent = "No supported images in the selected studies.";
     } finally {
@@ -2056,14 +2078,17 @@ function start() {
       caption.append(title, detail);
       button.title = [title.textContent, detail.textContent].filter(Boolean).join(" · ");
       const expected = Number(value(item, "00201209")) || seriesTotals.get(value(item, "0020000E"));
-      if (pacsLoadingStudies.has(uid) && !(expected > 0 && items.length >= expected)) {
+      if (pacsLoadingStudies.has(uid) && !(expected > 0 && items.length >= expected && !seriesAwaited.get(value(item, "0020000E")))) {
         const bar = document.createElement("progress");
         bar.className = "pacs-series-progress";
         bar.dataset.series = displayedSeriesKey(item);
+        bar.dataset.uid = value(item, "0020000E");
+        bar.dataset.listed = items.length;
         bar.setAttribute("aria-label", "Receiving " + title.textContent);
         if (expected > 0) {
+          bar.dataset.expected = expected;
           bar.max = expected;
-          bar.value = items.length;
+          bar.value = items.length - (seriesAwaited.get(bar.dataset.uid) ?? 0);
         }
         caption.append(bar);
       }
@@ -2280,9 +2305,9 @@ function start() {
     const seriesNumber = value(item, "00200011");
     const instance = value(item, "00200013");
     const reference = seriesNumber === "" ? [] : ["S" + seriesNumber];
-    if (pacsLoadingStudies.has(study) && !seriesReceived(items)) {
+    if (pacsLoadingStudies.has(study) && !seriesListed(items)) {
       if (instance !== "") reference.push("Instance " + instance);
-      reference.push(items.length + " received");
+      reference.push(items.length - (seriesAwaited.get(value(item, "0020000E")) ?? 0) + " received");
     } else {
       const rank = sourceImageRanks(items)?.[position];
       reference.push((rank ? "Slice " + rank : "Stack slice " + (position + 1)) + " / " + items.length);
