@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accession;
+mod files;
 mod gateway;
 mod handoff;
 #[cfg(windows)]
@@ -513,12 +514,14 @@ fn main() {
         return;
     }
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, arguments, folder| {
             if let Some(window) = app.get_webview_window("viewer-1") {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
-            handoff::receive(app, arguments.get(1..).unwrap_or_default());
+            let arguments = arguments.get(1..).unwrap_or_default();
+            handoff::receive(app, arguments);
+            files::receive(app, arguments, std::path::Path::new(&folder));
         }))
         .manage(GatewayState::default())
         .manage(PendingStudies::default())
@@ -526,7 +529,8 @@ fn main() {
         .manage(TransferViewers::default())
         .manage(LastViewerPosition::default())
         .manage(handoff::Handoffs::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, handoff::pacs_ris_extension, handoff::pacs_take_handoff, handoff::pacs_handoff_status, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_check_update, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
+        .manage(files::OpenedFiles::default())
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, handoff::pacs_ris_extension, handoff::pacs_take_handoff, handoff::pacs_handoff_status, files::pacs_take_files, files::pacs_files_beside, files::pacs_read_file, files::pacs_default_app, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_check_update, pacs_portable_update, viewer_hardware, pacs_transfer_progress])
         .on_window_event(|window, event| {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }) && let Some(viewer) = window.app_handle().get_webview_window("viewer-1") {
                 remember_viewer_position(&viewer, matches!(event, WindowEvent::CloseRequested { .. }));
@@ -541,6 +545,7 @@ fn main() {
                 let app = window.app_handle().clone();
                 let label = window.label().to_owned();
                 handoff::viewer_closed(&app, &label);
+                files::viewer_closed(&app, &label);
                 for tool in PACS_TOOLS {
                     if let Some(child) = app.get_webview_window(&format!("{tool}-{label}")) {
                         let _ = child.destroy();
@@ -559,6 +564,7 @@ fn main() {
             let arguments: Vec<_> = std::env::args_os().skip(1)
                 .map(|argument| argument.to_string_lossy().into_owned()).collect();
             handoff::receive(app.handle(), &arguments);
+            files::receive(app.handle(), &arguments, &std::env::current_dir().unwrap_or_default());
             Ok(())
         })
         .build(tauri::generate_context!())

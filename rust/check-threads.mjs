@@ -1,9 +1,8 @@
 // Start the built Windows app and check that rotated views can use worker threads in it.
 import { spawn } from "node:child_process";
+import { evaluate, findViewer, wait } from "./viewer-page.mjs";
 
-const port = 9333; // Set by the workflow.
 const app = spawn(process.argv[2], { stdio: "ignore" });
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function check() {
   if (!crossOriginIsolated) throw Error("The viewer is not cross-origin isolated.");
@@ -32,28 +31,11 @@ async function check() {
 }
 
 try {
-  let page, targets;
-  for (let attempt = 0; attempt < 60 && !page; attempt++) {
-    await wait(1000);
-    targets = await fetch(`http://127.0.0.1:${port}/json`).then(response => response.json(), () => []);
-    page = targets.find(target => target.type === "page" && target.url.includes("tauri.localhost"));
-  }
-  if (!page) throw Error(`No viewer was found. App exit code: ${app.exitCode}. Pages: ${JSON.stringify(targets.map(target => target.url))}`);
+  const page = await findViewer();
   await wait(5000);
-  const socket = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
-  const answer = await new Promise((resolve, reject) => {
-    setTimeout(() => reject(Error("The viewer did not answer.")), 60000);
-    socket.onmessage = event => resolve(JSON.parse(event.data));
-    socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate",
-      params: { expression: `(${check})()`, awaitPromise: true, returnByValue: true } }));
-  });
-  socket.close();
-  const { result, exceptionDetails } = answer.result;
-  if (exceptionDetails) throw Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-  console.log(result.value);
+  console.log(await evaluate(page, `(${check})()`));
 } catch (error) {
-  console.error(error);
+  console.error(error, `App exit code: ${app.exitCode}.`);
   process.exitCode = 1;
 } finally {
   app.kill();

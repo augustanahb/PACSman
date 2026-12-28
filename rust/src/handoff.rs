@@ -31,11 +31,13 @@ fn accession(link: &str) -> Option<&str> {
     crate::accession::is_valid(accession).then_some(accession)
 }
 
+pub fn is_link(argument: &str) -> bool {
+    argument.get(..SCHEME.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
+}
+
 /// Reads the arguments that follow the program name.
 fn from_arguments(arguments: &[String]) -> Option<Handoff> {
-    let link = arguments.iter().find(|argument| {
-        argument.get(..SCHEME.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
-    })?;
+    let link = arguments.iter().find(|argument| is_link(argument))?;
     let accession = if arguments.len() == 1 { accession(link) } else { None };
     Some(Handoff { accession: accession.map(str::to_owned) })
 }

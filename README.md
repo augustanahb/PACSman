@@ -73,6 +73,16 @@ Only one ID can use the host. To use another extension instead, pass `/BRAVEEXTE
 
 Updates keep that choice. Register the ID above to go back. Uninstalling removes the registration, and also forgets the other ID if you choose to delete the app data. Run the same program with `unregister --forget` to remove both without uninstalling. The next update registers the RIS extension again.
 
+## Open DICOM files from Windows
+
+The Windows installer offers PACSman for `.dcm` and `.dicom` files, for the current user. It does not take them over from another app. To make PACSman the default, use **Settings > General > Open DICOM files with PACSman**, or right-click a file and choose **Open with > Choose another app > PACSman > Always**.
+
+Many DICOM files have no extension, or end in part of a number. Windows cannot give those a default app. Right-click one and choose **Open in PACSman** (on Windows 11, under **Show more options**).
+
+Opening one file also opens the other files of the same study in the same folder, but not in its subfolders. The files replace the study in the viewer, as when you drop a folder on it. PACSman goes by the contents of a file, not its name.
+
+The portable EXE does not register anything. Uninstalling PACSman removes the entries.
+
 ## Local DICOM and ZIP files
 
 Use **Open** or drop a folder or ZIP onto the viewer. The viewer streams ZIP entries to temporary browser storage (OPFS) and keeps their file contents on disk. Available storage, the browser storage quota and ZIP format support, and the viewer's 10,000-file import limit still apply. ZIP working files are cleared the next time the app starts. The PACS cache is separate.

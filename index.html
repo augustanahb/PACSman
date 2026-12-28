@@ -10,7 +10,7 @@
 <script defer src="./vendor/parser.js"></script>
 <script defer src="./vendor/loader.js"></script>
 <script defer src="./vendor/zip.js"></script>
-<script defer src="./viewer/local-import.js?v=0.2.33"></script>
+<script defer src="./viewer/local-import.js?v=opened-files"></script>
 <script defer src="./viewer/mpr.js?v=threads"></script>
 <script defer src="./viewer/mpr-gpu.js"></script>
 <script defer src="./viewer/mpr-threads.js?v=threads"></script>
@@ -196,6 +196,10 @@
             <span><strong>Default export format</strong><small>Selected first when you export studies.</small></span>
             <select name="exportFormat"><option value="dicom">DICOM</option><option value="jpeg">JPEG</option><option value="mp4">MP4</option></select>
           </label>
+          <div class="settings-row" id="default-app" hidden>
+            <span><strong>Open DICOM files with PACSman</strong><small>In Windows Settings, choose PACSman for .dcm and .dicom files.</small></span>
+            <button type="button" id="choose-default-app">Open Windows Settings</button>
+          </div>
         </div>
       </section>
       <section data-section="pacs" aria-labelledby="settings-pacs-title" hidden>

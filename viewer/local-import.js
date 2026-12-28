@@ -52,7 +52,8 @@ async function* readDroppedEntries(entries) {
   }
 }
 
-async function readDesktopZip(file, reserve, accept) {
+// Files in this folder stay on disk and are removed the next time PACSman starts.
+async function createImportFolder() {
   const storage = await (window.pacsmanDesktop?.prepareZipStorage?.() ?? navigator.storage.getDirectory());
   const folderName = crypto.randomUUID();
   // Held until this window closes, so other windows leave the folder alone.
@@ -63,6 +64,11 @@ async function readDesktopZip(file, reserve, accept) {
     }));
   }
   const directory = await storage.getDirectoryHandle(folderName, { create: true });
+  return { directory, remove: () => storage.removeEntry(folderName, { recursive: true }).catch(() => {}) };
+}
+
+async function readDesktopZip(file, reserve, accept) {
+  const { directory, remove } = await createImportFolder();
   let nextFile = 0;
   const operations = new Map();
   const writers = new Set();
@@ -131,7 +137,7 @@ async function readDesktopZip(file, reserve, accept) {
     }
   } catch (error) {
     await Promise.allSettled([...writers].map(writer => writer.abort()));
-    await storage.removeEntry(directory.name, { recursive: true }).catch(() => {});
+    await remove();
     if (error.name === "QuotaExceededError") throw new Error("The ZIP exceeded the available space for temporary DICOM files.");
     throw error;
   }
@@ -203,6 +209,62 @@ function extractLocalMetadata(data) {
     item[tag] = { Value: data.string("x" + tag)?.split("\\").map(Number) || [] };
   }
   return item;
+}
+
+// Works for every DICOM file, including those that PACSman cannot display.
+function studyUid(bytes) {
+  return globalThis.dicomParser.parseDicom(bytes, { untilTag: "x0020000d" }).string("x0020000d");
+}
+
+// Yields the files opened from Windows, then the rest of their studies from the same folders.
+async function* readOpenedFiles(opened, desktop, onUnreadable) {
+  const folder = desktop.diskBackedZip ? await createImportFolder() : undefined;
+  const read = async (id, limit) => new Uint8Array(await desktop.readOpenedFile(id, limit));
+  const store = async (id, bytes) => {
+    if (!folder) return new File([bytes], String(id));
+    const handle = await folder.directory.getFileHandle(String(id), { create: true });
+    const writer = await handle.createWritable();
+    await writer.write(bytes);
+    await writer.close();
+    return handle.getFile();
+  };
+  async function* inBatches(files, load) {
+    for (let start = 0; start < files.length; start += 8) {
+      const batch = await Promise.all(files.slice(start, start + 8).map(load));
+      for (const file of batch) if (file) yield file;
+    }
+  }
+  try {
+    const studies = new Set();
+    yield* inBatches(opened, async ({ id }) => {
+      const bytes = await read(id);
+      try { studies.add(studyUid(bytes)); }
+      catch { /* The import reports files that it cannot use. */ }
+      return store(id, bytes);
+    });
+    studies.delete(undefined);
+    if (!studies.size) return;
+    yield* inBatches(await desktop.filesBeside(), async ({ id, dicom }) => {
+      let bytes;
+      try {
+        if (!dicom) throw new Error("Unreadable file.");
+        const uid = await read(id, 16384).then(studyUid).catch(async () => {
+          // The header can be longer than the part that was read.
+          bytes = await read(id);
+          return studyUid(bytes);
+        });
+        if (!studies.has(uid)) return;
+        bytes ??= await read(id);
+      } catch {
+        onUnreadable();
+        return;
+      }
+      return store(id, bytes);
+    });
+  } catch (error) {
+    await folder?.remove();
+    throw error;
+  }
 }
 
 function parseLocalHeader(bytes) {
