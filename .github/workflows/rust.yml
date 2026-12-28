@@ -40,6 +40,22 @@ jobs:
           python-version: '3.14'
       - run: python -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt -r desktop/companion-requirements.txt
       - run: python -m PyInstaller --noconfirm --windowed --onefile --name PACSman-Companion --icon desktop/icons/pacsman.ico --add-data "desktop/icons/pacsman.ico:icons" desktop/companion.py
+      - name: Check that Companion starts and shares studies
+        timeout-minutes: 3
+        run: |
+          $data = Join-Path $env:LOCALAPPDATA 'PACSman\Companion'
+          New-Item -ItemType Directory -Force $data | Out-Null
+          Set-Content (Join-Path $data 'settings.json') '{"share": true}' -Encoding ascii
+          Start-Process dist/PACSman-Companion.exe
+          $reply = $null
+          foreach ($attempt in 1..60) {
+            $reply = curl.exe --silent --insecure --output NUL --write-out '%{http_code}' https://127.0.0.1:11114/v1/status
+            if ($reply -eq '403') { break }
+            Start-Sleep 1
+          }
+          Stop-Process -Name PACSman-Companion -Force
+          if ($reply -ne '403') { throw "Companion did not start sharing ($reply)" }
+          exit 0
       - uses: actions/upload-artifact@v7
         with:
           name: PACSman-Companion-Windows-x64
@@ -193,6 +209,52 @@ jobs:
             ~/.cargo/registry/cache
             rust/target
           key: ${{ steps.libraries-key.outputs.key }}
+
+  # Companion has its own releases, which its updater looks for. One is published when VERSION in companion_update.py is new.
+  companion-release:
+    if: github.ref == 'refs/heads/rust'
+    needs: [test, companion]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    concurrency: companion-release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: compare
+        run: |
+          version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' desktop/companion_update.py)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          if ! gh api "repos/$GH_REPO/git/matching-refs/tags/companion-v$version" --jq '.[].ref' | grep -qx "refs/tags/companion-v$version"; then
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.compare.outputs.new == 'true'
+        run: gh run download "$GITHUB_RUN_ID" --name PACSman-Companion-Windows-x64 --dir companion
+      - name: Sign the update files
+        if: steps.compare.outputs.new == 'true'
+        env:
+          SIGNING_KEY: ${{ secrets.PACSMAN_SIGNING_KEY }}
+        run: |
+          printf '%s' "$SIGNING_KEY" | node rust/make-portable-update.mjs --companion "$VERSION" - companion/PACSman-Companion.exe companion
+          python -m pip install --quiet -r desktop/companion-requirements.txt
+          PYTHONPATH=desktop python -c "
+          from pathlib import Path
+          from companion_update import manifest, verify_file
+          prefix = Path('companion/PACSman-Companion')
+          verify_file(prefix.with_suffix('.exe'), manifest(prefix.with_suffix('.json').read_bytes(), prefix.with_suffix('.sig').read_bytes()))"
+      - name: Publish the release
+        if: steps.compare.outputs.new == 'true'
+        run: |
+          gh release create "companion-v$VERSION" companion/PACSman-Companion.exe companion/PACSman-Companion.json companion/PACSman-Companion.sig \
+            --target "$GITHUB_SHA" --latest=false --title "PACSman Companion $VERSION" \
+            --notes "Shares its cached studies with PACSman 0.2.82 or later on other PCs, when you turn that on. Can keep them in a folder you choose. Not yet tested between two real PCs, so check image counts."
 
   # A test release is a pre-release, so neither updater offers it. It can be downloaded without signing in.
   test-release:
