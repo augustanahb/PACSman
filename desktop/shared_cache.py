@@ -1,5 +1,6 @@
 """Read studies from the PACS cache that PACSman Companion shares on another computer."""
 from base64 import b32encode
+from collections import deque
 from compression import zstd
 from hashlib import sha256
 from http.client import HTTPException, HTTPSConnection
@@ -7,6 +8,8 @@ import json
 import re
 import socket
 import ssl
+from statistics import median
+from threading import Lock
 import time
 
 import numpy
@@ -25,6 +28,31 @@ STORED_FILE = re.compile(r"([a-f0-9]{16})/([a-f0-9]{16}\.dcm)")
 
 # Files are compressed on the way without any loss, because the network between two PCs is often the slowest part.
 CODING = "pacsman-16-zstd"
+# On a fast network, compressing can take longer than it saves. So both ways are timed, and the faster one is used.
+TIMED_IMAGES = 12
+TIME_AGAIN = 40
+
+
+class Coding:
+    """Decides whether to ask for the next image compressed."""
+    def __init__(self):
+        self.times = {True: deque(maxlen=TIMED_IMAGES), False: deque(maxlen=TIMED_IMAGES)}
+        self.asked = 0
+        self.lock = Lock()
+
+    def choose(self):
+        with self.lock:
+            self.asked += 1
+            compressed, plain = self.times[True], self.times[False]
+            if min(len(compressed), len(plain)) < TIMED_IMAGES // 2:
+                return self.asked % 2 == 1
+            faster = median(compressed) <= median(plain)
+            # The network can change, so the other way is tried now and then.
+            return faster if self.asked % TIME_AGAIN else not faster
+
+    def record(self, compressed, seconds, size):
+        with self.lock:
+            self.times[compressed].append(seconds / size)
 
 
 def encode(data):
@@ -132,6 +160,7 @@ class SharedCache:
         self.address = host, port, code
         self.unavailable_until = 0
         self.known = {}
+        self.coding = Coding()
 
     def available(self):
         return time.monotonic() >= self.unavailable_until
@@ -141,10 +170,15 @@ class SharedCache:
 
     def read(self, connection, path):
         """Return the reply, or None if the cache does not have it."""
+        image = path.endswith(".dcm")
+        compressed = image and self.coding.choose()
         try:
+            if connection.sock is None:
+                connection.connect()
+            started = time.monotonic()
             connection.request("GET", path, headers={
                 "Authorization": "Bearer " + self.address[2].replace("-", "")[:CODE_LENGTH // 2],
-                "Accept-Encoding": CODING})
+                "Accept-Encoding": CODING if compressed else "identity"})
             response = connection.getresponse()
             data = response.read()
             connection.received += len(data)
@@ -170,6 +204,8 @@ class SharedCache:
                     raise ValueError("The file arrived changed.")
         except (ValueError, TypeError, zstd.ZstdError):
             return None  # The PACS then sends this image.
+        if image and data:
+            self.coding.record(compressed, time.monotonic() - started, len(data))
         return data
 
     def read_json(self, connection, path):

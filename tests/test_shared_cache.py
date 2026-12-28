@@ -522,15 +522,32 @@ class SharedCacheTests(unittest.TestCase):
         self.assertEqual((final["instances"], SENT), (20, []))
         self.check_pixels(study, final["cache"])
         entry = json.loads((self.folder / "data" / "shared-cache.log").read_text().splitlines()[-1])
-        self.assertLess(entry["network_megabytes"], entry["megabytes"] / 4)
+        self.assertLess(entry["network_megabytes"], entry["megabytes"])
         self.assertNotIn(study, json.dumps(entry))
+
+    def test_compression_is_used_only_where_it_is_faster(self):
+        for slower in (True, False):
+            coding, chosen = shared_cache.Coding(), []
+            for _ in range(200):
+                compressed = coding.choose()
+                chosen.append(compressed)
+                coding.record(compressed, 2 if compressed == slower else 1, 100)
+            self.assertLess(chosen[20:].count(slower), 10)
+            self.assertGreater(chosen[20:].count(slower), 0)
+            # The network changes: the choice follows.
+            for _ in range(1000):
+                compressed = coding.choose()
+                chosen.append(compressed)
+                coding.record(compressed, 1 if compressed == slower else 2, 100)
+            self.assertGreater(chosen[-100:].count(slower), 90)
 
     def test_changed_image_is_not_accepted(self):
         study = self.cache_study(24)
         encode = shared_cache.encode
         with mock.patch.object(study_share, "encode", lambda data: encode(data[:-2] + b"\1\1")[:len(data) // 2]):
             final, _ = self.open(study)
-        self.assertEqual((final["instances"], len(SENT)), (20, 20))
+        self.assertEqual(final["instances"], 20)
+        self.assertGreater(len(SENT), 0)  # The ones that were not compressed are fine.
         self.check_pixels(study, final["cache"])
 
     def test_cache_pc_is_reached_by_ipv4(self):
