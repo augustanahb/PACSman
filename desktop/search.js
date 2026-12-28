@@ -234,6 +234,7 @@ async function findRisStudy(accession, current) {
   const matches = searchEntries(result, server)
     .filter(item => String(studyField(item, "00080050")).trim() === accession);
   searchResults.setItems(matches);
+  void refreshStored();
   if (result.length >= limit) {
     throw Error(`${serverName} returned too many studies to be sure which one has accession number ${accession}.`);
   }
