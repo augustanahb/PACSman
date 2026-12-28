@@ -23,6 +23,8 @@ UPDATE_INTERVAL_MS = 3 * 60 * 60 * 1000
 FIRST_UPDATE_MS = 60 * 1000
 FAILED_UPDATE_MS = 24 * 60 * 60 * 1000
 SHARE_QUIET_SECONDS = 60
+# Longer than an update of the service takes.
+SERVICE_RESTART_SECONDS = 180
 STARTUP_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 COUNTS = (50, 100, 200, 500, 1000)
 MIB = 1024 ** 2
@@ -114,7 +116,7 @@ def choose_folder(gateway, settings, selection):
             "previous_folders": [str(path) for path in dict.fromkeys(known) if path != folder]}
 
 
-def move_studies(gateway, source, target, interrupted, status):
+def move_studies(gateway, source, target, interrupted, status, *, prepare=lambda _: None):
     """Move the cached studies out of an earlier folder. Can be interrupted, and continues the next time."""
     if source == target or not source.is_dir() or source.resolve() != source:
         return
@@ -137,6 +139,7 @@ def move_studies(gateway, source, target, interrupted, status):
             staging.mkdir(exist_ok=True)
             stage = Path(tempfile.mkdtemp(prefix="incoming-", dir=staging)) / "study"
             try:
+                prepare(stage.parent)
                 shutil.copytree(directory, stage)
                 stage.rename(destination)
             finally:
@@ -160,8 +163,12 @@ def tree_bytes(directory):
     return sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
 
 
-def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausing=lambda: False):
-    """Bring the cache up to date. Interrupting drops the current downloads, and pausing lets them finish first."""
+def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausing=lambda: False,
+              prepare=lambda _: None):
+    """Bring the cache up to date. Interrupting drops the current downloads, and pausing lets them finish first.
+
+    prepare is called with the folder that holds each received or moved study before that study gets its final name.
+    """
     server = gateway.clean_server(settings)
     gateway.CONFIG = {
         "local": {"ae_title": gateway.ae_title(settings["local_ae"], "Local AE"),
@@ -180,7 +187,8 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
             shutil.rmtree(stage)
     for folder in settings["previous_folders"]:
         try:
-            move_studies(gateway, Path(folder), base, lambda: interrupted() or pausing(), status)
+            move_studies(gateway, Path(folder), base, lambda: interrupted() or pausing(), status,
+                         prepare=prepare)
         except OSError as error:
             raise OSError(f"Could not move cached studies to the new folder: {error}") from error
         if interrupted() or pausing():
@@ -331,6 +339,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
             with lock:
                 if interrupted() or not reserve(committed):
                     raise gateway.Problem(409, "Companion cache is full or the transfer was interrupted.")
+            prepare(stage)
 
         def show_downloads():
             if downloading:
@@ -392,12 +401,265 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
     status(f"Idle · {len(cached)} studies ready{detail}")
 
 
+def load_settings(data):
+    settings = DEFAULTS.copy()
+    try:
+        settings.update(json.loads((data / SETTINGS.name).read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        pass
+    return settings
+
+
+def write_json(path, content):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(content, indent=2), encoding="utf-8")
+    for attempt in range(20):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:  # The service or the tray icon can be reading the file at this moment.
+            if attempt == 19:
+                raise
+            time.sleep(.05)
+
+
+def claim(lock):
+    """Take the lock that lets only one process at a time work with the studies."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+class Engine:
+    """Caches and shares studies, without any window. The tray icon and the Windows service both use it."""
+
+    def __init__(self, gateway, data, settings, status, *, prepare=lambda _: None):
+        import study_share
+
+        self.gateway = gateway
+        self.data = data
+        self.settings = settings
+        self.status = status
+        self.prepare = prepare
+        self.share = study_share.StudyShare(gateway, data / "share.pem")
+        self.share_lock = RLock()
+        self.changed = Event()
+        self.stopping = Event()
+        self.syncing = Event()
+        self.update_ready = Event()  # A downloaded update is waiting, so no new downloads start.
+        self.thread = None
+        self.failure = None
+
+    def start(self, report=lambda _: None):
+        """Start working. report gets the reason if sharing could not start."""
+        self.thread = Thread(target=self.run, args=(report,), daemon=True)
+        self.thread.start()
+
+    def stop(self, timeout=None):
+        self.stopping.set()
+        self.changed.set()
+        with self.share_lock:
+            self.share.stop()
+        if timeout and self.thread:
+            self.thread.join(timeout)
+
+    def run(self, report):
+        try:
+            with open(self.data / "companion.lock", "ab") as lock:
+                while not claim(lock):
+                    self.status("Waiting for another Companion on this PC to stop")
+                    if self.stopping.wait(1):
+                        return
+                if problem := self.apply_sharing():
+                    report(problem)
+                self.work()
+        except Exception as error:
+            self.failure = error
+            self.status(f"Stopped · {error}")
+
+    def apply_sharing(self):
+        """Start or stop sharing as the settings say, and return what went wrong."""
+        with self.share_lock:
+            self.share.stop()
+            if not self.settings["share"] or self.stopping.is_set():
+                return None
+            port = self.settings["share_port"]
+            try:
+                self.share.start(port)
+            except (OSError, ValueError) as error:
+                return f"Could not share studies on port {port}: {error}"
+            return None
+
+    def work(self):
+        while not self.stopping.is_set():
+            self.changed.clear()
+            current = self.settings
+            next_check = time.monotonic() + current["interval"] * 60
+            # Set before looking for an update, so that an idle worker stays idle once one is waiting.
+            self.syncing.set()
+            if current["host"] and not self.update_ready.is_set():
+                try:
+                    reconcile(self.gateway, current, lambda: self.stopping.is_set() or self.changed.is_set(), self.status,
+                              next_check=next_check, pausing=self.update_ready.is_set, prepare=self.prepare)
+                except (self.gateway.Problem, OSError, ValueError) as error:
+                    self.status(f"Stopped · PACS sync failed · {error}")
+            self.syncing.clear()
+            if not self.stopping.is_set():
+                self.changed.wait(max(0, next_check - time.monotonic()))
+
+    def idle(self):
+        return not self.syncing.is_set() and not self.share.used_within(SHARE_QUIET_SECONDS)
+
+
+def load_gateway(data):
+    data.mkdir(parents=True, exist_ok=True)
+    os.environ.update(PACSMAN_COMPANION="1", PACSMAN_DATA=str(data), LOCALAPPDATA=str(data.parent.parent),
+                      PACSMAN_GATEWAY_TOKEN=uuid4().hex, PACSMAN_SESSION_CACHE="")
+    import gateway
+
+    return gateway
+
+
+NOT_CONFIGURED = "Stopped · PACS server not configured"
+# The tray icon and the service talk through files in Companion's data folder, which no other account may open.
+STATUS_FILE = "service-status.json"
+CHECK_REQUEST = "service-check"
+UPDATE_REQUEST = "service-update"
+
+
+def serve(data, stopping, arguments=(), *, prepare=lambda _: None, prepare_update=None, start_install=None, poll=1):
+    """The work of the Windows service. It follows the settings file, which the tray icon writes."""
+    gateway = load_gateway(data)
+    lock = RLock()
+    messages = {"sync": NOT_CONFIGURED, "share": "", "update": ""}
+
+    def show(**changed):
+        with lock:
+            if all(messages[key] == text for key, text in changed.items()):
+                return
+            messages.update(changed)
+            try:
+                write_json(data / STATUS_FILE, {
+                    "status": " · ".join(filter(None, (messages["update"] or messages["sync"], messages["share"])))})
+            except OSError:
+                pass  # Only the text in the tray icon is out of date then.
+
+    def signature(name):
+        try:
+            details = (data / name).stat()
+            return details.st_mtime_ns, details.st_size
+        except OSError:
+            return None
+
+    def requested(name):
+        try:
+            (data / name).unlink()
+        except OSError:
+            return False
+        return True
+
+    seen = signature(SETTINGS.name), signature("share.pem")
+    engine = Engine(gateway, data, load_settings(data), lambda text: show(sync=text), prepare=prepare)
+    (data / STATUS_FILE).unlink(missing_ok=True)
+    show(sync="Starting")
+    if not engine.settings["host"]:
+        show(sync=NOT_CONFIGURED)
+    requested(CHECK_REQUEST)
+    requested(UPDATE_REQUEST)
+    engine.start(lambda problem: show(share=problem))
+    next_update = time.monotonic() + FIRST_UPDATE_MS / 1000
+    if len(arguments) == 4 and arguments[2] == "--companion-update-error":
+        show(update=f"Update failed: {arguments[3]}")
+        next_update = time.monotonic() + FAILED_UPDATE_MS / 1000
+    stage = None
+    installing = False
+    asked = False
+    try:
+        while not stopping.wait(poll) and engine.thread.is_alive():
+            now = signature(SETTINGS.name), signature("share.pem")
+            if now != seen and now[0] is not None:
+                settings = load_settings(data)
+                sharing = settings["share"], settings["share_port"], now[1]
+                before = engine.settings["share"], engine.settings["share_port"], seen[1]
+                seen = now
+                if settings != engine.settings:
+                    engine.settings = settings
+                    engine.changed.set()
+                if sharing != before:
+                    show(share=engine.apply_sharing() or "")
+                    # Sharing writes the pairing code itself the first time.
+                    seen = seen[0], signature("share.pem")
+            if requested(CHECK_REQUEST):
+                engine.changed.set()
+            if prepare_update is None:
+                continue
+            if requested(UPDATE_REQUEST):
+                asked = True
+            if stage is None and (asked or (engine.settings["auto_update"] and time.monotonic() >= next_update)):
+                next_update = time.monotonic() + UPDATE_INTERVAL_MS / 1000
+                try:
+                    stage = prepare_update(lambda text: show(update=text))
+                    show(update="")
+                except (OSError, ValueError) as error:
+                    show(update=f"Update failed: {error}")
+                if stage is None:
+                    asked = False
+                    continue
+                engine.update_ready.set()
+            if stage is not None and engine.idle():
+                try:
+                    start_install(stage)
+                except OSError as error:
+                    show(update=f"Could not start the update: {error}")
+                    shutil.rmtree(stage, ignore_errors=True)
+                    stage = None
+                    asked = False
+                    engine.update_ready.clear()
+                    engine.changed.set()
+                else:
+                    installing = True
+                    return
+    finally:
+        engine.stop(timeout=25)
+        if stage is not None and not installing:
+            shutil.rmtree(stage, ignore_errors=True)
+        show(update="Installing an update" if installing else "", sync="Stopped", share="")
+    if engine.failure and not stopping.is_set():
+        raise engine.failure  # Windows starts the service again after a minute.
+
+
+def run_service(data):
+    import companion_service
+    import companion_update
+
+    target = Path(sys.executable).resolve()
+    updates = target.parent / "Updates"
+
+    def work(stopping, arguments):
+        if len(arguments) >= 2 and arguments[0] == "--cleanup-companion-update":
+            Thread(target=companion_update.clean_stage, args=(updates, arguments[1]), daemon=True).start()
+        serve(data, stopping, arguments, prepare=companion_service.inherit_access,
+              prepare_update=lambda status: companion_update.prepare_update(updates, target, status),
+              start_install=lambda stage: companion_update.start_install(stage, target, "--service"))
+
+    companion_service.host(work)
+
+
 def run():
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
     from PIL import Image
     import pystray
+    import companion_service
     import companion_update
     import study_share
 
@@ -406,32 +668,24 @@ def run():
     mutex = kernel.CreateMutexW(None, False, "Local\\PACSmanCompanion")
     if not mutex or kernel.GetLastError() == 183:
         return
-    APP_DATA.mkdir(parents=True, exist_ok=True)
-    os.environ.update(PACSMAN_COMPANION="1", PACSMAN_DATA=str(APP_DATA),
-                      PACSMAN_GATEWAY_TOKEN=uuid4().hex, PACSMAN_SESSION_CACHE="")
-    import gateway
-
-    settings = DEFAULTS.copy()
-    try:
-        settings.update(json.loads(SETTINGS.read_text(encoding="utf-8")))
-    except (OSError, ValueError, TypeError):
-        pass
-    share = study_share.StudyShare(gateway, APP_DATA / "share.pem")
+    gateway = load_gateway(APP_DATA)
+    settings = load_settings(APP_DATA)
+    identity = APP_DATA / "share.pem"
     commands = Queue()
-    changed = Event()
     stopping = Event()
+    engine = None  # None while the Windows service does the work.
+    changing_service = False
+    service_stopped_at = None
     root = tk.Tk()
     root.withdraw()
     dialog = None
     updates = APP_DATA / "Updates"
     update_running = False
-    update_ready = Event()  # A downloaded update is waiting, so no new downloads start.
     staged = None
-    syncing = Event()
     update_timer = None
     update_status = ""
-    sync_status = "Stopped · PACS server not configured"
-    activity = tk.StringVar(value="Stopped · PACS server not configured")
+    sync_status = NOT_CONFIGURED
+    activity = tk.StringVar(value=NOT_CONFIGURED)
 
     def refresh_status():
         text = update_status or sync_status
@@ -479,7 +733,8 @@ def run():
                 def hold():
                     nonlocal staged
                     staged = stage
-                    update_ready.set()
+                    if engine:
+                        engine.update_ready.set()
                     install_when_idle(target, automatic)
                 commands.put(hold)
             except (OSError, ValueError) as error:
@@ -493,7 +748,7 @@ def run():
         nonlocal staged
         problem = ""
         if not automatic or settings["auto_update"]:
-            if (syncing.is_set() or share.used_within(SHARE_QUIET_SECONDS)
+            if (changing_service or (engine and not engine.idle())
                     or (dialog and dialog.winfo_exists())):
                 show_update_status("Update ready · installs when Companion is idle")
                 root.after(2000, lambda: install_when_idle(target, automatic))
@@ -508,8 +763,9 @@ def run():
                 return
         shutil.rmtree(staged, ignore_errors=True)
         staged = None
-        update_ready.clear()
-        changed.set()
+        if engine:
+            engine.update_ready.clear()
+            engine.changed.set()
         finish_update(problem)
 
     def schedule_updates(delay=UPDATE_INTERVAL_MS):
@@ -527,9 +783,7 @@ def run():
             schedule_updates()
 
     def save_settings(updated):
-        temporary = SETTINGS.with_suffix(".tmp")
-        temporary.write_text(json.dumps(updated, indent=2), encoding="utf-8")
-        temporary.replace(SETTINGS)
+        write_json(SETTINGS, updated)
 
     def toggle_automatic_updates():
         nonlocal settings
@@ -540,35 +794,94 @@ def run():
             messagebox.showerror(APP, str(error))
             return
         settings = updated
+        if engine:
+            engine.settings = settings
         schedule_updates(FIRST_UPDATE_MS)
         tray.update_menu()
 
-    def apply_sharing():
-        """Start or stop sharing as the settings say, and return what went wrong."""
-        share.stop()
-        if not settings["share"]:
-            return None
-        try:
-            share.start(settings["share_port"])
-        except (OSError, ValueError) as error:
-            return f"Could not share studies on port {settings['share_port']}: {error}"
-        return None
+    def start_engine():
+        nonlocal engine
+        engine = Engine(gateway, APP_DATA, settings, status)
+        if staged:
+            engine.update_ready.set()
+        if not settings["host"]:
+            status(NOT_CONFIGURED)
+        engine.start(lambda problem: commands.put(lambda: messagebox.showerror(APP, problem)))
 
-    def worker():
-        while not stopping.is_set():
-            changed.clear()
-            current = settings
-            next_check = time.monotonic() + current["interval"] * 60
-            # Set before looking for an update, so that an idle worker stays idle once one is waiting.
-            syncing.set()
-            if current["host"] and not update_ready.is_set():
-                try:
-                    reconcile(gateway, current, lambda: stopping.is_set() or changed.is_set(), status,
-                              next_check=next_check, pausing=update_ready.is_set)
-                except (gateway.Problem, OSError, ValueError) as error:
-                    status(f"Stopped · PACS sync failed · {error}")
-            syncing.clear()
-            changed.wait(max(0, next_check - time.monotonic()))
+    def ask_service(request):
+        try:
+            (APP_DATA / request).touch()
+        except OSError as error:
+            messagebox.showerror(APP, str(error))
+
+    def check_now():
+        if engine:
+            engine.changed.set()
+        else:
+            ask_service(CHECK_REQUEST)
+
+    def ask_for_updates():
+        if not engine:
+            ask_service(UPDATE_REQUEST)
+        check_updates()
+
+    def follow_service():
+        """Show what the service is doing. Start it if it has been stopped for a while, for example by a failed update."""
+        nonlocal sync_status, service_stopped_at
+        if engine is None and not changing_service:
+            try:
+                current = companion_service.state()
+                if current is None:  # Removed without this program.
+                    start_engine()
+                elif current != companion_service.win32service.SERVICE_STOPPED:
+                    service_stopped_at = None
+                    sync_status = json.loads((APP_DATA / STATUS_FILE).read_text(encoding="utf-8"))["status"]
+                else:
+                    sync_status = "Stopped · The Companion service is not running"
+                    if service_stopped_at is None:
+                        service_stopped_at = time.monotonic()
+                    elif time.monotonic() - service_stopped_at > SERVICE_RESTART_SECONDS:
+                        service_stopped_at = None
+                        companion_service.start()
+                refresh_status()
+            except (OSError, ValueError, KeyError, TypeError, companion_service.pywintypes.error):
+                pass  # The file is being replaced, or Windows is starting or removing the service.
+        root.after(1000, follow_service)
+
+    def change_service(wanted):
+        """Move the work between this program and the service. Windows asks for approval in between."""
+        nonlocal engine, changing_service
+        changing_service = True
+        previous, engine = engine, None
+        status("Setting up the Windows service" if wanted else "Removing the Windows service")
+
+        def change():
+            problem = ""
+            try:
+                if previous:
+                    previous.stop(timeout=60)
+                arguments = (("--install-service", APP_DATA, companion_service.user_sid_text()) if wanted
+                             else ("--remove-service", APP_DATA))
+                companion_service.run_as_administrator(*arguments)
+            except (OSError, companion_service.pywintypes.error) as error:
+                problem = str(error)
+            commands.put(lambda: finish(problem))
+
+        def finish(problem):
+            nonlocal changing_service
+            changing_service = False
+            if not service_active():
+                start_engine()
+            if problem:
+                messagebox.showerror(APP, problem)
+
+        Thread(target=change, daemon=True).start()
+
+    def service_active():
+        try:
+            return companion_service.data_folder() == APP_DATA
+        except (OSError, companion_service.pywintypes.error):
+            return False
 
     def open_settings():
         nonlocal dialog
@@ -632,7 +945,7 @@ def run():
 
         def show_code():
             try:
-                code.set(study_share.load_identity(share.identity))
+                code.set(study_share.load_identity(identity))
             except (OSError, ValueError) as error:
                 code.set(f"Unavailable: {error}")
 
@@ -645,12 +958,12 @@ def run():
                                        parent=dialog):
                 return
             try:
-                study_share.create_identity(share.identity)
+                study_share.create_identity(identity)
             except OSError as error:
                 messagebox.showerror(APP, str(error), parent=dialog)
                 return
             show_code()
-            if problem := apply_sharing():
+            if engine and (problem := engine.apply_sharing()):
                 messagebox.showerror(APP, problem, parent=dialog)
 
         ttk.Button(code_buttons, text="Copy code", command=copy_code).grid(row=0, column=0, padx=(0, 6))
@@ -658,6 +971,7 @@ def run():
         show_code()
         row += 5
         login = None
+        service = tk.BooleanVar(value=engine is None)
         if getattr(sys, "frozen", False):
             try:
                 login = tk.BooleanVar(value=starts_on_login())
@@ -666,6 +980,11 @@ def run():
             except OSError as error:
                 ttk.Label(form, text=f"Windows sign-in setting unavailable: {error}",
                           wraplength=390).grid(row=row, columnspan=2, sticky="w")
+            ttk.Checkbutton(form, text="Keep running while nobody is signed in (Windows service)", variable=service).grid(
+                row=row + 1, columnspan=2, sticky="w")
+            ttk.Label(form, text="Windows asks for an administrator when you change this.").grid(
+                row=row + 2, columnspan=2, sticky="w")
+            row += 2
         ttk.Label(form, textvariable=activity, wraplength=390).grid(row=row + 1, columnspan=2,
                                                                   sticky="w", pady=10)
 
@@ -687,19 +1006,33 @@ def run():
                 updated["share"] = sharing.get()
                 if updated["share"] and updated["retrieve"] == "C-MOVE" and updated["share_port"] == updated["listener_port"]:
                     raise ValueError("The sharing port must differ from the local listener port.")
+                change = service.get() != (engine is None)
+                if change and service.get() and companion_service.data_folder() is not None:
+                    raise ValueError("Another Windows account on this PC already runs Companion as a service.")
+                if service.get():
+                    companion_service.require_local(folder.get())
                 if folder.get() != (settings["folder"] or default_folder):
                     updated.update(choose_folder(gateway, settings, "" if folder.get() == default_folder else folder.get()))
+                    if engine is None:
+                        companion_service.open_folder(Path(updated["folder"] or default_folder), [
+                            companion_service.account_sid(), companion_service.user_sid()])
                 if login is not None and (login.get() or starts_on_login()):
                     set_start_on_login(login.get())
                 updated = {**settings, **updated}
                 save_settings(updated)
-            except (gateway.Problem, OSError, ValueError) as error:
+            except (gateway.Problem, OSError, ValueError, companion_service.pywintypes.error) as error:
                 messagebox.showerror(APP, str(error), parent=dialog)
                 return
             settings = updated
-            changed.set()
-            problem = apply_sharing()
+            problem = None
+            if engine:
+                engine.settings = settings
+                if not change:
+                    engine.changed.set()
+                    problem = engine.apply_sharing()
             dialog.destroy()
+            if change:
+                change_service(service.get())
             if problem:
                 messagebox.showerror(APP, problem)
 
@@ -708,8 +1041,8 @@ def run():
 
     def quit_app():
         stopping.set()
-        changed.set()
-        share.stop()
+        if engine:
+            engine.stop()
         if staged:
             shutil.rmtree(staged, ignore_errors=True)
         tray.stop()
@@ -729,13 +1062,13 @@ def run():
         tray = pystray.Icon("PACSmanCompanion", image.convert("RGBA"),
                             f"{APP}\n{activity.get()}", menu=pystray.Menu(
             pystray.MenuItem("Settings", lambda *_: commands.put(open_settings)),
-            pystray.MenuItem("Check now", lambda *_: changed.set()),
-            pystray.MenuItem("Check for updates", lambda *_: commands.put(check_updates),
+            pystray.MenuItem("Check now", lambda *_: commands.put(check_now)),
+            pystray.MenuItem("Check for updates", lambda *_: commands.put(ask_for_updates),
                              visible=getattr(sys, "frozen", False)),
             pystray.MenuItem("Automatically update", lambda *_: commands.put(toggle_automatic_updates),
                              checked=lambda _: bool(settings["auto_update"]),
                              visible=getattr(sys, "frozen", False)),
-            pystray.MenuItem("Quit", lambda *_: commands.put(quit_app)),
+            pystray.MenuItem(lambda _: "Quit" if engine else "Hide this icon (the service keeps running)", lambda *_: commands.put(quit_app)),
         ))
     first_update = FIRST_UPDATE_MS
     if len(sys.argv) >= 3 and sys.argv[1] == "--cleanup-companion-update":
@@ -744,17 +1077,34 @@ def run():
             commands.put(lambda: finish_update(f"Update failed: {sys.argv[4]}"))
             first_update = FAILED_UPDATE_MS  # Trying again at once would restart Companion over and over.
     Thread(target=tray.run, daemon=True).start()
-    Thread(target=worker, daemon=True).start()
+    if not service_active():
+        start_engine()
     schedule_updates(first_update)
-    if problem := apply_sharing():
-        commands.put(lambda: messagebox.showerror(APP, problem))
+    follow_service()
     root.after(100, process_commands)
     root.mainloop()
 
 
+def main(arguments):
+    if getattr(sys, "frozen", False) and arguments:
+        action = arguments[0]
+        if action == "--apply-companion-update" and len(arguments) in (3, 4):
+            import companion_update
+            start = companion_update.start_tray
+            if arguments[3:] == ["--service"]:
+                import companion_service
+                start = companion_service.start_updated
+            companion_update.apply_update(Path(arguments[1]), int(arguments[2]), start)
+            return 0
+        if (action, len(arguments)) in (("--install-service", 3), ("--remove-service", 2)):
+            import companion_service
+            return companion_service.administer(*arguments)
+        if action == "--service" and len(arguments) == 2:
+            run_service(Path(arguments[1]))
+            return 0
+    run()
+    return 0
+
+
 if __name__ == "__main__":
-    if getattr(sys, "frozen", False) and len(sys.argv) == 4 and sys.argv[1] == "--apply-companion-update":
-        from companion_update import apply_update
-        apply_update(Path(sys.argv[2]), int(sys.argv[3]))
-    else:
-        run()
+    sys.exit(main(sys.argv[1:]))
