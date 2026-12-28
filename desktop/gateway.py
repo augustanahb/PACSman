@@ -1,4 +1,5 @@
 """Loopback-only DIMSE to DICOMweb demo gateway with configurable PACS servers."""
+import ctypes
 import errno
 from hmac import compare_digest
 import ipaddress
@@ -368,6 +369,26 @@ def shared_studies(retry=False):
     return {"configured": True, "studies": studies, "error": None}
 
 
+def link_speed(address):
+    """The speed in Mbit/s of this PC's network connection toward an IPv4 address, or None if it is not known."""
+    if sys.platform != "win32":
+        return None
+    try:
+        network = ctypes.WinDLL("iphlpapi")
+        interface = ctypes.c_uint32()
+        # MIB_IFROW: a name of 512 bytes, then the index, type, MTU and speed.
+        row = ctypes.create_string_buffer(860)
+        if network.GetBestInterface(ctypes.c_uint32(int.from_bytes(socket.inet_aton(address), "little")),
+                                    ctypes.byref(interface)):
+            return None
+        row[512:516] = interface.value.to_bytes(4, "little")
+        if network.GetIfEntry(row):
+            return None
+        return int.from_bytes(row[524:528], "little") // 1_000_000 or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def shared_speed(cache, connection):
     """Copy images into memory for two seconds and describe the speed, or return nothing without a study to try."""
     study = max(cache.studies(connection) or [], key=lambda item: item.get("size") or 0, default={}).get("study")
@@ -397,8 +418,13 @@ def shared_speed(cache, connection):
     size, images, seconds = sum(part[0] for part in parts), sum(part[1] for part in parts), max(part[2] for part in parts)
     if not size:
         return ""
-    text = (f" Copy speed: {size / 1e6 / seconds:.0f} MB/s of images, {copies.network_bytes / 1e6 / seconds:.0f} MB/s on the "
-            f"network. The cache PC needs {1000 * copies.disk_seconds / images:.0f} ms to read an image.")
+    network = copies.network_bytes / 1e6 / seconds
+    text = f" Copy speed: {size / 1e6 / seconds:.0f} MB/s of images, {network:.0f} MB/s on the network."
+    link = link_speed(connection.sock.getpeername()[0])
+    if link:
+        text += (f" This PC's network connection is the limit: it runs at {link} Mbit/s." if network * 8 > link * .6
+                 else f" This PC's network connection runs at {link} Mbit/s and is not the limit.")
+    text += f" The cache PC needs {1000 * copies.disk_seconds / images:.0f} ms to read an image."
     pacs = pacs_speed()
     return text + (f" The last large study from the PACS came at {pacs:.0f} MB/s." if pacs else "")
 
