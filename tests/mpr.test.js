@@ -198,10 +198,12 @@ test("a rotated view is complete even when its worker threads never answer", () 
 
 test("the processor draws a rotated view when the graphics chip is not ready, not suitable, or fails", async () => {
   let failing = false, reads = 0, lost = 0;
+  const numbers = [];
   // A stand-in for WebGL that fills each image with 7.
   const gl = new Proxy({}, { get: (_, name) => ({
     getError: () => failing ? 1 : undefined, isContextLost: () => false, getParameter: () => 2048, getProgramParameter: () => true,
     getExtension: () => ({ loseContext: () => lost++ }), canvas: { removeEventListener() {} },
+    uniform1f: (_, value) => numbers.push(value), uniform3fv: (_, value) => numbers.push(...value),
     readPixels: (...args) => { reads++; args.at(-1).fill(7); },
   })[name] ?? (/^[A-Z]/.test(name) ? undefined : () => ({})) });
   const shared = vm.createContext({ performance, setTimeout, clearTimeout, crossOriginIsolated: false, navigator: { hardwareConcurrency: 8 },
@@ -234,16 +236,21 @@ test("the processor draws a rotated view when the graphics chip is not ready, no
   assert.strictEqual(reads, 1);
   assert.deepStrictEqual(draw(source, false), expected, "a still image never comes from the chip");
   assert.strictEqual(reads, 1);
+  // The viewer passes no thickness for a plain slice. An invalid number here makes the moving image black.
+  numbers.length = 0;
+  shared.threads.plan(source, frame, "coronal", 1, true, "slice", undefined).run(0);
+  assert.strictEqual(reads, 2);
+  assert.ok(numbers.length > 0 && numbers.every(Number.isFinite), String(numbers));
   // One scale for the whole volume is a condition for the chip.
   const mixed = { ...source, slices: source.slices.map((slice, z) => ({ ...slice, slope: z % 2 ? 1 : 1.5 })) };
   assert.deepStrictEqual(draw(mixed), [...context.obliqueMprImage(mixed, frame, "coronal", 1, "mip", 6).getPixelData()]);
-  assert.strictEqual(reads, 1);
+  assert.strictEqual(reads, 2);
   failing = true;
   assert.deepStrictEqual(draw(source), expected, "the chip failed");
   assert.strictEqual(shared.chip.ready, false);
   assert.ok(lost > 0);
   assert.deepStrictEqual(draw(source), expected, "and is not tried again");
-  assert.strictEqual(reads, 2);
+  assert.strictEqual(reads, 3);
 });
 
 test("drawing a rotated slab in steps gives the same pixels as drawing it at once", () => {

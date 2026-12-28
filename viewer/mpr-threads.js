@@ -43,7 +43,9 @@ const mprThreads = (() => {
     idle = setTimeout(release, 5000);
   }
 
-  function plan(volume, frame, plane, revision, moving, mode, thickness) {
+  // A plain slice has no slab thickness. Without the 0, the chip gets an invalid position for every pixel and draws
+  // an empty image.
+  function plan(volume, frame, plane, revision, moving, mode = "slice", thickness = 0) {
     const chip = typeof mprGpu === "undefined" ? undefined : mprGpu;
     const local = planObliqueMpr(volume, frame, plane, revision, mode, thickness);
     // The chip only draws while the view is moving. The image that stays on screen always comes from the processor.
