@@ -73,8 +73,13 @@ async function openStudies(selected, target = "parent") {
   status.textContent = "Checking the PACS for new images…";
   try {
     // Never blocks opening: an unreachable PACS leaves the saved copy as it is.
-    const { warnings } = await request("/api/downloads/refresh",
+    const { warnings, replacements } = await request("/api/downloads/refresh",
       { entries: selected.map(({ study, cache }) => ({ study, cache })) });
+    // A complete copy from the PACS opens in place of a cached study that misses images.
+    selected = selected.map(entry => {
+      const newer = replacements.find(({ study, cache }) => study === entry.study && cache === entry.cache);
+      return newer ? { ...entry, cache: newer.replacement } : entry;
+    });
     if (warnings.length) window.alert(warnings.join("\n"));
   } catch (error) { console.warn(error); }
   status.textContent = selected.length === 1 ? "Opening study…" : `Opening ${selected.length} studies…`;

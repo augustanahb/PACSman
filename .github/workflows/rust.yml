@@ -4,6 +4,10 @@ on:
   push:
     branches: [rust]
   workflow_dispatch:
+    inputs:
+      test_release:
+        description: Tag for a public test release of this build. Leave empty to only build.
+        default: ''
 
 permissions:
   contents: read
@@ -21,7 +25,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - run: python -m pip install -r desktop/requirements.txt
+      - run: python -m pip install -r desktop/requirements.txt -r desktop/companion-requirements.txt
       - run: python -m unittest discover -s tests -v
       - run: node --test tests/mpr.test.js tests/opened-files.test.js
 
@@ -189,6 +193,26 @@ jobs:
             ~/.cargo/registry/cache
             rust/target
           key: ${{ steps.libraries-key.outputs.key }}
+
+  # A test release is a pre-release, so neither updater offers it. It can be downloaded without signing in.
+  test-release:
+    if: github.event_name == 'workflow_dispatch' && startsWith(inputs.test_release, 'test-')
+    needs: [test, package, companion]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.test_release }}
+    steps:
+      - run: |
+          gh run download "$GITHUB_RUN_ID" --name PACSman-Rust-Windows-x64 --dir files
+          gh run download "$GITHUB_RUN_ID" --name PACSman-Companion-Windows-x64 --dir files
+          (cd files && sha256sum *.exe)
+          gh release create "$TAG" files/*.exe --target "$GITHUB_SHA" --prerelease --latest=false --title "PACSman test version ($TAG)" \
+            --notes "For testing only. The MP4 encoder includes FFmpeg 7.1. Its source is in the latest PACSman release."
 
   # A release happens when the version on rust is newer than the latest release.
   version:

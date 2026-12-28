@@ -42,6 +42,21 @@
       </div>
     </div>
     <p id="no-server" class="hint" hidden>No PACS servers yet. Click Add to create one.</p>
+  </fieldset>
+  <fieldset>
+    <legend>Cache PC</legend>
+    <p class="hint">Optional. PACSman copies studies from this computer when it has them, and gets everything else from the PACS. Turn on sharing in PACSman Companion's settings there, and copy its name and pairing code.</p>
+    <div class="server-editor">
+      <div class="field-row">
+        <label class="grow">Computer name or IP address <input id="cache-host" maxlength="253" autocomplete="off" spellcheck="false"></label>
+        <label>Port <input id="cache-port" inputmode="numeric" maxlength="5" autocomplete="off"></label>
+      </div>
+      <label>Pairing code <input id="cache-code" maxlength="60" autocomplete="off" spellcheck="false"></label>
+      <div class="verify-row">
+        <button id="cache-verify" type="button">Verify</button>
+        <span id="cache-verify-result" role="status"></span>
+      </div>
+    </div>
   </fieldset>`;
   const select = byId("pacs-server");
   const dialog = byId("pacs-settings");
@@ -54,13 +69,16 @@
     description: byId("srv-description"), host: byId("srv-host"), port: byId("srv-port"),
     ae_title: byId("srv-ae"), retrieve: byId("srv-retrieve"),
   };
+  const cacheField = { host: byId("cache-host"), port: byId("cache-port"), code: byId("cache-code") };
+  const cacheResult = byId("cache-verify-result");
   const STORAGE_KEY = "pacs-server";
   const HINTS = {
     "C-GET": "The PACS sends images back over the connection this computer opens. No inbound firewall rule is needed.",
     "C-MOVE": "The PACS opens a new connection to this computer's listener. Register this AE Title, this computer's IP address and the listener port in the PACS, and allow the port through the firewall.",
   };
 
-  let saved = { local: { ae_title: "", listener_port: "" }, servers: [], selected: "", listener: {} };
+  let saved = { local: { ae_title: "", listener_port: "" }, servers: [], selected: "", listener: {},
+    shared_cache: { host: "", port: 11114, code: "" } };
   let draft = null;
   let current = null; // id of the server shown in the editor
   let baseline = null; // the draft as it was opened
@@ -201,6 +219,18 @@
     else message.textContent = "";
   }
 
+  function showCacheResult(kind, text) {
+    cacheResult.className = kind;
+    cacheResult.textContent = text;
+  }
+
+  for (const [key, input] of Object.entries(cacheField)) {
+    input.addEventListener("input", () => {
+      draft.shared_cache[key] = input.value;
+      showCacheResult("", "");
+    });
+  }
+
   function startDraft() {
     draft = copy(saved);
     draft.selected = preferredServer(select?.value) ?? "";
@@ -208,6 +238,8 @@
     baseline = snapshot();
     byId("local-ae").value = draft.local.ae_title;
     byId("listener-port").value = draft.local.listener_port;
+    for (const [key, input] of Object.entries(cacheField)) input.value = draft.shared_cache[key];
+    showCacheResult("", "");
     message.textContent = "";
     renderListenerStatus();
     renderList();
@@ -250,6 +282,17 @@
     return /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/.test(host) || /^[0-9A-Fa-f:]+$/.test(host) && host.includes(":");
   };
 
+  function cacheProblem() {
+    const { host, port, code } = draft.shared_cache;
+    if (!host.trim()) return null;
+    if (!validHost(host)) return { text: "Cache PC: enter its name or IP address.", input: cacheField.host };
+    if (!validPort(port)) return { text: "Cache PC: port must be a number from 1 to 65535.", input: cacheField.port };
+    if (!/^[A-Za-z0-9]{32}$/.test(code.replace(/[\s-]/g, ""))) {
+      return { text: "Cache PC: enter the 32-character pairing code shown in Companion's settings.", input: cacheField.code };
+    }
+    return null;
+  }
+
   function problem() {
     if (!validAe(draft.local.ae_title)) return { text: "This workstation's AE Title must be 1–16 printable characters." };
     if (!validPort(draft.local.listener_port)) return { text: "Listener port must be a number from 1 to 65535." };
@@ -262,7 +305,7 @@
       ].find(([ok]) => !ok);
       if (check) return { text: check[1], server, input: check[2] };
     }
-    return null;
+    return cacheProblem();
   }
 
   function showProblem(found) {
@@ -271,8 +314,8 @@
       current = found.server.id;
       renderList();
       renderEditor();
-      found.input.focus();
     }
+    found.input?.focus();
   }
 
   byId("local-ae").addEventListener("input", (event) => { draft.local.ae_title = event.target.value; });
@@ -284,7 +327,7 @@
     const server = currentServer();
     if (!server) return;
     const found = problem();
-    if (found && (!found.server || found.server.id === server.id)) {
+    if (found && (found.server ? found.server.id === server.id : !Object.values(cacheField).includes(found.input))) {
       verifyResult.className = "bad";
       verifyResult.textContent = found.text;
       return;
@@ -307,6 +350,22 @@
     }
   });
 
+  byId("cache-verify").addEventListener("click", async () => {
+    const found = draft.shared_cache.host.trim() ? cacheProblem() : { text: "Enter the cache PC's name or IP address." };
+    if (found) { showCacheResult("bad", found.text); return; }
+    const button = byId("cache-verify");
+    button.disabled = true;
+    showCacheResult("", "Contacting the cache PC…");
+    try {
+      const result = await api("/api/shared-cache/check", draft.shared_cache);
+      showCacheResult(result.ok ? "good" : "bad", result.message);
+    } catch (error) {
+      showCacheResult("bad", error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     message.textContent = "";
@@ -318,6 +377,7 @@
       saved = await api("/api/settings", {
         local: { ae_title: draft.local.ae_title.trim(), listener_port: draft.local.listener_port },
         servers: draft.servers,
+        shared_cache: draft.shared_cache,
         selected: current || draft.selected,
       });
       try { localStorage.setItem(STORAGE_KEY, current || saved.selected); } catch { /* ignore */ }

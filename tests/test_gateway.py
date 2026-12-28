@@ -222,7 +222,7 @@ class GatewayTests(unittest.TestCase):
         entries = [{"study": study, "cache": first["cache"]}]
         STUDIES[study] += [instance(study, 1, n) for n in range(4, 7)]
         result = json.loads(self.call("/api/downloads/refresh", {"entries": entries}))
-        self.assertEqual(result, {"warnings": []})
+        self.assertEqual(result, {"warnings": [], "replacements": []})
         self.assertEqual(self.images(study, first["cache"]), 6)
 
     def test_progressive_open_serves_every_image(self):

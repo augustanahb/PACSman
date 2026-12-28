@@ -1,0 +1,386 @@
+"""Two simulated PCs: Companion caches and shares synthetic studies, and PACSman on the other PC opens them."""
+import http.client
+import json
+import os
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+from datetime import date
+from pathlib import Path
+
+from pydicom.dataset import Dataset
+from pydicom.uid import ExplicitVRLittleEndian
+from pynetdicom import AE, build_context, evt
+from pynetdicom import sop_class as sop
+
+from test_gateway import GATEWAY, TOKEN, free_port, instance
+
+sys.path.insert(0, str(GATEWAY.parent))
+COMPANION_DATA = Path(tempfile.mkdtemp())
+ENVIRONMENT = dict(os.environ)
+os.environ.update(PACSMAN_COMPANION="1", PACSMAN_DATA=str(COMPANION_DATA), LOCALAPPDATA=str(COMPANION_DATA),
+                  PACSMAN_GATEWAY_TOKEN="c" * 32, PACSMAN_SESSION_CACHE="")
+import companion  # noqa: E402
+import gateway  # noqa: E402
+import shared_cache  # noqa: E402
+import study_share  # noqa: E402
+
+# The gateway reads these once, on import. The other tests share this process and must not start in Companion mode.
+os.environ.clear()
+os.environ.update(ENVIRONMENT)
+
+ROOT_UID = "1.2.826.0.1.3680043.10.543.8"
+STUDIES = {}
+SENT = []  # Images the PACS sent, as SOP Instance UIDs
+NO_INVENTORY = set()
+MOVE_PORT = []
+
+
+def ct(study, number):
+    ds = instance(study, 1, number)
+    ds.StudyDate = date.today().strftime("%Y%m%d")
+    ds.ImageOrientationPatient, ds.ImagePositionPatient = [1, 0, 0, 0, 1, 0], [0, 0, number]
+    ds.Rows = ds.Columns = 64
+    # A bright 2 x 2 pixel dot on noise. It must arrive exactly as it was sent.
+    pixels = bytearray(os.urandom(64 * 64 * 2))
+    pixels[4096:4100] = b"\xff\x07\xff\x07"
+    ds.PixelData = bytes(pixels)
+    return ds
+
+
+def find(event):
+    request = event.identifier
+    wanted = request.get("StudyInstanceUID")
+    if request.QueryRetrieveLevel == "STUDY":
+        for study, images in STUDIES.items():
+            if (not wanted or wanted == study) and images and request.get("ModalitiesInStudy", "") in ("", "CT"):
+                row = Dataset()
+                row.QueryRetrieveLevel, row.StudyInstanceUID = "STUDY", study
+                row.StudyDate, row.StudyTime, row.PatientID = images[0].StudyDate, "120000", "DEMO"
+                row.NumberOfStudyRelatedInstances = len(images)
+                yield 0xFF00, row
+        return
+    images = STUDIES.get(wanted, [])
+    if request.QueryRetrieveLevel == "SERIES":
+        row = Dataset()
+        row.QueryRetrieveLevel, row.StudyInstanceUID, row.SeriesInstanceUID = "SERIES", wanted, images[0].SeriesInstanceUID
+        row.SeriesNumber, row.NumberOfSeriesRelatedInstances = 1, len(images)
+        yield 0xFF00, row
+        return
+    if wanted in NO_INVENTORY:
+        yield 0xA900, None
+        return
+    for image in images:
+        row = Dataset()
+        row.QueryRetrieveLevel, row.SOPInstanceUID, row.InstanceNumber = "IMAGE", image.SOPInstanceUID, image.InstanceNumber
+        yield 0xFF00, row
+
+
+def selection(event):
+    wanted = event.identifier.get("SOPInstanceUID")
+    wanted = [wanted] if isinstance(wanted, str) else wanted
+    chosen = [ds for ds in STUDIES.get(event.identifier.StudyInstanceUID, []) if not wanted or ds.SOPInstanceUID in wanted]
+    SENT.extend(str(ds.SOPInstanceUID) for ds in chosen)
+    return chosen
+
+
+def get(event):
+    chosen = selection(event)
+    yield len(chosen)
+    for ds in chosen:
+        yield 0xFF00, ds
+
+
+def move(event):
+    yield "127.0.0.1", MOVE_PORT[0], {"contexts": [build_context(sop.CTImageStorage, ExplicitVRLittleEndian)]}
+    yield from get(event)
+
+
+class SharedCacheTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pacs = AE(ae_title="DEMO_PACS")
+        for context in (sop.StudyRootQueryRetrieveInformationModelFind, sop.StudyRootQueryRetrieveInformationModelGet,
+                        sop.StudyRootQueryRetrieveInformationModelMove):
+            pacs.add_supported_context(context)
+        pacs.add_supported_context(sop.CTImageStorage, ExplicitVRLittleEndian, scu_role=False, scp_role=True)
+        cls.pacs_port, cls.share_port = free_port(), free_port()
+        MOVE_PORT.append(free_port())
+        cls.pacs = pacs.start_server(("127.0.0.1", cls.pacs_port), block=False, evt_handlers=[
+            (evt.EVT_C_FIND, find), (evt.EVT_C_GET, get), (evt.EVT_C_MOVE, move)])
+        cls.settings = {**companion.DEFAULTS, "host": "127.0.0.1", "port": cls.pacs_port, "ae_title": "DEMO_PACS",
+                        "local_ae": "CACHE"}
+        cls.share = study_share.StudyShare(gateway, COMPANION_DATA / "share.pem")
+        cls.share.start(cls.share_port, "127.0.0.1")
+        cls.code = study_share.load_identity(cls.share.identity)
+
+        cls.folder = Path(tempfile.mkdtemp())
+        for name in ("data", "session", "temp"):
+            (cls.folder / name).mkdir()
+        server = {"host": "127.0.0.1", "port": cls.pacs_port, "ae_title": "DEMO_PACS", "retrieve": "C-GET"}
+        cls.config = {
+            "local": {"ae_title": "RADIANT", "listener_port": MOVE_PORT[0]},
+            "servers": [{**server, "id": "demo"}, {**server, "id": "move", "retrieve": "C-MOVE"},
+                        {**server, "id": "last", "last_slices_first": True},
+                        {**server, "id": "down", "port": free_port()}],
+            "selected": "demo", "shared_cache": {"host": "127.0.0.1", "port": cls.share_port, "code": cls.code}}
+        (cls.folder / "data" / "pacs.json").write_text(json.dumps(cls.config))
+        temp = str(cls.folder / "temp")
+        environment = dict(os.environ, PACSMAN_DATA=str(cls.folder / "data"), PACSMAN_GATEWAY_TOKEN=TOKEN,
+                           PACSMAN_SESSION_CACHE=str(cls.folder / "session"), PACSMAN_TAURI="1",
+                           LOCALAPPDATA=temp, TMPDIR=temp, TEMP=temp, TMP=temp)
+        cls.gateway = subprocess.Popen([sys.executable, str(GATEWAY)], env=environment, stdout=subprocess.PIPE, text=True)
+        cls.origin = cls.gateway.stdout.readline().split()[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.gateway.terminate()
+        cls.gateway.wait()
+        cls.gateway.stdout.close()
+        cls.share.stop()
+        cls.pacs.shutdown()
+        shutil.rmtree(cls.folder, ignore_errors=True)
+        shutil.rmtree(COMPANION_DATA, ignore_errors=True)
+
+    def setUp(self):
+        STUDIES.clear()
+        self.addCleanup(NO_INVENTORY.clear)
+
+    def call(self, path, body=None):
+        request = urllib.request.Request(self.origin + path, data=json.dumps(body).encode() if body else None, headers={
+            "X-PACSman-Session": TOKEN, "Origin": "https://tauri.localhost", "Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read()
+
+    def sync(self):
+        statuses = []
+        companion.reconcile(gateway, self.settings, lambda: False, statuses.append)
+        return statuses[-1]
+
+    def cache_study(self, number, images=20):
+        study = f"{ROOT_UID}.{number}"
+        STUDIES[study] = [ct(study, n) for n in range(1, images + 1)]
+        self.sync()
+        SENT.clear()
+        return study
+
+    def open(self, study, server="demo"):
+        output = self.call("/api/retrieve", {"server": server, "temporary": True, "progressive": True,
+                                             "studies": [{"study": study, "patient": "DEMO"}]})
+        events = [json.loads(line) for line in output.splitlines()]
+        final = [event for event in events if "instances" in event or "error" in event][-1]
+        return final, events
+
+    def check_pixels(self, study, cache):
+        for ds in STUDIES[study]:
+            data = self.call(f"/dicomweb/cache/{cache}/studies/{study}/series/{ds.SeriesInstanceUID}"
+                             f"/instances/{ds.SOPInstanceUID}/file")
+            self.assertTrue(data.endswith(ds.PixelData))
+
+    def test_cached_study_comes_from_the_cache_pc(self):
+        study = self.cache_study(1)
+        final, events = self.open(study)
+        self.assertEqual((final.get("instances"), SENT), (20, []), final)
+        self.assertTrue(any(event.get("source") == "cache" for event in events))
+        self.check_pixels(study, final["cache"])
+        progress = json.loads(self.call(f"/dicomweb/cache/{final['cache']}/studies/{study}/progress?offset=0"))
+        self.assertEqual((len(progress["items"]), progress["error"], progress["total"]), (20, None, 20))
+
+    def test_missing_images_come_from_the_pacs(self):
+        for number, server in ((2, "demo"), (3, "move")):
+            with self.subTest(server=server):
+                study = self.cache_study(number)
+                STUDIES[study] += [ct(study, n) for n in range(21, 41)]
+                final, _ = self.open(study, server)
+                self.assertEqual(final.get("instances"), 40, final)
+                self.assertEqual(sorted(SENT), sorted(str(ds.SOPInstanceUID) for ds in STUDIES[study][20:]))
+                self.check_pixels(study, final["cache"])
+
+    def test_missing_images_come_with_the_whole_study_if_the_pacs_cannot_list_them(self):
+        study = self.cache_study(4)
+        STUDIES[study].append(ct(study, 21))
+        NO_INVENTORY.add(study)
+        final, _ = self.open(study)
+        self.assertEqual((final.get("instances"), len(SENT)), (21, 21), final)
+        self.check_pixels(study, final["cache"])
+
+    def test_damaged_or_lost_cache_files_come_from_the_pacs(self):
+        study = self.cache_study(5)
+        paths = sorted(self.share.directory(study).glob("*/*.dcm"))
+        paths[0].write_bytes(b"damaged")
+        listing = self.share.listing
+        self.share.listing = lambda folder: listing(folder) + ["0" * 16 + "/" + "0" * 16 + ".dcm"]
+        self.addCleanup(self.share.__dict__.pop, "listing")
+        final, _ = self.open(study)
+        self.assertEqual((final.get("instances"), len(SENT)), (20, 1), final)
+        self.check_pixels(study, final["cache"])
+
+    def test_other_studies_come_from_the_pacs(self):
+        study = f"{ROOT_UID}.6"
+        STUDIES[study] = [ct(study, n) for n in range(1, 6)]
+        SENT.clear()
+        final, _ = self.open(study)
+        self.assertEqual((final.get("instances"), len(SENT)), (5, 5), final)
+
+    def test_unreachable_pacs_opens_the_copy_with_a_warning(self):
+        study = self.cache_study(7)
+        final, events = self.open(study, "down")
+        self.assertEqual(final.get("instances"), 20, final)
+        self.assertIn("could not ask the PACS", " ".join(event.get("warning", "") for event in events))
+
+    def test_last_slices_arrive_first_when_the_server_asks_for_it(self):
+        study = self.cache_study(8)
+        final, _ = self.open(study, "last")
+        progress = json.loads(self.call(f"/dicomweb/cache/{final['cache']}/studies/{study}/progress?offset=0"))
+        self.assertTrue(progress["reverse"])
+        files = [name for name in self.share.listing(self.share.directory(study))]
+        expected = [f"{gateway.compact_uid(ds.SeriesInstanceUID)}/{gateway.compact_uid(ds.SOPInstanceUID)}.dcm"
+                    for ds in STUDIES[study]]
+        self.assertEqual(files, expected)
+
+    def test_background_download_uses_the_cache_pc(self):
+        study = self.cache_study(9)
+        self.call("/api/download-jobs", {"server": "demo", "studies": [{"study": study, "patient": "DEMO"}]})
+        for _ in range(100):
+            job = next(job for job in json.loads(self.call("/api/download-jobs")) if job["study"] == study)
+            if job["state"] in ("finished", "failed"):
+                break
+            time.sleep(.1)
+        self.assertEqual((job["state"], job["completed"], SENT), ("finished", 20, []), job)
+
+    def test_companion_updates_a_study_cached_during_the_scan(self):
+        study = self.cache_study(10)
+        old = self.share.directory(study)
+        STUDIES[study].append(ct(study, 21))
+        self.sync()
+        self.assertFalse(old.exists())
+        self.assertEqual(gateway.count_objects(self.share.directory(study)), 21)
+        SENT.clear()
+        self.sync()
+        final, _ = self.open(study)
+        self.assertEqual((final.get("instances"), SENT), (21, []), final)
+
+    def test_worklist_replaces_an_incomplete_companion_copy(self):
+        study = self.cache_study(14)
+        copy = self.share.directory(study)
+        key = gateway.stored_study_key(copy)[1]
+        # This PC runs Companion too, and its copy is from before the last images arrived.
+        shutil.copytree(copy, self.folder / "data" / "Companion" / "Studies" / copy.relative_to(gateway.companion_root()))
+        entries = [{"study": study, "cache": key}]
+        self.assertEqual(json.loads(self.call("/api/downloads/refresh", {"entries": entries})),
+                         {"warnings": [], "replacements": []})
+        STUDIES[study].append(ct(study, 21))
+        result = json.loads(self.call("/api/downloads/refresh", {"entries": entries}))
+        self.assertEqual(result["warnings"], [])
+        self.check_pixels(study, result["replacements"][0]["replacement"])
+
+    def test_cache_folder_can_be_changed(self):
+        study = self.cache_study(15)
+        old = gateway.companion_root()
+        keep = old / "notes.txt"
+        keep.write_text("not ours")
+        chosen = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, chosen, True)
+        original = self.settings
+        self.addCleanup(setattr, type(self), "settings", original)
+        updated = companion.choose_folder(gateway, original, str(chosen))
+        type(self).settings = {**original, **updated}
+        self.sync()
+        location = self.share.directory(study)
+        self.assertTrue(location.is_relative_to(chosen / companion.FOLDER_NAME))
+        # Moved, not downloaded again, and nothing else in the old folder was touched.
+        self.assertEqual((SENT, list(old.iterdir())), ([], [keep]))
+        final, _ = self.open(study)
+        self.assertEqual((final.get("instances"), SENT), (20, []), final)
+        self.check_pixels(study, final["cache"])
+
+        # PACSman on the cache PC finds the new folder in Companion's settings.
+        settings = self.folder / "data" / "Companion" / "settings.json"
+        settings.parent.mkdir(exist_ok=True)
+        settings.write_text(json.dumps(updated))
+        self.addCleanup(settings.unlink)
+        listed = [item["study"] for item in json.loads(self.call("/api/companion/studies"))]
+        self.assertIn(study, listed)
+
+        for bad in (str(location), str(chosen / "missing"), "relative"):
+            with self.assertRaises((OSError, ValueError)):
+                companion.choose_folder(gateway, self.settings, bad)
+        back = companion.choose_folder(gateway, self.settings, "")
+        self.assertEqual((back["folder"], back["previous_folders"]), ("", [str(chosen / companion.FOLDER_NAME)]))
+        type(self).settings = {**original, **back}
+        self.sync()
+        self.assertTrue(self.share.directory(study).is_relative_to(old))
+        self.assertFalse((chosen / companion.FOLDER_NAME).exists())
+        self.assertEqual(SENT, [])
+        keep.unlink()
+        type(self).settings = original
+
+    def test_cache_pc_off_falls_back_to_the_pacs(self):
+        study = self.cache_study(11)
+        self.share.stop()
+        try:
+            started = time.monotonic()
+            final, _ = self.open(study)
+            self.assertEqual((final.get("instances"), len(SENT)), (20, 20), final)
+            self.assertLess(time.monotonic() - started, 8)
+        finally:
+            self.share.start(self.share_port, "127.0.0.1")
+            # Saving the settings again forgets the failed connection.
+            saved = json.loads(self.call("/api/settings", self.config))
+        self.assertEqual(saved["shared_cache"]["code"], self.code)
+
+    def test_verify_explains_what_is_wrong(self):
+        self.cache_study(12)
+
+        def check(**changes):
+            return json.loads(self.call("/api/shared-cache/check", {**self.config["shared_cache"], **changes}))
+
+        self.assertTrue(check()["ok"], check())
+        self.assertTrue(check(code=self.code.replace("-", " ").lower())["ok"])
+        first = "B" if self.code[0] != "B" else "C"
+        self.assertIn("refused the pairing code", check(code=first + self.code[1:])["message"])
+        middle = "B" if self.code[25] != "B" else "C"
+        self.assertIn("does not match", check(code=self.code[:25] + middle + self.code[26:])["message"])
+        self.assertIn("Could not reach", check(port=free_port())["message"])
+
+    def test_share_only_answers_paired_reads(self):
+        study = self.cache_study(13)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+
+        def ask(path, headers, method="GET"):
+            connection = http.client.HTTPSConnection("127.0.0.1", self.share_port, timeout=5, context=context)
+            try:
+                connection.request(method, path, headers=headers)
+                return connection.getresponse().status
+            finally:
+                connection.close()
+
+        paired = {"Authorization": "Bearer " + self.code.replace("-", "")[:16]}
+        self.assertEqual(ask(f"/v1/studies/{study}", paired), 200)
+        self.assertEqual(ask(f"/v1/studies/{study}", {}), 403)
+        self.assertEqual(ask(f"/v1/studies/{study}", {"Authorization": "Bearer é".encode()}), 403)
+        self.assertEqual(ask(f"/v1/studies/{study}/../../share.pem", paired), 404)
+        self.assertEqual(ask(f"/v1/studies/{study}", paired, "POST"), 501)
+        # A client that connects and says nothing must not hold up the others.
+        with socket.create_connection(("127.0.0.1", self.share_port)):
+            self.assertEqual(ask("/v1/status", paired), 200)
+
+    def test_new_code_shuts_out_the_old_one(self):
+        path = COMPANION_DATA / "other.pem"
+        old = study_share.load_identity(path)
+        self.assertEqual(study_share.load_identity(path), old)
+        study_share.create_identity(path)
+        new = study_share.load_identity(path)
+        self.assertNotEqual((old[:19], old[-19:]), (new[:19], new[-19:]))
+        self.assertEqual(shared_cache.clean_code(new), new)
+
+
+if __name__ == "__main__":
+    unittest.main()

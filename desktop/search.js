@@ -377,7 +377,9 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
           const progress = activeTransfers.get(event.index);
           if (progress) {
             if (event.phase === "indexing") progress.state = "Finding the last slices…";
-            if (event.phase === "downloading") progress.state = "Downloading";
+            if (event.phase === "downloading") {
+              progress.state = event.source === "cache" ? "Copying from the cache PC" : "Downloading";
+            }
             if (event.phase === "finalizing") progress.state = "Finalizing";
             if (event.total > 0 && !progress.total) progress.total = event.total;
             if (Number.isInteger(event.received_instances)) {
