@@ -6111,23 +6111,40 @@ function start() {
     const noticeActions = notice.querySelector(".update-notice-actions");
     const now = byId("settings-update-now");
     const check = byId("check-update");
+    const noticeNow = byId("update-now");
     let updating = false;
+    let ready = false;
+    function setReady(value) {
+      ready = value;
+      check.hidden = value;
+      now.textContent = noticeNow.textContent = value ? "Relaunch" : "Update now";
+      byId("update-later").textContent = value ? "Later" : "Update later";
+    }
     async function applyUpdate() {
       if (updating) return;
       updating = now.disabled = check.disabled = noticeActions.hidden = true;
-      status.textContent = noticeStatus.textContent = "Downloading update...";
+      status.textContent = noticeStatus.textContent = ready ? "Relaunching..." : "Downloading update...";
       try {
+        if (ready) {
+          // PACSman closes here, so keep the buttons off until it does.
+          await window.pacsmanDesktop.relaunchUpdate();
+          return;
+        }
         await window.pacsmanDesktop.portableUpdate(false);
+        setReady(true);
+        status.textContent = noticeStatus.textContent = "Update ready. Relaunch PACSman to finish. Open studies will close.";
+        notice.hidden = settings.open;
       } catch (error) {
+        // The verified download is kept, so updating again after a failed relaunch is quick.
+        setReady(false);
         status.textContent = noticeStatus.textContent = error.message;
         // Report the failure even if the notice was closed during the download.
         notice.hidden = settings.open;
-      } finally {
-        updating = now.disabled = check.disabled = noticeActions.hidden = false;
       }
+      updating = now.disabled = check.disabled = noticeActions.hidden = false;
     }
     async function checkForUpdate(manual = false) {
-      if (check.disabled || updating) return;
+      if (check.disabled || updating || ready) return;
       check.disabled = true;
       if (manual) status.textContent = "Checking for updates…";
       try {
@@ -6148,7 +6165,7 @@ function start() {
         check.disabled = updating;
       }
     }
-    byId("update-now").onclick = now.onclick = applyUpdate;
+    noticeNow.onclick = now.onclick = applyUpdate;
     byId("update-later").onclick = byId("update-notice-close").onclick = () => { notice.hidden = true; };
     check.onclick = () => checkForUpdate(true);
     void checkForUpdate();

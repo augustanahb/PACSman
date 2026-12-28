@@ -106,7 +106,7 @@ fn signed_manifest<T: serde::de::DeserializeOwned>(client: &reqwest::blocking::C
     serde_json::from_slice(&manifest).map_err(to_message)
 }
 
-pub fn stage(folder: &Path) -> Result<PathBuf, String> {
+fn stage_portable(folder: &Path) -> Result<PathBuf, String> {
     let client = client()?;
     let from = env!("CARGO_PKG_VERSION");
     let prefix = format!("PACSman-from-{from}");
@@ -114,6 +114,11 @@ pub fn stage(folder: &Path) -> Result<PathBuf, String> {
     if manifest.from != from || version(&manifest.to).is_none() || version(&manifest.to) <= version(from)
         || manifest.size == 0 || manifest.size > MAX_EXE {
         return Err("The update does not match this portable build.".into());
+    }
+    let output = folder.join(format!("PACSman-{}-Windows-x64-Portable.exe", manifest.to));
+    // Reuse a verified download that was not applied before PACSman closed.
+    if file_sha256(&output).is_ok_and(|hash| hash == manifest.exe_sha256) {
+        return Ok(output);
     }
     let base = fs::read(std::env::current_exe().map_err(to_message)?).map_err(to_message)?;
     if sha256(&base) != manifest.base_sha256 {
@@ -124,7 +129,6 @@ pub fn stage(folder: &Path) -> Result<PathBuf, String> {
         return Err("The downloaded update did not pass verification.".into());
     }
     fs::create_dir_all(folder).map_err(to_message)?;
-    let output = folder.join(format!("PACSman-{}-Windows-x64-Portable.exe", manifest.to));
     let mut staged = tempfile::NamedTempFile::new_in(folder).map_err(to_message)?;
     apply(&base, &patch, manifest.size, staged.as_file_mut()).map_err(to_message)?;
     staged.as_file_mut().sync_all().map_err(to_message)?;
@@ -192,12 +196,15 @@ fn stage_installer(folder: &Path) -> Result<PathBuf, String> {
     if version(&manifest.version) <= version(env!("CARGO_PKG_VERSION")) {
         return Err("PACSman is already up to date.".into());
     }
+    let path = folder.join(format!("PACSman-{}-Setup.exe", manifest.version));
+    if file_sha256(&path).is_ok_and(|hash| hash == manifest.sha256) {
+        return Ok(path);
+    }
     let installer = download(&client, &format!("{prefix}.exe"), manifest.size)?;
     if installer.len() as u64 != manifest.size || sha256(&installer) != manifest.sha256 {
         return Err("The downloaded installer did not pass verification.".into());
     }
     fs::create_dir_all(folder).map_err(to_message)?;
-    let path = folder.join(format!("PACSman-{}-Setup.exe", manifest.version));
     let mut temporary = tempfile::NamedTempFile::new_in(folder).map_err(to_message)?;
     temporary.write_all(&installer).map_err(to_message)?;
     temporary.as_file().sync_all().map_err(to_message)?;
@@ -205,12 +212,19 @@ fn stage_installer(folder: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn schedule_restart(folder: &Path) -> Result<(), String> {
+/// Download and verify the update without applying it.
+pub fn stage(folder: &Path) -> Result<PathBuf, String> {
+    if installed(&std::env::current_exe().map_err(to_message)?) { stage_installer(folder) } else { stage_portable(folder) }
+}
+
+/// Start the helper that applies a staged update once this process exits.
+pub fn schedule_restart(folder: &Path, update: &Path) -> Result<(), String> {
     let original = std::env::current_exe().map_err(to_message)?;
-    let installed = installed(&original);
-    let update = if installed { stage_installer(folder)? } else { stage(folder)? };
+    if !update.is_file() {
+        return Err("The downloaded update is missing. Update again.".into());
+    }
     // Probe the target directory before closing the viewer.
-    if !installed {
+    if !installed(&original) {
         tempfile::NamedTempFile::new_in(original.parent().ok_or("The portable EXE folder is unavailable.")?)
             .map_err(|error| format!("Cannot replace the portable EXE in this folder. {error}"))?;
     }
@@ -220,7 +234,7 @@ pub fn schedule_restart(folder: &Path) -> Result<(), String> {
     fs::copy(&original, staged.path()).map_err(to_message)?;
     staged.persist(&helper).map_err(to_message)?;
     Command::new(helper).arg("--pacsman-apply-update").arg(std::process::id().to_string())
-        .arg(&original).arg(&update).spawn().map_err(to_message)?;
+        .arg(&original).arg(update).spawn().map_err(to_message)?;
     Ok(())
 }
 
