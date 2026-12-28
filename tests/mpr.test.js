@@ -253,6 +253,31 @@ test("the processor draws a rotated view when the graphics chip is not ready, no
   assert.strictEqual(reads, 3);
 });
 
+test("the first and last slices of a rotated layout are drawn at any slice spacing", () => {
+  const cols = 6, rows = 5, axis = [0, 0, 1];
+  let overshoots = 0;
+  for (const dz of [0.6, 0.625, 0.7, 1, 1.25, 3]) {
+    for (let depth = 50; depth < 130; depth++) {
+      if ((depth - 1) * dz / dz > depth - 1) overshoots++;
+      const slices = Array.from({ length: depth }, (_, z) => ({ pixels: new Int16Array(cols * rows).fill(z + 1), slope: 1, intercept: 0 }));
+      const source = { slices, depth, min: 0, max: depth, reference: {}, geometry: { cols, rows, spacing: [1, 1], axes: [1, 0, 0, 0, 1, 0], dz } };
+      for (const z of [0, depth - 1]) {
+        const frame = context.makeObliqueMpr(source, { x: 2, y: 2, z });
+        for (const plane of ["coronal", "sagittal"]) {
+          for (const key of ["h", "v", "n"]) frame.views[plane][key] = context.rotateMprVector(frame.views[plane][key], axis, 0.3);
+        }
+        const image = context.obliqueMprImage(source, frame, "axial", 1);
+        const expected = Math.round((z + 1) / image.slope);
+        assert.ok(image.getPixelData().every(value => value === expected), `spacing ${dz}, slice ${z + 1} of ${depth}`);
+        // The coronal image's row through the crosshair is that same slice.
+        const coronal = context.obliqueMprImage(source, frame, "coronal", 1);
+        assert.strictEqual(coronal.getPixelData()[(depth - 1 - z) * cols + 2], expected);
+      }
+    }
+  }
+  assert.ok(overshoots > 0);
+});
+
 test("drawing a rotated slab in steps gives the same pixels as drawing it at once", () => {
   const source = volume([1, 0, 0, 0, 1, 0]);
   const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
