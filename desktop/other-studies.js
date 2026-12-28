@@ -10,7 +10,10 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
   let opened = new Set();
   let entries = [];
   let revision = 0;
-  let busy = false;
+  let running;
+  const waiting = [];
+  // Changes when the viewer is closed or shows something else, so that a late study is not added to it.
+  let session = 0;
   const sliceCounts = new Intl.NumberFormat();
 
   async function jsonRequest(url, options) {
@@ -33,23 +36,50 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
     else void run(action, selected);
   });
 
+  // Like Search, retrieves one selection at a time and keeps the others in line.
   async function run(action, entry, options) {
-    if (!entry || busy) return;
-    busy = true;
-    const { study, patient, server } = entry;
-    const progress = { message: entry.title, patient: entry.name, detail: entry.date, state: "Opening" };
+    if (!entry) return;
+    if (action === "download") {
+      await download(entry);
+      return;
+    }
+    // A study that was still loading when the viewer was closed can be asked for again.
+    const repeated = [running, ...waiting].some(task =>
+      task?.action === action && task.entry.study === entry.study && task.session === session);
+    if (repeated && action !== "export") return;
+    waiting.push({ action, entry, options, session });
+    paint();
+    if (running) return;
+    while ((running = waiting.shift())) {
+      paint();
+      await retrieve(running);
+    }
+    paint();
+  }
+
+  async function download({ study, patient, server, title, name, date }) {
     try {
-      if (action === "download") {
-        await jsonRequest("/api/download-jobs", post({ server, studies: [{
-          study, patient, name: entry.title, patient_name: entry.name, date: entry.date,
-        }] }));
-        void monitorDownloads();
-        onStatus("Study queued for download.");
-        return;
-      }
+      await jsonRequest("/api/download-jobs", post({ server, studies: [{
+        study, patient, name: title, patient_name: name, date,
+      }] }));
+      void monitorDownloads();
+      onStatus("Study queued for download.");
+    } catch (error) {
+      onStatus(error.message);
+    }
+  }
+
+  async function retrieve({ action, entry, options, session: requested }) {
+    const { study, patient, server } = entry;
+    const progress = { message: entry.title, patient: entry.name, detail: entry.date, state: "Opening",
+      total: entry.instances > 0 ? entry.instances : undefined };
+    const progressive = Boolean(desktop.progressivePacs) && action !== "export";
+    const unwanted = () => action === "add" && session !== requested;
+    let previewOpened = false;
+    try {
       onStatus("Opening study…");
       showTransfer(progress);
-      const response = await desktop.request("/api/retrieve", post({ server, temporary: true, studies: [{ study, patient }] }));
+      const response = await desktop.request("/api/retrieve", post({ server, temporary: true, progressive, studies: [{ study, patient }] }));
       if (!response.ok) throw Error((await response.json()).error || "Could not retrieve the study.");
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffered = "", result, finished = false, failure;
@@ -62,11 +92,20 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
           for (const line of lines) {
             if (!line) continue;
             const event = JSON.parse(line);
-            if (event.started) progress.state = "Downloading";
+            if (event.preview && !previewOpened && !unwanted()) {
+              // The viewer follows the transfer from here and shows each image as it arrives.
+              await desktop.openCachedStudies(event.preview, action, true);
+              previewOpened = true;
+              onStatus("");
+            }
+            if (event.started) progress.state = "Contacting PACS…";
+            if (event.phase === "indexing") progress.state = "Finding the last slices…";
+            if (event.phase === "downloading") progress.state = "Downloading";
+            if (event.phase === "finalizing") progress.state = "Finalizing";
             if (event.phase === "cached") progress.state = "Opening cached study";
             if (Number.isInteger(event.completed)) progress.completed = event.completed;
             if (Number.isInteger(event.received_instances)) progress.completed = event.received_instances;
-            if (event.total > 0) progress.total = event.total;
+            if (event.total > 0 && !progress.total) progress.total = event.total;
             if (Number.isInteger(event.instances) && event.cache) result = event;
             if (event.error) failure = event.error;
             if (event.warning) window.alert(event.warning);
@@ -84,15 +123,14 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
       const ready = [{ study, cache: result.cache }];
       if (action === "export") {
         onStatus(exportStatus(await desktop.exportStudies(ready, options.zip, options.format), options.format));
-      } else {
+      } else if (!previewOpened && !unwanted()) {
         await desktop.openCachedStudies(ready, action);
         onStatus("");
       }
     } catch (error) {
-      if (action !== "download") showTransfer({ ...progress, state: "Failed", finished: true });
-      onStatus(error.message);
-    } finally {
-      busy = false;
+      showTransfer({ ...progress, state: "Failed", finished: true });
+      // Once a study is on screen, the viewer reports what is missing and offers to retry.
+      if (!previewOpened) onStatus(error.message);
     }
   }
 
@@ -135,10 +173,13 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
         }
       };
       button.append(caption);
-      if (Number.isSafeInteger(entry.instances) && entry.instances > 0) {
+      const state = running?.entry.study === entry.study ? "Loading…"
+        : waiting.some(task => task.entry.study === entry.study) ? "Queued" : "";
+      if (state || (Number.isSafeInteger(entry.instances) && entry.instances > 0)) {
         const count = document.createElement("small");
         count.className = "other-study-count";
-        count.textContent = sliceCounts.format(entry.instances) + (entry.instances === 1 ? " slice" : " slices");
+        count.textContent = state ||
+          sliceCounts.format(entry.instances) + (entry.instances === 1 ? " slice" : " slices");
         button.append(count);
       }
       row.append(button);
@@ -149,6 +190,10 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
 
   async function show(id, studyIds, studyModalities = []) {
     opened = new Set(studyIds);
+    if (!id) {
+      session++;
+      waiting.splice(0, waiting.length, ...waiting.filter(({ action }) => action !== "add"));
+    }
     const requested = [...new Set(studyModalities.filter(modality => /^[A-Z0-9_]{1,16}$/.test(modality)))].sort();
     if (id === patientId && requested.join(",") === modalities.join(",")) {
       paint();

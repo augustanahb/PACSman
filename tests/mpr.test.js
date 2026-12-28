@@ -394,3 +394,6 @@ test("a series opens at the level of the image it replaces", () => {
   assert.strictEqual(match(stack(range(100, 1), { frame: "" }), stack([50], { frame: "" })[0]), undefined, "no frame");
   assert.strictEqual(context.matchingSliceIndex(stack(range(100, 1)), undefined), undefined, "nothing on screen yet");
 });
+
+// The GitHub check runs this file, so the slice reader's tests run with it.
+require("./slice-reader.test.js");

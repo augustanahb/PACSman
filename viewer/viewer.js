@@ -71,58 +71,10 @@ function start() {
   const archiveIds = new WeakMap();
   const releaseArchiveId = new FinalizationRegistry(id => archivedItems.delete(id));
 
-  function pixelRange(values) {
-    let min = values[0], max = min;
-    for (let i = 1; i < values.length; i++) {
-      const value = values[i];
-      if (value < min) min = value;
-      else if (value > max) max = value;
-    }
-    return [min, max];
-  }
-
   function nativeMonochromeImage(data, imageId) {
-    const syntax = data?.string("x00020010");
-    if (syntax !== "1.2.840.10008.1.2" && syntax !== "1.2.840.10008.1.2.1") return;
-    const photometric = data.string("x00280004");
-    const rows = data.uint16("x00280010");
-    const columns = data.uint16("x00280011");
-    const allocated = data.uint16("x00280100");
-    const stored = data.uint16("x00280101");
-    const representation = data.uint16("x00280103");
-    const pixels = data.elements.x7fe00010;
-    const count = rows * columns;
-    const byteCount = count * allocated / 8;
-    if ((photometric !== "MONOCHROME1" && photometric !== "MONOCHROME2") ||
-        data.uint16("x00280002") !== 1 || (data.intString("x00280008") ?? 1) !== 1 ||
-        (allocated !== 8 && allocated !== 16) || !(stored > 0 && stored <= allocated) ||
-        data.uint16("x00280102") !== stored - 1 || (representation !== 0 && representation !== 1) ||
-        !pixels || pixels.encapsulatedPixelData || !Number.isSafeInteger(count) || count <= 0 ||
-        (pixels.length !== byteCount && pixels.length !== byteCount + (byteCount % 2)) ||
-        pixels.dataOffset + pixels.length > data.byteArray.byteLength ||
-        data.elements.x00283000 || data.elements.x00283010 ||
-        !["", "LINEAR"].includes(data.string("x00281056") ?? "")) return;
-    const signed = representation === 1;
-    const offset = data.byteArray.byteOffset + pixels.dataOffset;
-    const PixelArray = allocated === 8 ? (signed ? Int8Array : Uint8Array) : signed ? Int16Array : Uint16Array;
-    // Read the samples where they lie in the file. A copy would double the memory of every slice.
-    let values = offset % PixelArray.BYTES_PER_ELEMENT ? undefined
-      : new PixelArray(data.byteArray.buffer, offset, count);
-    let min = Infinity, max = -Infinity;
-    if (values) [min, max] = pixelRange(values);
-    const lowest = signed ? -(2 ** (stored - 1)) : 0;
-    const highest = 2 ** (signed ? stored - 1 : stored) - 1;
-    if (!values || min < lowest || max > highest) {
-      // Unaligned samples, or other data in the unused high bits.
-      const raw = new DataView(data.byteArray.buffer, offset, byteCount);
-      const unused = 32 - stored;
-      values = new PixelArray(count);
-      for (let i = 0; i < count; i++) {
-        const sample = allocated === 8 ? raw.getUint8(i) : raw.getUint16(i * 2, true);
-        values[i] = signed ? sample << unused >> unused : sample << unused >>> unused;
-      }
-      [min, max] = pixelRange(values);
-    }
+    const found = sliceReader.samples(data);
+    if (!found) return;
+    const { values, min, max, rows, columns, photometric } = found;
     const slope = data.floatString("x00281053") || 1;
     const intercept = data.floatString("x00281052") || 0;
     const center = data.floatString("x00281050");
@@ -1396,6 +1348,7 @@ function start() {
   }
 
   let cachedOpen;
+  let openingSession = 0; // Changes when the viewer is closed or opens another study instead.
   function cancelCachedOpen() {
     cachedOpen?.abort();
     cachedOpen = undefined;
@@ -1430,10 +1383,14 @@ function start() {
     }
   }
 
+  function studiesOnScreen() {
+    return new Set(groups.map(items => value(items[0], "0020000D")));
+  }
+
   async function displayCachedStudies(entries, append, signal) {
     const loaded = [];
     const imageItems = [];
-    const existing = new Set(append ? groups.map(items => value(items[0], "0020000D")) : []);
+    const existing = append ? studiesOnScreen() : new Set();
     const seen = new Set(existing);
     const requests = [];
     for (const { study, cache } of entries) {
@@ -1463,7 +1420,10 @@ function start() {
         clearViewer();
         updateLayoutChoice();
       }
-      displaySeries(imageItems, loaded, { append: append && existing.size > 0, compare: false });
+      // Studies already on screen stay above the new ones, also while one of them is still arriving.
+      const order = append ? [...studiesOnScreen(), ...loaded] : loaded;
+      if (append) pacsTransfer?.order.push(...loaded);
+      displaySeries(imageItems, order, { append: append && groups.length > 0, compare: false });
     }
     return loaded.length;
   }
@@ -1576,19 +1536,35 @@ function start() {
   }
 
   async function browsePacsTransfer(entries, append, retry = false) {
-    const transfer = {};
+    if (append && pacsTransfer) {
+      // Another study is still arriving. Follow both, or the first one would stay incomplete.
+      const known = new Set([...studiesOnScreen(), ...pacsTransfer.states.map(state => state.study)]);
+      for (const entry of entries) {
+        if (known.has(entry.study)) continue;
+        pacsTransfer.order.push(entry.study);
+        pacsTransfer.states.push({ ...entry, offset: 0, finished: false });
+        pacsLoadingStudies.add(entry.study);
+      }
+      return;
+    }
+    const transfer = { states: [],
+      order: [...new Set([...(append ? studiesOnScreen() : []), ...entries.map(entry => entry.study)])] };
     pacsTransfer = transfer;
     pacsLoadingStudies.clear();
     seriesArrivals.clear();
     seriesTotals.clear();
     // A retry adds the missing images to the study already on screen.
-    const existing = new Set(append && !retry ? groups.map(items => value(items[0], "0020000D")) : []);
-    const states = entries.filter(({ study }) => !existing.has(study))
-      .map(entry => ({ ...entry, offset: 0, finished: false }));
+    const existing = append && !retry ? studiesOnScreen() : new Set();
+    const { order, states } = transfer;
+    states.push(...entries.filter(({ study }) => !existing.has(study))
+      .map(entry => ({ ...entry, offset: 0, finished: false })));
     for (const { study } of states) pacsLoadingStudies.add(study);
     let displayed = append && groups.length > 0;
     let transferError;
-    if (!states.length) return;
+    if (!states.length) {
+      pacsTransfer = undefined;
+      return;
+    }
     try {
       while (pacsTransfer === transfer && states.some(state => !state.finished)) {
         const pending = states.filter(state => !state.finished);
@@ -1625,10 +1601,15 @@ function start() {
           }
         }
         updateSeriesProgress(checked);
+        displayed ||= append && groups.length > 0;
+        // A study that is not listed yet appears at once.
+        const listed = studiesOnScreen();
+        const unlisted = [...additions.values()].some(item => !listed.has(value(item, "0020000D")));
         // Adding images rebuilds the series list, so wait for a pause in scrolling, up to 3 seconds.
         // Once everything has arrived MPR can start, so don't wait then.
-        for (const held = performance.now(); displayed && additions.size && states.some(state => !state.finished) &&
-             performance.now() - lastSliceRequest < 400 && performance.now() - held < 3000;) {
+        const followed = states.length;
+        for (const held = performance.now(); displayed && !unlisted && additions.size &&
+             states.length === followed && states.some(state => !state.finished) && performance.now() - lastSliceRequest < 400 && performance.now() - held < 3000;) {
           await new Promise(resolve => setTimeout(resolve, 100));
           if (pacsTransfer !== transfer) return;
         }
@@ -1638,12 +1619,12 @@ function start() {
           openedLocalStudies.clear();
           clearViewer(transfer);
           updateLayoutChoice();
-          displaySeries([...additions.values()], entries.map(entry => entry.study), { compare: false });
+          displaySeries([...additions.values()], order, { compare: false });
           displayed = true;
         } else if (additions.size && series.value === "" && !gridLayout && !stackItems.length) {
           // A scout often arrives first, on its own. It is hidden, so nothing could be opened then.
           const items = new Map([...additions, ...groups.flat().map(item => [value(item, "00080018"), item])]);
-          displaySeries([...items.values()], entries.map(entry => entry.study), { compare: false });
+          displaySeries([...items.values()], order, { compare: false });
         } else if (displayed && (additions.size || settled)) {
           const selected = series.value === "" ? -1 : Number(series.value);
           const active = groups[selected];
@@ -1659,7 +1640,7 @@ function start() {
             .filter(state => state.group != null && state.view === "axial")
             .map(state => ({ state, group: groups[state.group],
               saved: { views: { axial: saveView(state.surface, state.index, state.items[state.index]) } } })) : [];
-          displaySeries([...all, ...additions.values()], entries.map(entry => entry.study),
+          displaySeries([...all, ...additions.values()], order,
             { append: true, reconcile: true, completedThumbnails: thumbnails });
           for (const { state, group, saved } of paneSnapshots) {
             if (groups[state.group] !== group) assignGridSeries(state, state.group, true, saved, true);
@@ -1790,30 +1771,52 @@ function start() {
   window.pacsmanDesktop?.onRisStatus?.(showRisStatus)?.catch(console.error);
 
   window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
-    cancelCachedOpen();
-    if (progressive) {
-      try { await browsePacsTransfer(entries, append); }
-      catch (error) { imageStatus.textContent = error.message; }
-      return;
+    const session = append ? openingSession : ++openingSession;
+    if (append) {
+      // Let a study that is being indexed get on screen first. Closing the viewer cancels both.
+      while (cachedOpen) await cachedOpen.settled;
+      if (session !== openingSession) return;
+    } else {
+      cancelCachedOpen();
+      // This study replaces what is on screen, so nothing may be added to that anymore.
+      otherStudies?.show("", []);
     }
+    try {
+      if (progressive) await browsePacsTransfer(entries, append);
+      else await openCached(entries, append);
+    } catch (error) {
+      imageStatus.textContent = error.message;
+    }
+    // If nothing could be opened, the previous study is still on screen.
+    if (!append && session === openingSession && studyMetadata) showPatientDetails(studyMetadata);
+  });
+
+  async function openCached(entries, append) {
     const controller = new AbortController();
     cachedOpen = controller;
+    let settle;
+    controller.settled = new Promise(resolve => { settle = resolve; });
     setLoading("cached-study", entries.length === 1 ? "Opening downloaded study…" : `Opening ${entries.length} downloaded studies…`);
     try {
-      pacsTransfer = undefined;
-      pacsLoadingStudies.clear();
+      // Adding a study leaves the ones that are still arriving alone.
+      if (!append) {
+        pacsTransfer = undefined;
+        pacsLoadingStudies.clear();
+      }
       if (!await displayCachedStudies(entries, append, controller.signal) && !append && !controller.signal.aborted) {
         imageStatus.textContent = "No supported images in the selected studies.";
       }
     } catch (error) {
-      if (!controller.signal.aborted) imageStatus.textContent = error.message;
+      if (!controller.signal.aborted) throw error;
     } finally {
       if (cachedOpen === controller) cancelCachedOpen();
+      settle();
     }
-  });
+  }
 
   byId("close-study").onclick = () => {
     if (importing) return;
+    openingSession++;
     cancelCachedOpen();
     openedLocalStudies.clear();
     gridLayout = "";
@@ -5336,15 +5339,12 @@ function start() {
     return null;
   }
 
-  function drawCrosshair(context, surface, width, height) {
-    const center = crosshairCanvasPoint(surface);
-    if (!center) return;
-    const { x, y } = center;
+  function drawCrosshair(context, { x, y }, guides, width, height) {
     const radius = Math.hypot(width, height) * 2;
     const colors = { axial: "#df7586", coronal: "#71c993", sagittal: "#76ade7" };
     context.save();
     context.lineWidth = 1;
-    for (const { other, direction: [dx, dy] } of crosshairLines(surface, center)) {
+    for (const { other, direction: [dx, dy] } of guides) {
       context.fillStyle = context.strokeStyle = colors[other];
       context.beginPath();
       context.moveTo(x - dx * radius, y - dy * radius);
@@ -5635,20 +5635,21 @@ function start() {
     updateControls(!!core.getImage(activeSurface));
   };
 
-  function drawViewportScale(context, surface, width, height) {
-    if (width < 100 || height < 115 || !surface.classList.contains("has-image")) return;
-    const image = core.getEnabledElements().find(entry => entry.element === surface)?.image;
+  function viewportScale(surface) {
+    if (!surface.classList.contains("has-image")) return;
+    const image = shownImage(surface);
     if (!image) return;
     const grid = gridPanes.get(surface.id);
     const resliced = grid ? comparison?.byPane.get(grid)?.oblique : oblique;
     const spacing = resliced ? [image.rowPixelSpacing, image.columnPixelSpacing] : spacingFor(surface);
     if (!spacing || spacing.length !== 2 || !spacing.every(value => Number.isFinite(value) && value > 0)) return;
-    const rect = surface.getBoundingClientRect();
-    const x = rect.left + window.scrollX, y = rect.top + window.scrollY;
-    const a = core.pageToPixel(surface, x, y);
-    const b = core.pageToPixel(surface, x, y + 100);
-    const mmPerPixel = Math.hypot((b.x - a.x) * spacing[1], (b.y - a.y) * spacing[0]) / 100;
-    if (!Number.isFinite(mmPerPixel) || mmPerPixel <= 0) return;
+    const a = core.canvasToPixel(surface, { x: 0, y: 0 });
+    const b = core.canvasToPixel(surface, { x: 0, y: 100 });
+    return Math.hypot((b.x - a.x) * spacing[1], (b.y - a.y) * spacing[0]) / 100;
+  }
+
+  function drawViewportScale(context, mmPerPixel, width, height) {
+    if (width < 100 || height < 115 || !Number.isFinite(mmPerPixel) || mmPerPixel <= 0) return;
     const maxLength = height * .48 * mmPerPixel;
     const cm = [.1, .2, .3, .5, 1, 2, 3, 5, 10, 15, 20, 30, 50, 100, 150, 200]
       .findLast(length => length * 10 <= maxLength);
@@ -5691,26 +5692,50 @@ function start() {
     context.restore();
   }
 
+  // What an overlay without measurements shows. Scrolling usually changes none of it, so it is not drawn again.
+  const overlayStates = new WeakMap();
+  const drawnScales = new WeakMap();
+  // Pane sizes from the last layout change. Measuring a pane makes the browser lay out the page again.
+  const paneSizes = new WeakMap();
+
   function drawMeasurements(surface) {
     const overlay = surface.closest(".pane").querySelector(".measurement");
-    const { clientWidth: width, clientHeight: height } = surface;
+    const { width, height } = paneSizes.get(surface) ?? { width: surface.clientWidth, height: surface.clientHeight };
+    const pending = pendingDraws.has(surface);
+    const key = measureKey(surface);
+    const lines = measurements.get(key) || [];
+    const draft = dragging?.surface === surface && dragging.measure;
+    const labels = [];
+    if (pending) measurementLabels.delete(surface);
+    else measurementLabels.set(surface, { key, labels });
+    const center = crosshairCanvasPoint(surface);
+    const guides = center && crosshairLines(surface, center);
+    const mmPerPixel = viewportScale(surface);
+    const measured = !pending && (draft || lines.length);
+    const state = measured || comparison?.byPane.has(gridPanes.get(surface.id)) ? undefined
+      : JSON.stringify([width, height, mmPerPixel, center && [center.x, center.y], guides, !!volume]);
+    if (state && state === overlayStates.get(overlay)) return;
+    overlayStates.set(overlay, state);
     if (overlay.width !== width) overlay.width = width;
     if (overlay.height !== height) overlay.height = height;
     const context = overlay.getContext("2d");
     context.clearRect(0, 0, width, height);
-    drawCrosshair(context, surface, width, height);
+    if (center) drawCrosshair(context, center, guides, width, height);
     drawComparisonReference(context, surface, width, height);
-    drawViewportScale(context, surface, width, height);
-    if (pendingDraws.has(surface)) {
-      measurementLabels.delete(surface);
-      return;
+    // The crosshair moves with every slice of another pane, but the scale stays, so it is kept as a picture.
+    const scaleKey = [width, height, mmPerPixel].join();
+    let scale = drawnScales.get(overlay);
+    if (scale?.key !== scaleKey) {
+      scale = { key: scaleKey, canvas: scale?.canvas ?? document.createElement("canvas") };
+      scale.canvas.width = Math.min(width, 120);
+      scale.canvas.height = height;
+      const picture = scale.canvas.getContext("2d");
+      picture.translate(scale.canvas.width - width, 0);
+      drawViewportScale(picture, mmPerPixel, width, height);
+      drawnScales.set(overlay, scale);
     }
-    const key = measureKey(surface);
-    const lines = measurements.get(key) || [];
-    const labels = [];
-    measurementLabels.set(surface, { key, labels });
-    const draft = dragging?.surface === surface && dragging.measure;
-    if (!draft && !lines.length) return;
+    if (width && height) context.drawImage(scale.canvas, width - scale.canvas.width, 0);
+    if (!measured) return;
     const green = "#64d971";
     context.lineWidth = 2;
     context.font = "bold 13px system-ui";
@@ -6489,6 +6514,12 @@ function start() {
       updateDisplayReadout(surface);
       if (profile) recordPerformance("render-callback", { pane: surface.id, durationMs: ms(performance.now() - started) });
     });
+    // Windows can take a canvas back, for example after sleep. It returns empty.
+    pane.querySelector(".measurement").addEventListener("contextrestored", event => {
+      overlayStates.delete(event.target);
+      drawnScales.delete(event.target);
+      drawMeasurements(surface);
+    });
     const grid = gridPanes.get(surface.id);
     pane.addEventListener("dragover", event => {
       if (!acceptsSeries(event)) return;
@@ -6804,6 +6835,7 @@ function start() {
     surface.addEventListener("pointerleave", () => surface.classList.remove("crosshair-handle"));
     new ResizeObserver(() => {
       if (dropZone.hasAttribute("data-pane-expanded") && !surface.clientWidth) return;
+      paneSizes.set(surface, { width: surface.clientWidth, height: surface.clientHeight });
       if (core.getEnabledElements().some(entry => entry.element === surface)) core.resize(surface);
       drawMeasurements(surface);
     }).observe(surface);

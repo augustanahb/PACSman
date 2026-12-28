@@ -2340,7 +2340,7 @@ class Handler(BaseHTTPRequestHandler):
         if name in {"viewer/viewer-preferences.js", "desktop/pacs-settings.js", "desktop/downloads.js", "desktop/search.js", "desktop/study-table.js", "desktop/export-dialog.js"}:
             kind = "text/javascript"
         elif name in {"viewer/viewer.js", "viewer/viewer-performance.js", "viewer/slice-renderer.js", "viewer/reference.js", "viewer/local-import.js",
-                      "viewer/mpr.js", "viewer/mpr-threads.js", "viewer/volume-renderer.js", "viewer/registration-worker.js", "viewer/dicom-header-worker.js",
+                      "viewer/mpr.js", "viewer/mpr-gpu.js", "viewer/mpr-threads.js", "viewer/slice-reader.js", "viewer/volume-renderer.js", "viewer/registration-worker.js", "viewer/dicom-header-worker.js",
                       "vendor/zip.js", "vendor/core.js", "vendor/loader.js", "vendor/parser.js", "vendor/index.worker.bundle.min.worker.js"}:
             kind = "text/javascript"
         elif name in {"index.html", "desktop/downloads.html", "desktop/search.html"}:
