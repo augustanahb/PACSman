@@ -1034,6 +1034,35 @@ function start() {
     importFiles(droppedFiles(event.dataTransfer), true);
   });
 
+  // Windows starts PACSman once for every selected file, so wait until no more arrive.
+  let openedFilesTimer;
+  function openFilesFromWindows() {
+    clearTimeout(openedFilesTimer);
+    openedFilesTimer = setTimeout(() => {
+      if (importing) openFilesFromWindows();
+      else takeOpenedFiles().catch(error => { importStatus.textContent = "Could not open the file. " + error.message; });
+    }, 500);
+  }
+  async function takeOpenedFiles() {
+    const opened = await window.pacsmanDesktop.takeOpenedFiles();
+    if (!opened.length) return;
+    const usable = opened.filter(file => file.dicom);
+    const refused = opened.filter(file => !file.dicom).map(file =>
+      file.name + (file.dicom === null ? " could not be read." : " is not a DICOM file.")).slice(0, 3);
+    if (!usable.length) {
+      importStatus.textContent = refused.join(" ");
+      return;
+    }
+    let unreadable = 0;
+    await importFiles(readOpenedFiles(usable, window.pacsmanDesktop, () => { unreadable++; }), true);
+    if (unreadable) {
+      refused.push(unreadable + (unreadable === 1 ? " other file" : " other files") +
+        " in the folder could not be read. The study may be incomplete.");
+    }
+    if (refused.length) importStatus.textContent += " " + refused.join(" ");
+  }
+  window.pacsmanDesktop?.onOpenedFiles?.(openFilesFromWindows).catch(console.error);
+
   const seriesDateFormat = new Intl.DateTimeFormat("en-US", {
     month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
   });
@@ -6203,6 +6232,10 @@ function start() {
     chooseDownloadLocation.onclick = () => updateDownloadLocation("choose");
     resetDownloadLocation.onclick = () => updateDownloadLocation("reset");
   }
+  window.pacsmanDesktop?.defaultApp?.().then(registered => {
+    byId("default-app").hidden = !registered;
+    byId("choose-default-app").onclick = () => window.pacsmanDesktop.defaultApp(true).catch(showSettingsError);
+  }).catch(console.error);
   window.pacsmanDesktop?.risExtension?.().then(folder => {
     if (!folder) return;
     settingsSection("ris").hidden = false;
