@@ -20,11 +20,15 @@ APP = "PACSman Companion"
 APP_DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PACSman" / "Companion"
 SETTINGS = APP_DATA / "settings.json"
 UPDATE_INTERVAL_MS = 3 * 60 * 60 * 1000
+FIRST_UPDATE_MS = 60 * 1000
+FAILED_UPDATE_MS = 24 * 60 * 60 * 1000
+SHARE_QUIET_SECONDS = 60
 STARTUP_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 COUNTS = (50, 100, 200, 500, 1000)
 MIB = 1024 ** 2
 DEFAULTS = {
-    "automatically_update": False,
+    # Replaces "automatically_update", which was off by default and is saved as off on PCs that never chose it.
+    "auto_update": True,
     "count": 200, "storage": 50, "interval": 15, "speed": 0, "host": "",
     "port": 104, "ae_title": "", "local_ae": "", "listener_port": 11113,
     "retrieve": "C-GET", "model": "study", "share": False, "share_port": 11114,
@@ -156,7 +160,8 @@ def tree_bytes(directory):
     return sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
 
 
-def reconcile(gateway, settings, interrupted, status, *, next_check=None):
+def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausing=lambda: False):
+    """Bring the cache up to date. Interrupting drops the current downloads, and pausing lets them finish first."""
     server = gateway.clean_server(settings)
     gateway.CONFIG = {
         "local": {"ae_title": gateway.ae_title(settings["local_ae"], "Local AE"),
@@ -175,10 +180,10 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
             shutil.rmtree(stage)
     for folder in settings["previous_folders"]:
         try:
-            move_studies(gateway, Path(folder), base, interrupted, status)
+            move_studies(gateway, Path(folder), base, lambda: interrupted() or pausing(), status)
         except OSError as error:
             raise OSError(f"Could not move cached studies to the new folder: {error}") from error
-        if interrupted():
+        if interrupted() or pausing():
             return
     cached = {}
     empty = set()
@@ -375,7 +380,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None):
             gateway.start_listener()
         with ThreadPoolExecutor(max_workers=4) as pool:
             for offset in range(0, len(pending), 4):
-                if interrupted() or (offset and next_check is not None and time.monotonic() >= next_check):
+                if interrupted() or pausing() or (offset and next_check is not None and time.monotonic() >= next_check):
                     return
                 for _ in pool.map(download, pending[offset:offset + 4]):
                     pass
@@ -420,6 +425,9 @@ def run():
     dialog = None
     updates = APP_DATA / "Updates"
     update_running = False
+    update_ready = Event()  # A downloaded update is waiting, so no new downloads start.
+    staged = None
+    syncing = Event()
     update_timer = None
     update_status = ""
     sync_status = "Stopped · PACS server not configured"
@@ -467,36 +475,54 @@ def run():
                 if stopping.is_set():
                     shutil.rmtree(stage, ignore_errors=True)
                     return
-                def restart():
-                    if automatic and not settings["automatically_update"]:
-                        shutil.rmtree(stage, ignore_errors=True)
-                        finish_update("")
-                        return
-                    try:
-                        companion_update.start_install(stage, target)
-                    except OSError as error:
-                        shutil.rmtree(stage, ignore_errors=True)
-                        finish_update(f"Could not start the update: {error}")
-                    else:
-                        quit_app()
-                commands.put(restart)
+
+                def hold():
+                    nonlocal staged
+                    staged = stage
+                    update_ready.set()
+                    install_when_idle(target, automatic)
+                commands.put(hold)
             except (OSError, ValueError) as error:
                 message = f"Update failed: {error}"
                 commands.put(lambda: finish_update(message))
 
         Thread(target=check, daemon=True).start()
 
-    def schedule_updates():
+    def install_when_idle(target, automatic):
+        """Restart into the update once nothing is being downloaded, copied by another PC or edited in Settings."""
+        nonlocal staged
+        problem = ""
+        if not automatic or settings["auto_update"]:
+            if (syncing.is_set() or share.used_within(SHARE_QUIET_SECONDS)
+                    or (dialog and dialog.winfo_exists())):
+                show_update_status("Update ready · installs when Companion is idle")
+                root.after(2000, lambda: install_when_idle(target, automatic))
+                return
+            try:
+                companion_update.start_install(staged, target)
+            except OSError as error:
+                problem = f"Could not start the update: {error}"
+            else:
+                staged = None
+                quit_app()
+                return
+        shutil.rmtree(staged, ignore_errors=True)
+        staged = None
+        update_ready.clear()
+        changed.set()
+        finish_update(problem)
+
+    def schedule_updates(delay=UPDATE_INTERVAL_MS):
         nonlocal update_timer
         if update_timer is not None:
             root.after_cancel(update_timer)
-        update_timer = root.after(UPDATE_INTERVAL_MS, automatic_check) if (
-            getattr(sys, "frozen", False) and settings["automatically_update"]) else None
+        update_timer = root.after(delay, automatic_check) if (
+            getattr(sys, "frozen", False) and settings["auto_update"]) else None
 
     def automatic_check():
         nonlocal update_timer
         update_timer = None
-        if settings["automatically_update"]:
+        if settings["auto_update"]:
             check_updates(automatic=True)
             schedule_updates()
 
@@ -507,14 +533,14 @@ def run():
 
     def toggle_automatic_updates():
         nonlocal settings
-        updated = {**settings, "automatically_update": not settings["automatically_update"]}
+        updated = {**settings, "auto_update": not settings["auto_update"]}
         try:
             save_settings(updated)
         except OSError as error:
             messagebox.showerror(APP, str(error))
             return
         settings = updated
-        schedule_updates()
+        schedule_updates(FIRST_UPDATE_MS)
         tray.update_menu()
 
     def apply_sharing():
@@ -533,12 +559,15 @@ def run():
             changed.clear()
             current = settings
             next_check = time.monotonic() + current["interval"] * 60
-            if current["host"]:
+            # Set before looking for an update, so that an idle worker stays idle once one is waiting.
+            syncing.set()
+            if current["host"] and not update_ready.is_set():
                 try:
                     reconcile(gateway, current, lambda: stopping.is_set() or changed.is_set(), status,
-                              next_check=next_check)
+                              next_check=next_check, pausing=update_ready.is_set)
                 except (gateway.Problem, OSError, ValueError) as error:
                     status(f"Stopped · PACS sync failed · {error}")
+            syncing.clear()
             changed.wait(max(0, next_check - time.monotonic()))
 
     def open_settings():
@@ -681,6 +710,8 @@ def run():
         stopping.set()
         changed.set()
         share.stop()
+        if staged:
+            shutil.rmtree(staged, ignore_errors=True)
         tray.stop()
         root.destroy()
 
@@ -702,17 +733,19 @@ def run():
             pystray.MenuItem("Check for updates", lambda *_: commands.put(check_updates),
                              visible=getattr(sys, "frozen", False)),
             pystray.MenuItem("Automatically update", lambda *_: commands.put(toggle_automatic_updates),
-                             checked=lambda _: bool(settings["automatically_update"]),
+                             checked=lambda _: bool(settings["auto_update"]),
                              visible=getattr(sys, "frozen", False)),
             pystray.MenuItem("Quit", lambda *_: commands.put(quit_app)),
         ))
+    first_update = FIRST_UPDATE_MS
     if len(sys.argv) >= 3 and sys.argv[1] == "--cleanup-companion-update":
         Thread(target=companion_update.clean_stage, args=(updates, sys.argv[2]), daemon=True).start()
         if len(sys.argv) == 5 and sys.argv[3] == "--companion-update-error":
             commands.put(lambda: finish_update(f"Update failed: {sys.argv[4]}"))
+            first_update = FAILED_UPDATE_MS  # Trying again at once would restart Companion over and over.
     Thread(target=tray.run, daemon=True).start()
     Thread(target=worker, daemon=True).start()
-    schedule_updates()
+    schedule_updates(first_update)
     if problem := apply_sharing():
         commands.put(lambda: messagebox.showerror(APP, problem))
     root.after(100, process_commands)

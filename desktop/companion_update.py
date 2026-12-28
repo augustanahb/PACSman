@@ -60,7 +60,7 @@ def verify_file(executable, details):
 
 
 def prepare_update(root, target, status):
-    releases = json.loads(read_asset(f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=30", 1024 * 1024))
+    releases = json.loads(read_asset(f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100", 16 * 1024 * 1024))
     tags = []
     for release in releases:
         match = re.fullmatch(r"companion-v([0-9]+)\.([0-9]+)\.([0-9]+)", release.get("tag_name", ""))
@@ -81,6 +81,10 @@ def prepare_update(root, target, status):
     with TemporaryDirectory(prefix="companion-probe-", dir=target.parent):
         pass
     root.mkdir(parents=True, exist_ok=True)
+    # A PC that was turned off during an earlier update leaves its download behind.
+    for leftover in root.glob("update-*"):
+        if leftover.resolve() == leftover:
+            shutil.rmtree(leftover, ignore_errors=True)
     stage = Path(mkdtemp(prefix="update-", dir=root))
     try:
         status(f"Downloading Companion update {details['version']}")

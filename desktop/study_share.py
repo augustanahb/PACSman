@@ -78,6 +78,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(500)
             return
         self.reply(200 if data is not None else 404, data or b"")
+        self.server.share.note_use(self.path)
 
 
 class Server(ThreadingHTTPServer):
@@ -110,6 +111,16 @@ class StudyShare:
         self.listed = None
         self.listed_at = 0
         self.list_lock = Lock()
+        self.used_at = None
+
+    def note_use(self, path):
+        # Asking for the list of studies does not count, because PCs that show it ask all the time.
+        if path.startswith("/v1/studies/"):
+            self.used_at = time.monotonic()
+
+    def used_within(self, seconds):
+        """Tell whether another computer was copying or reading a study in the last seconds."""
+        return self.used_at is not None and time.monotonic() - self.used_at < seconds
 
     def start(self, port, host="0.0.0.0"):
         self.stop()
@@ -161,6 +172,7 @@ class StudyShare:
 
     def read(self, path):
         """Return the reply to a request, or None if there is no such study or file."""
+        self.note_use(path)
         if path == "/v1/status":
             studies = {self.gateway.stored_study_key(directory)[0]
                        for directory in self.gateway.cache_study_directories(companion=True)
