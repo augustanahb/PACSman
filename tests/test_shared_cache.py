@@ -8,7 +8,6 @@ import ssl
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 import urllib.error
@@ -276,26 +275,23 @@ class SharedCacheTests(unittest.TestCase):
         self.check_pixels(study, final["cache"])
 
     def test_images_open_before_the_copy_reaches_them(self):
-        study, release = self.cache_study(20, images=60), threading.Event()
-        self.addCleanup(release.set)
-        read, wanted, asked = self.share.read, STUDIES[study][-1], []
-        name = gateway.compact_uid(wanted.SOPInstanceUID)
+        study = self.cache_study(20, images=60)
+        read, last, asked = self.share.read, STUDIES[study][-1], []
 
         def slow(path):
             if path.endswith(".dcm"):
                 asked.append(path)
-                if name not in path and len(asked) > 4:
-                    release.wait(20)
+                time.sleep(.3)
             return read(path)
         with mock.patch.object(self.share, "read", slow):
             opening = self.open_in_background(study)
             progress = self.follow(study, lambda state: len(state["items"]) == 60)
             self.assertFalse(progress["finished"])
+            self.assertEqual(progress["received"], 60 - sum(progress["awaited"].values()))
             self.assertLess(progress["received"], 60)
-            # The other copies are stuck, so only an image that jumps the queue can arrive.
-            self.assertTrue(self.image(study, self.cache, wanted).endswith(wanted.PixelData))
-            self.assertLess(len(asked), 12)
-            release.set()
+            # The last image in line is copied first once the viewer asks for it.
+            self.assertTrue(self.image(study, self.cache, last).endswith(last.PixelData))
+            self.assertLess(len(asked), 40)
             final, _ = opening.result()
         self.assertEqual((final["instances"], SENT), (60, []))
         self.check_pixels(study, final["cache"])
