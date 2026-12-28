@@ -43,7 +43,9 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
       await download(entry);
       return;
     }
-    const repeated = [running, ...waiting].some(task => task?.action === action && task.entry.study === entry.study);
+    // A study that was still loading when the viewer was closed can be asked for again.
+    const repeated = [running, ...waiting].some(task =>
+      task?.action === action && task.entry.study === entry.study && task.session === session);
     if (repeated && action !== "export") return;
     waiting.push({ action, entry, options, session });
     paint();
