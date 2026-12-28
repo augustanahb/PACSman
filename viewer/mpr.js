@@ -381,6 +381,10 @@ function planObliqueMpr(volume, frame, plane, revision, mode = "slice", thicknes
   const slope = Math.max(.001, (max - min) / 65535);
   const upper = Math.min(65535, Math.round((max - min) / slope));
   if (reference.invert && !output) data.fill(upper);
+  // Rounding can leave a row that runs along the first or last slice a hair outside the volume. It is moved back on
+  // to that slice; otherwise the whole row, or the whole image, stays black.
+  const rounding = 1e-6;
+  for (let i = 0; i < 3; i++) if (Math.abs(dx[i]) * width < rounding) dx[i] = 0;
   const [dxu, dxv, dxw] = dx, [dyu, dyv, dyw] = dy;
   const maxU = cols - 1, maxV = rows - 1, maxW = depth - 1;
   // Plain arrays per slice keep the pixel loop free of property lookups.
@@ -419,7 +423,11 @@ function planObliqueMpr(volume, frame, plane, revision, mode = "slice", thicknes
     for (let i = 0; i < 3; i++) {
       const start = i === 0 ? u0 : i === 1 ? v0 : w0, delta = dx[i], limit = i === 0 ? maxU : i === 1 ? maxV : maxW;
       if (delta === 0) {
-        if (start < 0 || start > limit) return;
+        if (start < -rounding || start > limit + rounding) return;
+        const kept = Math.max(0, Math.min(limit, start));
+        if (i === 0) u0 = kept;
+        else if (i === 1) v0 = kept;
+        else w0 = kept;
         continue;
       }
       const a = -start / delta, b = (limit - start) / delta;
