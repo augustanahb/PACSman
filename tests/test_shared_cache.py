@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
+from threading import Event, Thread
 from unittest import mock
 
 from pydicom.dataset import Dataset
@@ -543,6 +544,79 @@ class SharedCacheTests(unittest.TestCase):
         new = study_share.load_identity(path)
         self.assertNotEqual((old[:19], old[-19:]), (new[:19], new[-19:]))
         self.assertEqual(shared_cache.clean_code(new), new)
+
+    def test_companion_service_follows_the_settings(self):
+        """What the Windows service does, without Windows: it caches, shares and updates as the settings file says."""
+        study = f"{ROOT_UID}.70"
+        STUDIES[study] = [ct(study, n) for n in range(1, 4)]
+        data = self.folder / "PACSman" / "Companion"
+        data.mkdir(parents=True)
+        studies, port = data / "Studies", free_port()
+        settings = {**self.settings, "folder": str(studies), "share": True, "share_port": port, "auto_update": False}
+        companion.write_json(data / "settings.json", settings)
+        environment, folder = dict(os.environ), gateway.COMPANION_FOLDER
+        self.addCleanup(setattr, gateway, "COMPANION_FOLDER", folder)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(environment)))
+        stopping, prepared, updates, installed = Event(), [], [], []
+        stage = data / "update"
+
+        def prepare_update(status):
+            updates.append(status)
+            stage.mkdir()
+            return stage
+
+        service = Thread(target=companion.serve, args=(data, stopping), kwargs={
+            "prepare": prepared.append, "prepare_update": prepare_update, "start_install": installed.append, "poll": .05})
+
+        def wait(check):
+            deadline = time.monotonic() + 20
+            while not check():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.05)
+
+        def status():
+            return json.loads((data / companion.STATUS_FILE).read_text())["status"]
+
+        def shared(port):
+            try:
+                cache = shared_cache.SharedCache("127.0.0.1", port, study_share.load_identity(data / "share.pem"))
+                connection = cache.connection()
+                try:
+                    return cache.read_json(connection, "/v1/status")["studies"]
+                finally:
+                    connection.close()
+            except shared_cache.SharedCacheError:
+                return None
+
+        # The tray icon still works with the studies, so the service waits for it.
+        with open(data / "companion.lock", "ab") as lock:
+            self.assertTrue(companion.claim(lock))
+            service.start()
+            self.addCleanup(stopping.set)
+            wait(lambda: (data / companion.STATUS_FILE).exists() and status().startswith("Waiting"))
+            self.assertIsNone(shared(port))
+        wait(lambda: status().startswith("Idle · 1 studies"))
+        self.assertEqual(shared(port), 1)
+        self.assertEqual(len(prepared), 1)
+        # A new pairing code shuts out the old one at once, and a new port replaces the old one.
+        study_share.create_identity(data / "share.pem")
+        wait(lambda: shared(port) == 1)
+        moved = free_port()
+        companion.write_json(data / "settings.json", {**settings, "share_port": moved})
+        wait(lambda: shared(moved) == 1)
+        self.assertIsNone(shared(port))
+        # "Check now" finds a new study.
+        study = f"{ROOT_UID}.71"
+        STUDIES[study] = [ct(study, n) for n in range(1, 4)]
+        (data / companion.CHECK_REQUEST).touch()
+        wait(lambda: shared(moved) == 2)
+        self.assertEqual(updates, [])
+        wait(lambda: status().startswith("Idle · 2 studies"))
+        (data / companion.UPDATE_REQUEST).touch()
+        service.join(20)
+        self.assertFalse(service.is_alive())
+        self.assertEqual((installed, status()), ([stage], "Installing an update"))
+        self.assertIsNone(shared(moved))
 
 
 if __name__ == "__main__":

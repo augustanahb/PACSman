@@ -111,9 +111,29 @@ def spawn(executable, *arguments):
                             creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-def start_install(stage, target):
+def start_install(stage, target, *options):
     # The one-file bootloader parent releases the executable after its Python child exits.
-    spawn(stage / "update.exe", "--apply-companion-update", target, os.getppid())
+    spawn(stage / "update.exe", "--apply-companion-update", target, os.getppid(), *options)
+
+
+def start_tray(target, *arguments):
+    process = spawn(target, *arguments)
+    try:
+        code = process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        return
+    raise OSError(f"Updated Companion closed during startup ({code}).")
+
+
+def replace_program(replacement, target):
+    for attempt in range(20):
+        try:
+            replacement.replace(target)
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(.25)
 
 
 def wait_for_exit(pid):
@@ -134,7 +154,7 @@ def wait_for_exit(pid):
         kernel.CloseHandle(handle)
 
 
-def install(target, parent_pid):
+def install(target, parent_pid, start):
     executable = Path(sys.executable).resolve()
     stage = executable.parent
     cleanup = ("--cleanup-companion-update", stage.name)
@@ -147,35 +167,24 @@ def install(target, parent_pid):
         replacement, backup = Path(folder) / "replacement.exe", Path(folder) / "backup.exe"
         shutil.copyfile(executable, replacement)
         shutil.copyfile(target, backup)
-        for attempt in range(20):
-            try:
-                replacement.replace(target)
-                break
-            except PermissionError:
-                if attempt == 19:
-                    raise
-                time.sleep(.25)
+        replace_program(replacement, target)
         try:
-            process = spawn(target, *cleanup)
-            try:
-                code = process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                return
-            raise OSError(f"Updated Companion closed during startup ({code}).")
+            start(target, *cleanup)
         except OSError:
-            backup.replace(target)
+            replace_program(backup, target)
             raise
 
 
-def apply_update(target, parent_pid):
+def apply_update(target, parent_pid, start=start_tray):
     try:
-        install(target, parent_pid)
+        install(target, parent_pid, start)
     except (OSError, ValueError) as error:
         try:
-            spawn(target, "--cleanup-companion-update", Path(sys.executable).parent.name,
+            start(target, "--cleanup-companion-update", Path(sys.executable).parent.name,
                   "--companion-update-error", str(error)[:300])
         except OSError:
-            ctypes.windll.user32.MessageBoxW(None, f"Companion could not update. {error}", PRODUCT, 0x10)
+            if start is start_tray:  # Nobody can see a message from the service.
+                ctypes.windll.user32.MessageBoxW(None, f"Companion could not update. {error}", PRODUCT, 0x10)
 
 
 def clean_stage(root, name):

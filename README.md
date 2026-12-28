@@ -59,7 +59,13 @@ In **Search**, a filled dot marks a study that is stored on this PC or the cache
 
 Sharing is off by default and read-only. Connections are encrypted. The pairing code holds an access key and identifies the cache PC, so keep it private. **New code** in Companion shuts out every PC that has the old one.
 
-Companion is released on its own, as `companion-v…`. Raise `VERSION` in `desktop/companion_update.py` to publish one when the change reaches `rust`. Companion looks for one a minute after it starts and then every 3 hours, and installs it by itself. It lets its own downloads finish, waits until no other PC has read a study for a minute and Settings is closed, and then restarts. Its settings, pairing code and cached studies stay. **Automatically update** in the tray menu turns this off, and **Check for updates** looks at once. Companion must be in a folder that Windows lets you change, not in Program Files. Versions before 0.2.46 only do this if **Automatically update** was turned on.
+### Keep sharing while nobody is signed in
+
+Turn on **Keep running while nobody is signed in (Windows service)** in Companion's **Settings** and save. Windows asks for an administrator once. Companion then caches and shares from about two minutes after the PC starts, before anyone signs in, and Windows starts it again if it stops unexpectedly. The PC must be on and awake. Settings, pairing code and cached studies stay where they are, and the tray icon still shows the status and changes the settings. Turning the option off removes the service and gives the work back to the tray icon. Turn it off before you delete Companion from the PC.
+
+The service is a copy of Companion in `Program Files\PACSman Companion`. It has an account of its own, `NT SERVICE\PACSmanCompanion`, without administrator rights or other special privileges. That account gets access to Companion's data folder and the cache folder only, and a firewall rule lets other PCs reach the program. The cache folder must be on a drive of the PC itself, not a network drive. The service and the tray icon each install their own updates, without asking for an administrator again.
+
+Companion is released on its own, as `companion-v…`. Raise `VERSION` in `desktop/companion_update.py` to publish one when the change reaches `rust`. Companion looks for one a minute after it starts and then every 3 hours, and installs it by itself. It lets its own downloads finish, waits until no other PC has read a study for a minute and Settings is closed, and then restarts. Its settings, pairing code and cached studies stay. **Automatically update** in the tray menu turns this off, and **Check for updates** looks at once. The Companion you open yourself must be in a folder that Windows lets you change, not in Program Files. Versions before 0.2.46 only do this if **Automatically update** was turned on.
 
 ## Open a study from the RIS
 
