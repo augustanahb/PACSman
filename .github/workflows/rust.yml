@@ -237,6 +237,10 @@ jobs:
           fi
       - if: steps.compare.outputs.new == 'true'
         run: gh run download "$GITHUB_RUN_ID" --name PACSman-Companion-Windows-x64 --dir companion
+      - if: steps.compare.outputs.new == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
       - name: Sign the update files
         if: steps.compare.outputs.new == 'true'
         env:
