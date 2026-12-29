@@ -16,22 +16,27 @@
   width: auto;
   display: grid;
   grid-template-columns: minmax(72px, 1fr) repeat(3, 34px);
-  border-right: 1px solid var(--line);
+  gap: 2px;
   padding: 4px 7px;
 }
 .windows-titlebar .study-menus .open-trigger {
   width: 100%;
   height: 32px;
   padding-inline: 2px;
-  gap: 3px;
+  gap: 5px;
+  border-radius: 8px;
+  background: var(--panel);
   font-size: 10px;
 }
+.windows-titlebar .study-menus > :nth-child(1 of :not([hidden])) .open-trigger,
+.windows-titlebar .study-menus > .open-trigger:nth-child(1 of :not([hidden])) { border-radius: 16px 8px 8px 16px; }
+.windows-titlebar .study-menus > .open-trigger:nth-last-child(1 of :not([hidden])) { border-radius: 8px 16px 16px 8px; }
+.windows-titlebar .study-menus .open-trigger:hover { background: var(--hover); }
 .windows-titlebar .study-menus :is(#pacs-menu, #downloads-menu) { width: 100%; }
 .windows-titlebar .study-menus .open-trigger svg { flex: 0 0 12px; width: 12px; height: 12px; }
 .windows-titlebar #open-viewer-settings {
   width: 32px;
   height: 32px;
-  border: 0;
   background: transparent;
 }
 .windows-titlebar #open-viewer-settings:hover { background: var(--control); }
@@ -57,9 +62,7 @@
   width: 100%;
   padding-inline: .5rem;
   text-align: left;
-  border-color: transparent;
 }
-.windows-titlebar #reference-options button:is(:hover, :focus-visible, [aria-pressed="true"]) { border-color: var(--selected-line); }
 
 .windows-titlebar .window-controls { grid-area: caption; display: flex; align-self: start; }
 .windows-titlebar .window-controls button {
@@ -73,7 +76,7 @@
   background: transparent;
   padding: 0;
 }
-.windows-titlebar .window-controls button:hover { background: #303030; }
+.windows-titlebar .window-controls button:hover { background: var(--hover); }
 .windows-titlebar .window-controls [data-action="close"]:hover { background: #c42b1c; color: white; }
 .windows-titlebar .window-controls svg { width: 14px; height: 14px; fill: none; stroke: currentColor; }
 .windows-titlebar .window-controls button:not(.is-maximized) .restore-icon,
@@ -89,12 +92,9 @@
 .windows-titlebar .toolbar .tool-group > :not([hidden]) { flex: none; }
 .windows-titlebar .toolbar .empty-tool-group { display: none; }
 .windows-titlebar .toolbar:has(.empty-tool-group.display-controls) .toolbar-end { margin-left: 0; }
-.windows-titlebar .compact-tools .tool-group > .shortcut-tool,
-.windows-titlebar .compact-tools .tool-group .ruler-control > button { width: 32px; justify-content: center; }
-.windows-titlebar .compact-tools .tool-group .shortcut-tool small,
-.windows-titlebar .compact-tools .window-preset-label,
-.windows-titlebar .compact-tools .layout-menu summary > span:last-child { display: none; }
-.windows-titlebar .compact-tools .layout-menu summary { width: 32px; justify-content: center; box-sizing: border-box; }
+/* When even the icons are tight, the active tool drops its name too. */
+.windows-titlebar .compact-tools .tool-group .shortcut-tool[aria-pressed="true"]:enabled { width: 32px; padding: 0; }
+.windows-titlebar .compact-tools :is(.tool-group .shortcut-tool small, .window-preset-label) { display: none; }
 
 .windows-titlebar .more-tools summary {
   display: grid;
@@ -103,8 +103,8 @@
   height: 32px;
   padding: 0;
   box-sizing: border-box;
-  border: 1px solid var(--line);
-  background: var(--control);
+  border: 1px solid transparent;
+  background: var(--panel);
 }
 .windows-titlebar .more-tools summary svg { width: 16px; height: 16px; fill: currentColor; }
 .windows-titlebar .more-tools-panel {
@@ -127,10 +127,10 @@
 
 .windows-titlebar main { position: relative; }
 .windows-titlebar .worklist { position: relative; grid-column: 1; grid-row: 1; }
-.windows-titlebar .sidebar-pin,
+.windows-titlebar .sidebar-pin:enabled,
 .windows-titlebar .sidebar-pin[aria-pressed="true"]:enabled {
   position: absolute;
-  inset: calc(.5rem + .25rem + (1lh - 1em) / 2) 9px auto auto;
+  inset: calc(.5rem + .25rem + (1lh - 1em) / 2) 11px auto auto;
   display: grid;
   place-items: center;
   width: 1em;
@@ -154,6 +154,7 @@
   position: absolute;
   inset: 0 auto 0 0;
   z-index: 4;
+  margin-left: 0;
   width: var(--series-width);
   box-sizing: border-box;
   visibility: hidden;

@@ -6,7 +6,7 @@ The PACSman desktop viewer is a Rust application built with Tauri. It starts a p
 
 - `index.html`: the viewer page
 - `viewer/`: PACSman's own viewer scripts and styles
-- `vendor/`: third-party libraries, unmodified, with their licenses
+- `vendor/`: third-party libraries and the Google Sans Flex font, unmodified, with their licenses
 - `images/`: the icons shared with the web viewer
 - `References/`: the reference images, with their attributions
 - `desktop/`: the PACS gateway, and the Search and Downloads windows

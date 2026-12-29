@@ -2910,6 +2910,8 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/html; charset=utf-8"
         elif name in {"viewer/style.css", "desktop/downloads.css", "desktop/search.css", "desktop/export-dialog.css"}:
             kind = "text/css"
+        elif name == "vendor/google-sans-flex.woff2":
+            kind = "font/woff2"
         elif name == "images/pacsman-icon.svg":
             kind = "image/svg+xml"
         elif name == "desktop/icons/pacsman.png":
