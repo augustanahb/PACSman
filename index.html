@@ -18,11 +18,11 @@
 <script defer src="./viewer/mpr-gpu.js?v=windows-0.2.85"></script>
 <script defer src="./viewer/mpr-threads.js?v=windows-0.2.85"></script>
 <script defer src="./viewer/volume-renderer.js?v=windows-0.2.85"></script>
-<script defer src="./viewer/viewer-preferences.js?v=windows-0.2.85"></script>
+<script defer src="./viewer/viewer-preferences.js?v=startup-layout"></script>
 <script defer src="./viewer/viewer-performance.js?v=windows-0.2.85"></script>
 <script defer src="./viewer/slice-renderer.js?v=windows-0.2.85"></script>
 <script defer src="./viewer/slice-reader.js?v=windows-0.2.85"></script>
-<script defer src="./viewer/viewer.js?v=windows-0.2.85"></script>
+<script defer src="./viewer/viewer.js?v=startup-layout"></script>
 <script defer src="./viewer/reference.js?v=windows-0.2.85"></script>
 <script defer src="./viewer/windows-titlebar.js?v=windows-0.2.85"></script>
 </head>
@@ -186,8 +186,8 @@
         <h3 id="settings-general-title">General</h3>
         <div class="settings-card">
           <label class="settings-row">
-            <span><strong>Startup layout</strong><small>Used for the next study you open.</small></span>
-            <select name="layout"><option value="auto">Automatic (MPR for CT)</option><option value="axial">Axial only</option></select>
+            <span><strong>Startup layout</strong><small>Automatic opens CT in MPR, or in Single view on computers with 4 GB of memory or less. Applies to the next study you open.</small></span>
+            <select name="layout"><option value="auto">Automatic</option><option value="mpr">MPR</option><option value="axial">Single view</option></select>
           </label>
           <label class="settings-row">
             <span><strong>Show crosshair</strong><small>Marks the same point in linked views.</small></span>
