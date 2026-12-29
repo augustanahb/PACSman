@@ -385,6 +385,8 @@ header { position: relative; z-index: 5; }
 .server-editor { display: grid; gap: .65rem; padding-top: .65rem; border-top: 1px solid var(--line); }
 .server-editor[hidden], #no-server[hidden] { display: none; }
 .server-editor label { display: grid; gap: .3rem; color: var(--muted); }
+.server-editor label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: .5rem; justify-self: start; }
+.server-editor input[type="checkbox"] { flex: none; width: 17px; height: 17px; min-height: 0; margin: 0; accent-color: var(--accent); }
 .verify-row { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
 .dialog-actions { align-items: center; position: sticky; bottom: 0; z-index: 2; display: flex; justify-content: flex-end; gap: .5rem; padding: .6rem 0 1rem; background: var(--panel); }
 
