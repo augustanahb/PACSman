@@ -4728,9 +4728,11 @@ function start() {
       }
     }
     byId("invert").setAttribute("aria-pressed", inverted);
-    if (selected === displayedPreset) return;
+    // Without an image the box already says what a study opens with.
+    const label = windowPresets.get(selected || (settings ? "" : "1"))?.name ?? "Custom";
+    if (label === windowPresetMenu.firstElementChild.textContent && selected === displayedPreset) return;
     displayedPreset = selected;
-    windowPresetMenu.firstElementChild.textContent = windowPresets.get(selected)?.name ?? "Window preset";
+    windowPresetMenu.firstElementChild.textContent = label;
     for (const button of presetOptions.children) button.setAttribute("aria-pressed", String(button.dataset.preset === selected));
   }
 
