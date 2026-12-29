@@ -1,6 +1,6 @@
 /* What differs from the Windows app: no Worklist, Search or Downloads, so Open takes that row. */
 .windows-titlebar .study-menus.local-only { grid-template-columns: minmax(0, 1fr); }
-.windows-titlebar .study-menus.local-only .open-trigger { gap: 6px; font-size: 12px; }
+.windows-titlebar .study-menus.local-only > .menu .open-trigger { gap: 6px; border-radius: 16px; font-size: 12px; }
 .windows-titlebar .study-menus.local-only .open-trigger svg { flex-basis: 14px; width: 14px; height: 14px; }
 .settings-card:not(:has(> :not([hidden]))) { display: none; }
 
@@ -10,7 +10,7 @@
   .windows-titlebar.linux-toolbar header { grid-template-columns: minmax(0, 1fr) max-content; grid-template-areas: "study references" "tools tools"; }
   .windows-titlebar .study-menus { border-right: 0; }
   .windows-titlebar main, .windows-titlebar main.sidebar-unpinned { grid-template-columns: minmax(0, 1fr); }
-  .windows-titlebar .worklist { max-height: 34vh; }
+  .windows-titlebar .worklist { max-height: 34vh; margin-right: .5rem; }
   .windows-titlebar .viewer { grid-column: 1; grid-row: 2; min-height: 60vh; }
   .windows-titlebar .sidebar-unpinned .worklist { position: relative; width: auto; visibility: visible; transform: none; }
   .windows-titlebar :is(.sidebar-pin, .sidebar-edge) { display: none !important; }
