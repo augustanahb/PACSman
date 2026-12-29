@@ -1,4 +1,5 @@
 """Loopback-only DIMSE to DICOMweb demo gateway with configurable PACS servers."""
+import ctypes
 import errno
 from hmac import compare_digest
 import ipaddress
@@ -21,7 +22,7 @@ from io import BytesIO
 from itertools import batched, chain, groupby
 from pathlib import Path
 from queue import Empty
-from threading import BoundedSemaphore, Condition, Event, Lock, RLock, Thread
+from threading import Barrier, BoundedSemaphore, BrokenBarrierError, Condition, Event, Lock, RLock, Thread
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -111,6 +112,7 @@ CONFIG = {}
 # The cache that Companion shares on another computer, or None.
 SHARED_CACHE = None
 SHARED_CACHE_CONNECTIONS = 4
+SHARED_COPY_PAUSE = .3
 # How long an image request waits for an image that is listed but has not arrived, in seconds.
 LISTED_IMAGE_TIMEOUT = 60
 # Where each study was last cached, so cached routes find it whichever server it came from.
@@ -368,22 +370,64 @@ def shared_studies(retry=False):
     return {"configured": True, "studies": studies, "error": None}
 
 
+def link_speed(address):
+    """The speed in Mbit/s of this PC's network connection toward an IPv4 address, or None if it is not known."""
+    if sys.platform != "win32":
+        return None
+    try:
+        network = ctypes.WinDLL("iphlpapi")
+        interface = ctypes.c_uint32()
+        # MIB_IFROW: a name of 512 bytes, then the index, type, MTU and speed.
+        row = ctypes.create_string_buffer(860)
+        if network.GetBestInterface(ctypes.c_uint32(int.from_bytes(socket.inet_aton(address), "little")),
+                                    ctypes.byref(interface)):
+            return None
+        row[512:516] = interface.value.to_bytes(4, "little")
+        if network.GetIfEntry(row):
+            return None
+        return int.from_bytes(row[524:528], "little") // 1_000_000 or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def shared_speed(cache, connection):
-    """Copy images into memory for up to two seconds and return the speed in MB/s, or None without a study to try."""
+    """Copy images into memory for two seconds and describe the speed, or return nothing without a study to try."""
     study = max(cache.studies(connection) or [], key=lambda item: item.get("size") or 0, default={}).get("study")
     copies = SharedCopy(cache.files(connection, uid(study))[0] if study else [])
-    started = time.monotonic()
+    if not copies.waiting:
+        return ""
+    ready = Barrier(SHARED_CACHE_CONNECTIONS)
 
     def copy():
-        size = 0
+        size = images = 0
         with closing(cache.connection()) as own:
+            try:
+                own.connect()
+                ready.wait(10)  # Connecting is not part of the speed.
+            except (OSError, BrokenBarrierError):
+                ready.abort()
+                return 0, 0, 0
+            started = time.monotonic()
             while time.monotonic() - started < 2 and (file := copies.next()):
                 size += len(cache.read(own, f"/v1/studies/{study}/{'/'.join(file)}") or b"")
-        return size
+                images += 1
+            copies.count(own)
+            return size, images, time.monotonic() - started
 
     with ThreadPoolExecutor(max_workers=SHARED_CACHE_CONNECTIONS) as pool:
-        size = sum(pool.map(lambda _: copy(), range(SHARED_CACHE_CONNECTIONS)))
-    return size / 1e6 / max(time.monotonic() - started, .001) if size else None
+        parts = list(pool.map(lambda _: copy(), range(SHARED_CACHE_CONNECTIONS)))
+    size, images, seconds = sum(part[0] for part in parts), sum(part[1] for part in parts), max(part[2] for part in parts)
+    if not size:
+        return ""
+    network = copies.network_bytes / 1e6 / seconds
+    text = f" Copy speed: {size / 1e6 / seconds:.0f} MB/s of images, {network:.0f} MB/s on the network."
+    link = link_speed(connection.sock.getpeername()[0])
+    if link:
+        text += (f" This PC's network connection is the limit: it runs at {link} Mbit/s." if network * 8 > link * .6
+                 else f" This PC's network connection runs at {link} Mbit/s and is not the limit.")
+    text += f" The cache PC needs {1000 * copies.disk_seconds / images:.0f} ms to read an image."
+    pacs = pacs_speed()
+    return text + (f" The last large study from the PACS came at {pacs:.0f} MB/s." if pacs else "")
 
 
 def check_shared_cache(body):
@@ -394,15 +438,16 @@ def check_shared_cache(body):
     cache = shared_cache.SharedCache(**settings)
     try:
         with closing(cache.connection()) as connection:
+            started = time.monotonic()
             status = cache.read_json(connection, "/v1/status")
+            answered = time.monotonic() - started
             count = int(status["studies"])
             speed = shared_speed(cache, connection)
     except shared_cache.SharedCacheError as error:
         return {"ok": False, "message": str(error)}
     except (TypeError, KeyError, ValueError):
         return {"ok": False, "message": "That computer did not answer like PACSman Companion."}
-    return {"ok": True, "message": f"Connected. {count} {'study is' if count == 1 else 'studies are'} ready."
-                                  + (f" Copy speed: {speed:.0f} MB/s." if speed else "")}
+    return {"ok": True, "message": f"Connected in {answered:.1f} s. {count} {'study is' if count == 1 else 'studies are'} ready." + speed}
 
 
 def clean_settings(data, http_port):
@@ -900,7 +945,7 @@ def count_series(study, patient, server, stage):
         with TRANSFER_LOCK:
             transfer = TRANSFERS.get((study, stage.parent.name))
             if transfer and transfer["stage"] == stage:
-                transfer["series"] = counts
+                transfer["series"] = {**transfer.get("series", {}), **counts}
     with TRANSFER_LOCK:
         transfer = TRANSFERS.get((study, stage.parent.name))
         if not transfer or transfer["stage"] != stage or transfer["finished"]:
@@ -1099,14 +1144,39 @@ def retrieve_images(study, patient, server, stage, receipt, job, wanted, whole_s
 
 
 class SharedCopy:
-    """The files still to copy from the cache PC. An image that the viewer asks for goes to the front."""
+    """The files still to copy from the cache PC.
+
+    An image that the viewer asks for goes to the front, followed by the rest of its series, which MPR waits for.
+    """
     def __init__(self, files):
         self.waiting = OrderedDict.fromkeys(files)
         self.copying = set()
+        self.stopped = Event()
         self.changed = Condition()
+        self.network_bytes = 0
+        self.disk_seconds = 0
+        self.headers = {}  # As the cache PC listed them, so they are not read from the images again
+        self.wanted = None  # The series that the viewer reads
+        self.wanted_at = 0
 
-    def next(self):
+    def count(self, connection):
         with self.changed:
+            self.network_bytes += connection.received
+            self.disk_seconds += connection.disk_seconds
+
+    def note_read(self, file):
+        with self.changed:
+            self.wanted, self.wanted_at = file[0], time.monotonic()
+
+    def next(self, spare=False):
+        """Take the next file, or None at the end. While the viewer reads one series, spare connections leave the
+        others alone: on a slow PC, copying them would hold up those reads and MPR."""
+        with self.changed:
+            while spare and self.waiting and not self.stopped.is_set() and self.wanted not in (None, next(iter(self.waiting))[0]):
+                idle = time.monotonic() - self.wanted_at
+                if idle >= SHARED_COPY_PAUSE:
+                    break
+                self.changed.wait(SHARED_COPY_PAUSE - idle)
             if not self.waiting:
                 return None
             file, _ = self.waiting.popitem(last=False)
@@ -1126,6 +1196,10 @@ class SharedCopy:
     def wait(self, file, timeout):
         with self.changed:
             if file in self.waiting:
+                first = next(iter(self.waiting))
+                if first[0] != file[0]:
+                    for other in reversed([other for other in self.waiting if other[0] == file[0]]):
+                        self.waiting.move_to_end(other, last=False)
                 self.waiting.move_to_end(file, last=False)
             self.changed.wait_for(lambda: file not in self.waiting and file not in self.copying, timeout)
 
@@ -1138,11 +1212,13 @@ def copy_shared_files(cache, study, copies, stage, receipt):
         data = cache.read(connection, f"/v1/studies/{study}/{series}/{name}")
         if data is None:
             return
+        header = copies.headers.get((series, name))
         try:
-            dataset = dcmread(BytesIO(data), stop_before_pixels=True, specific_tags=VIEWER_METADATA_TAGS)
+            dataset = dcmread(BytesIO(data), stop_before_pixels=True,
+                              specific_tags=IDENTITY_TAGS if header else VIEWER_METADATA_TAGS)
             if (compact_uid(dataset.SeriesInstanceUID), compact_uid(dataset.SOPInstanceUID) + ".dcm") != (series, name):
                 return
-            header = viewer_header(dataset)
+            header = header or viewer_header(dataset)
         except (InvalidDicomError, AttributeError, ValueError, Problem):
             return  # The PACS replaces a damaged file.
         with receipt.store_lock:
@@ -1152,17 +1228,21 @@ def copy_shared_files(cache, study, copies, stage, receipt):
                 receipt.record(len(data), name.removesuffix(".dcm"))
                 receipt.index_image(dataset, header)
 
-    def copy():
+    def copy(spare):
         with closing(cache.connection(shared_cache.COPY_TIMEOUT)) as connection:
-            while not receipt.stopped.is_set() and (file := copies.next()):
-                try:
-                    copy_file(connection, *file)
-                finally:
-                    copies.done(file)
+            try:
+                while not receipt.stopped.is_set() and (file := copies.next(spare)):
+                    try:
+                        copy_file(connection, *file)
+                    finally:
+                        copies.done(file)
+            finally:
+                copies.count(connection)
 
+    copies.stopped = receipt.stopped
     try:
         with ThreadPoolExecutor(max_workers=SHARED_CACHE_CONNECTIONS) as pool:
-            tasks = [pool.submit(copy) for _ in range(min(SHARED_CACHE_CONNECTIONS, len(copies.waiting)))]
+            tasks = [pool.submit(copy, number > 0) for number in range(min(SHARED_CACHE_CONNECTIONS, len(copies.waiting)))]
             for task in tasks:
                 try:
                     task.result()
@@ -1173,7 +1253,10 @@ def copy_shared_files(cache, study, copies, stage, receipt):
 
 
 def list_shared_files(study, stage, files, index, copies):
-    """Show the viewer the whole study at once. Each image it asks for is then copied first."""
+    """Show the viewer the whole study at once. Each image it asks for is then copied first.
+
+    Return the number of images in each series, or nothing if some files could not be listed.
+    """
     headers, index_series = {}, {}
     for item in index:
         try:
@@ -1183,16 +1266,18 @@ def list_shared_files(study, stage, files, index, copies):
                 headers[file] = json.dumps(item, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         except (KeyError, IndexError, TypeError, AttributeError, UnicodeError, Problem):
             continue
+    copies.headers = headers
     with TRANSFER_LOCK:
         transfer = TRANSFERS.get((study, stage.parent.name))
         if not transfer or transfer["stage"] != stage:
-            return
+            return {}
         transfer["copies"] = copies
         for file in files:
             if file in headers and len(transfer["headers"]) < VIEWER_INDEX_LIMIT:
                 transfer["files"].append(file)
                 transfer["headers"][file] = headers[file]
                 transfer["awaited"][file] = index_series[file]
+    return Counter(index_series[file] for file in files) if index_series.keys() >= set(files) else {}
 
 
 def retrieve_shared(study, patient, server, stage, progress, receipt, job):
@@ -1220,13 +1305,25 @@ def retrieve_shared(study, patient, server, stage, progress, receipt, job):
                 transfer["reverse"] = True
     progress({"phase": "downloading", "source": "cache"})
     copies = SharedCopy(files)
-    list_shared_files(study, stage, files, index, copies)
+    listed_series = list_shared_files(study, stage, files, index, copies)
     count_series(study, patient, server, stage)
+
+    def checked(task):
+        expected = task.result()
+        progress({"total": max(len(files), expected or 0)})
+        # Not every PACS counts the images of a series. If the study's count matches the copy, the copy's counts
+        # are right, so MPR of one series does not have to wait for the others.
+        if expected is not None and expected <= max(len(files), accounted):
+            with TRANSFER_LOCK:
+                transfer = TRANSFERS.get((study, stage.parent.name))
+                if transfer and transfer["stage"] == stage:
+                    transfer["series"] = {**listed_series, **transfer.get("series", {})}
+
     # The PACS is asked while the images are copied, so the check adds little or no waiting.
     checker = ThreadPoolExecutor(max_workers=1)
     try:
         checking = checker.submit(pacs_instance_count, study, patient, server)
-        checking.add_done_callback(lambda task: progress({"total": max(len(files), task.result() or 0)}))
+        checking.add_done_callback(checked)
         copy_shared_files(cache, study, copies, stage, receipt)
         copied, copied_at = count_objects(stage), time.monotonic()
         while True:
@@ -1240,7 +1337,7 @@ def retrieve_shared(study, patient, server, stage, progress, receipt, job):
     finally:
         checker.shutdown(wait=False)
     count = complete_shared(study, patient, server, stage, progress, receipt, job, len(files), accounted, expected)
-    log_shared_copy(len(files), copied, receipt.received, copied_at - started, time.monotonic() - copied_at, expected, count)
+    log_shared_copy(copies, len(files), copied, receipt.received, copied_at - started, time.monotonic() - copied_at, expected, count)
     return count
 
 
@@ -1352,11 +1449,25 @@ def log_transfer_error(server, error, received, total):
                                   "error": detail})
 
 
-def log_shared_copy(listed, copied, size, seconds, check_seconds, expected, count):
+def log_shared_copy(copies, listed, copied, size, seconds, check_seconds, expected, count):
     """Record how fast the cache PC was, and whether the PACS had to send the study after all."""
     write_log(SHARED_LOG_NAME, {
-        "listed": listed, "copied": copied, "megabytes": round(size / 1e6, 1), "seconds": round(seconds, 2),
+        "source": "cache", "listed": listed, "copied": copied, "megabytes": round(size / 1e6, 1),
+        "network_megabytes": round(copies.network_bytes / 1e6, 1), "seconds": round(seconds, 2),
+        "disk_ms_per_image": round(1000 * copies.disk_seconds / max(copied, 1), 1),
         "pacs_seconds": round(check_seconds, 2), "expected": expected, "images": count, "whole_from_pacs": count is None})
+
+
+def pacs_speed():
+    """The speed in MB/s of the last study that came whole from the PACS, or None."""
+    try:
+        for line in reversed((DATA / SHARED_LOG_NAME).read_text(encoding="utf-8").splitlines()):
+            entry = json.loads(line)
+            if entry.get("source") == "pacs":
+                return entry["megabytes"] / max(entry["seconds"], .01)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
 
 
 def write_log(name, entry):
@@ -1584,7 +1695,12 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
                 job["receipt"] = receipt
         count = retrieve_shared(study, patient, server, stage, progress, receipt, job)
         if count is None:
+            before, started = receipt.received, time.monotonic()
             count = run(study, patient, server, stage, progress, receipt, job) if job else run(study, patient, server, stage, progress, receipt)
+            if SHARED_CACHE is not None and receipt.received - before > 5e6:
+                # Kept so that Verify can compare the cache PC with it.
+                write_log(SHARED_LOG_NAME, {"source": "pacs", "megabytes": round((receipt.received - before) / 1e6, 1),
+                                            "seconds": round(time.monotonic() - started, 2)})
         if receipt.stopped.is_set():
             raise Problem(409, "Download interrupted.")
         receipt.finish()
@@ -1912,11 +2028,13 @@ def arriving_file(study, series, instance, cache_key):
             transfer = TRANSFERS.get((study, cache_key))
             active = transfer["stage"] if transfer and not transfer["finished"] else None
             awaited = active is not None and file in transfer["awaited"]
-            copies = transfer.get("copies") if awaited else None
+            copies = transfer.get("copies") if active else None
             stages = [active] if active else []
             stages += [stage for stage in PARTIAL_STAGES.get((study, cache_key), []) if stage != active]
             for stage in stages:
                 hold_stage(stage)
+        if copies:
+            copies.note_read(file)
         try:
             for stage in stages:
                 preview = stage.joinpath(*file)
@@ -1961,6 +2079,7 @@ def metadata(path):
     return ds.to_json_dict()
 
 
+IDENTITY_TAGS = ["StudyInstanceUID", "SeriesInstanceUID", "SOPInstanceUID"]
 VIEWER_METADATA_TAGS = [
     int(tag, 16) for tag in (
         "00080008 00080016 00080018 00080020 00080030 00080050 00080060 00080080 "

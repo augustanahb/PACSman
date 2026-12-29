@@ -1650,6 +1650,7 @@ function start() {
             seriesArrivals.set(displayedSeriesKey(item), checked);
           }
         }
+        const arrived = additions.size;
         updateSeriesProgress(checked);
         displayed ||= append && groups.length > 0;
         // A study that is not listed yet appears at once.
@@ -1719,8 +1720,10 @@ function start() {
         if (outcomes.length) showIncompleteStudies();
         imageStatus.textContent = transferError || "";
         updateSeriesProgress(checked);
-        // Until something is on screen, look for the first images more often.
-        if (pacsLoadingStudies.size) await new Promise(resolve => setTimeout(resolve, displayed ? 1000 : 100));
+        // Until something is on screen, look for the first images more often. Also do so while MPR waits for the end of
+        // its series, but not after new images: those rebuild the series list, which takes time.
+        const pause = !displayed ? 100 : pacsMprPlaceholder && !arrived ? 200 : 1000;
+        if (pacsLoadingStudies.size) await new Promise(resolve => setTimeout(resolve, pause));
       }
       if (!displayed && !transferError) imageStatus.textContent = "No supported images in the selected studies.";
     } finally {
@@ -3258,6 +3261,39 @@ function start() {
     }
   }
 
+  function paneSize(surface) {
+    return paneSizes.get(surface) ?? { width: surface.clientWidth, height: surface.clientHeight };
+  }
+
+  // Where short crosshair lines start and end, in screen pixels from the center.
+  function shortCrosshairSpan(surface) {
+    const { width, height } = paneSize(surface);
+    const end = Math.min(90, Math.min(width, height) * .36);
+    return { start: end * .45, end };
+  }
+
+  // What dragging a crosshair line does at this distance from the center. Short lines are only held where they show.
+  function crosshairLineAction(surface, distance, altKey) {
+    if (!preferences.shortCrosshair) return altKey || distance >= 59 ? "rotate" : "move";
+    const { start, end } = shortCrosshairSpan(surface);
+    if (distance < start - 4 || distance > end + 8) return null;
+    return altKey || distance >= end - 12 ? "rotate" : "move";
+  }
+
+  function drawShortCrosshairLine(context, surface, { x, y }, [dx, dy], handles) {
+    const { start, end } = shortCrosshairSpan(surface);
+    for (const sign of [-1, 1]) {
+      context.beginPath();
+      context.moveTo(x + sign * dx * start, y + sign * dy * start);
+      context.lineTo(x + sign * dx * end, y + sign * dy * end);
+      context.stroke();
+      if (!handles) continue;
+      context.beginPath();
+      context.arc(x + sign * dx * end, y + sign * dy * end, 2.5, 0, 2 * Math.PI);
+      context.fill();
+    }
+  }
+
   function hitComparisonGuide(event, surface) {
     const state = gridPanes.get(surface.id);
     const column = comparison?.byPane.get(state);
@@ -3286,8 +3322,11 @@ function start() {
         nearest = guide;
       }
     }
-    if (nearest && column.volume && center &&
-        (event.altKey || Math.hypot(center.x - pointer.x, center.y - pointer.y) >= 59)) return "rotate";
+    if (nearest && center) {
+      const action = crosshairLineAction(surface, Math.hypot(center.x - pointer.x, center.y - pointer.y), event.altKey);
+      if (!action) return;
+      if (column.volume && action === "rotate") return "rotate";
+    }
     return nearest && [nearest];
   }
 
@@ -3358,6 +3397,10 @@ function start() {
       const scale = reach / (Math.hypot(next.x - first.x, next.y - first.y) || 1);
       const dx = (next.x - first.x) * scale, dy = (next.y - first.y) * scale;
       context.strokeStyle = context.fillStyle = colors[guide.peer.view];
+      if (preferences.shortCrosshair && center) {
+        drawShortCrosshairLine(context, surface, center, [dx / reach, dy / reach], column.volume);
+        continue;
+      }
       context.beginPath();
       context.moveTo(first.x - dx, first.y - dy);
       context.lineTo(first.x + dx, first.y + dy);
@@ -3370,7 +3413,7 @@ function start() {
         }
       }
     }
-    if (center) {
+    if (center && !preferences.shortCrosshair) {
       context.strokeStyle = "#f4c662";
       context.beginPath();
       context.arc(center.x, center.y, 4, 0, 2 * Math.PI);
@@ -4945,7 +4988,7 @@ function start() {
               previewVolume = null;
               showMprJobProgress(job);
             }
-          } else if (visible()) showMprJobProgress(job);
+          } else if (visible() && performance.now() - mprProgressAt >= 100) showMprJobProgress(job);
         }, allowedBytes, mprConcurrency, waitForPriority, item => kept?.slices.get(item));
       if (!current() || !ready) return;
       if (kept && keptSlices === kept) keptSlices = undefined;
@@ -5091,7 +5134,12 @@ function start() {
     }
     const current = () => mprCuts === source && !reading.cancelled;
     const resources = source.geometry.items.map(item => desktopMemory ? { id: desktopImageId(item) } : openImage(item));
+    const itemsById = new Map(resources.map(({ id }, i) => [id, source.geometry.items[i]]));
     const load = id => {
+      // Slices kept while the study arrived did not all fit, but those that did need no second read.
+      const item = itemsById.get(id);
+      const kept = keptSlices?.slices.get(item);
+      if (kept) return { promise: Promise.resolve(keptSliceImage(item, kept, id)) };
       const cached = desktopMemory && core.imageCache.getImageLoadObject(id);
       return cached ? { promise: cached.promise } : loadSliceImage(id);
     };
@@ -5388,18 +5436,24 @@ function start() {
     const distance = Math.hypot(dx, dy);
     if (distance <= 13) return "center";
     for (const { handle, direction: [x, y] } of crosshairLines(surface, center)) {
-      if (Math.abs(dx * y - dy * x) <= 6) return volume && (event.altKey || distance >= 59) ? "rotate" : handle;
+      if (Math.abs(dx * y - dy * x) > 6) continue;
+      const action = crosshairLineAction(surface, distance, event.altKey);
+      return action && (volume && action === "rotate" ? "rotate" : handle);
     }
     return null;
   }
 
-  function drawCrosshair(context, { x, y }, guides, width, height) {
+  function drawCrosshair(context, surface, { x, y }, guides, width, height) {
     const radius = Math.hypot(width, height) * 2;
     const colors = { axial: "#df7586", coronal: "#71c993", sagittal: "#76ade7" };
     context.save();
     context.lineWidth = 1;
     for (const { other, direction: [dx, dy] } of guides) {
       context.fillStyle = context.strokeStyle = colors[other];
+      if (preferences.shortCrosshair) {
+        drawShortCrosshairLine(context, surface, { x, y }, [dx, dy], volume);
+        continue;
+      }
       context.beginPath();
       context.moveTo(x - dx * radius, y - dy * radius);
       context.lineTo(x - dx * 7, y - dy * 7);
@@ -5413,10 +5467,12 @@ function start() {
         context.fill();
       }
     }
-    context.strokeStyle = "#f4c662";
-    context.beginPath();
-    context.arc(x, y, 4, 0, 2 * Math.PI);
-    context.stroke();
+    if (!preferences.shortCrosshair) {
+      context.strokeStyle = "#f4c662";
+      context.beginPath();
+      context.arc(x, y, 4, 0, 2 * Math.PI);
+      context.stroke();
+    }
     context.restore();
   }
 
@@ -5754,7 +5810,7 @@ function start() {
 
   function drawMeasurements(surface) {
     const overlay = surface.closest(".pane").querySelector(".measurement");
-    const { width, height } = paneSizes.get(surface) ?? { width: surface.clientWidth, height: surface.clientHeight };
+    const { width, height } = paneSize(surface);
     const pending = pendingDraws.has(surface);
     const key = measureKey(surface);
     const lines = measurements.get(key) || [];
@@ -5767,14 +5823,14 @@ function start() {
     const mmPerPixel = viewportScale(surface);
     const measured = !pending && (draft || lines.length);
     const state = measured || comparison?.byPane.has(gridPanes.get(surface.id)) ? undefined
-      : JSON.stringify([width, height, mmPerPixel, center && [center.x, center.y], guides, !!volume]);
+      : JSON.stringify([width, height, mmPerPixel, center && [center.x, center.y], guides, !!volume, preferences.shortCrosshair]);
     if (state && state === overlayStates.get(overlay)) return;
     overlayStates.set(overlay, state);
     if (overlay.width !== width) overlay.width = width;
     if (overlay.height !== height) overlay.height = height;
     const context = overlay.getContext("2d");
     context.clearRect(0, 0, width, height);
-    if (center) drawCrosshair(context, center, guides, width, height);
+    if (center) drawCrosshair(context, surface, center, guides, width, height);
     drawComparisonReference(context, surface, width, height);
     // The crosshair moves with every slice of another pane, but the scale stays, so it is kept as a picture.
     const scaleKey = [width, height, mmPerPixel].join();
@@ -6375,6 +6431,7 @@ function start() {
     if (field.name === "performanceTier") void refreshCacheBudget();
     if (field.name === "annotations") annotationToggle.setAttribute("aria-pressed", next.annotations);
     if (field.name === "crosshair" && crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
+    if (field.name === "shortCrosshair") surfaces.forEach(drawMeasurements);
   });
   function setTool(tool) {
     if (tool === "measure" && activeTool !== "measure") toolBeforeRuler = activeTool;

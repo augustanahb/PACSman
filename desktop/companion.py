@@ -451,6 +451,7 @@ class Engine:
         self.prepare = prepare
         self.share = study_share.StudyShare(gateway, data / "share.pem")
         self.share_lock = RLock()
+        self.claimed = False  # Until this is the only Companion at work, it must not share either.
         self.changed = Event()
         self.stopping = Event()
         self.syncing = Event()
@@ -478,6 +479,7 @@ class Engine:
                     self.status("Waiting for another Companion on this PC to stop")
                     if self.stopping.wait(1):
                         return
+                self.claimed = True
                 if problem := self.apply_sharing():
                     report(problem)
                 self.work()
@@ -489,7 +491,7 @@ class Engine:
         """Start or stop sharing as the settings say, and return what went wrong."""
         with self.share_lock:
             self.share.stop()
-            if not self.settings["share"] or self.stopping.is_set():
+            if not self.claimed or not self.settings["share"] or self.stopping.is_set():
                 return None
             port = self.settings["share_port"]
             try:

@@ -13,12 +13,14 @@ import unittest
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, Thread
 from unittest import mock
 
+import numpy
 from pydicom.dataset import Dataset
 from pydicom.uid import ExplicitVRLittleEndian
 from pynetdicom import AE, build_context, evt
@@ -44,6 +46,7 @@ ROOT_UID = "1.2.826.0.1.3680043.10.543.8"
 STUDIES = {}
 SENT = []  # Images the PACS sent, as SOP Instance UIDs
 NO_INVENTORY = set()
+NO_COUNTS = set()  # Studies for which the PACS does not tell how many images a series has
 COUNTED_ONLY = {}  # Objects the PACS counts and lists but never sends, such as unsupported ones
 MOVE_PORT = []
 
@@ -81,7 +84,9 @@ def find(event):
             yield 0xFF00, row
         row = Dataset()
         row.QueryRetrieveLevel, row.StudyInstanceUID, row.SeriesInstanceUID = "SERIES", wanted, images[0].SeriesInstanceUID
-        row.SeriesNumber, row.NumberOfSeriesRelatedInstances = 1, len(images)
+        row.SeriesNumber = 1
+        if wanted not in NO_COUNTS:
+            row.NumberOfSeriesRelatedInstances = len(images)
         yield 0xFF00, row
         return
     if wanted in NO_INVENTORY:
@@ -297,6 +302,46 @@ class SharedCacheTests(unittest.TestCase):
         self.assertEqual((final["instances"], SENT), (60, []))
         self.check_pixels(study, final["cache"])
 
+    def test_the_series_on_screen_is_copied_first(self):
+        files = [(series, number) for series in "abc" for number in range(4)]
+        copies = gateway.SharedCopy(files)
+        self.assertEqual(copies.next(), ("a", 0))
+        copies.wait(("b", 2), 0)
+        self.assertEqual([copies.next() for _ in range(5)], [("b", 2), ("b", 0), ("b", 1), ("b", 3), ("a", 1)])
+        # Spare connections leave other series alone while the viewer reads, and go on soon after.
+        copies.note_read(("b", 2))
+        started = time.monotonic()
+        self.assertEqual(copies.next(spare=True), ("a", 2))
+        self.assertGreaterEqual(time.monotonic() - started, gateway.SHARED_COPY_PAUSE * .9)
+        copies.note_read(("b", 2))
+        copies.stop()
+        self.assertIsNone(copies.next(spare=True))
+
+    def test_mpr_can_start_without_series_counts_from_the_pacs(self):
+        # Counts come from the copy only if the PACS confirms that the copy has the whole study.
+        for number, missing in ((40, 0), (41, 1)):
+            with self.subTest(missing=missing):
+                study = self.cache_study(number, images=60)
+                NO_COUNTS.add(study)
+                self.addCleanup(NO_COUNTS.discard, study)
+                STUDIES[study] += [ct(study, 61)] * missing
+                read = self.share.read
+
+                def slow(path):
+                    if path.endswith(".dcm"):
+                        time.sleep(.2)
+                    return read(path)
+
+                with mock.patch.object(self.share, "read", slow):
+                    opening = self.open_in_background(study)
+                    state = self.follow(study, lambda state: state["received"] >= 40)
+                    self.assertFalse(state["finished"])
+                    counts = {} if missing else {str(STUDIES[study][0].SeriesInstanceUID): 60}
+                    self.assertEqual(state["series"], counts)
+                    final, _ = opening.result()
+                self.assertEqual(final["instances"], 60 + missing)
+                self.check_pixels(study, final["cache"])
+
     def test_cache_pc_turned_off_while_reading_falls_back_to_the_pacs(self):
         study, off = self.cache_study(21, images=60), []
         # Saving the settings again forgets the failed connection.
@@ -499,6 +544,73 @@ class SharedCacheTests(unittest.TestCase):
             saved = json.loads(self.call("/api/settings", self.config))
         self.assertEqual(saved["shared_cache"]["code"], self.code)
 
+    def test_images_are_compressed_without_loss(self):
+        rows = numpy.arange(512, dtype="<i2")
+        smooth = (rows[:, None] + rows - 1024).astype("<i2").tobytes()
+        extremes = numpy.array([0, 65535, 0, 32768, 32767, 1], "<u2").tobytes()
+        for data in (b"", b"\0", b"abc", smooth, smooth + b"x", extremes, os.urandom(100001)):
+            self.assertEqual(shared_cache.decode(shared_cache.encode(data), len(data)), data)
+        self.assertLess(len(shared_cache.encode(smooth)), len(smooth) / 10)
+        for size in (len(smooth) - 2, len(smooth) + 2):
+            with self.assertRaises(ValueError):
+                shared_cache.decode(shared_cache.encode(smooth), size)
+
+        study = f"{ROOT_UID}.23"
+        STUDIES[study] = [ct(study, n) for n in range(1, 21)]
+        for image in STUDIES[study]:
+            image.Rows = image.Columns = 512
+            image.PixelData = smooth
+        self.sync()
+        SENT.clear()
+        final, _ = self.open(study)
+        self.assertEqual((final["instances"], SENT), (20, []))
+        self.check_pixels(study, final["cache"])
+        entry = json.loads((self.folder / "data" / "shared-cache.log").read_text().splitlines()[-1])
+        self.assertLess(entry["network_megabytes"], entry["megabytes"])
+        self.assertNotIn(study, json.dumps(entry))
+
+    def test_compression_is_used_only_where_it_is_faster(self):
+        for slower in (True, False):
+            coding, chosen = shared_cache.Coding(), []
+            for _ in range(200):
+                compressed = coding.choose()
+                chosen.append(compressed)
+                coding.record(compressed, 2 if compressed == slower else 1, 100)
+            self.assertLess(chosen[20:].count(slower), 10)
+            self.assertGreater(chosen[20:].count(slower), 0)
+            # The network changes: the choice follows.
+            for _ in range(1000):
+                compressed = coding.choose()
+                chosen.append(compressed)
+                coding.record(compressed, 1 if compressed == slower else 2, 100)
+            self.assertGreater(chosen[-100:].count(slower), 90)
+
+    def test_changed_image_is_not_accepted(self):
+        study = self.cache_study(24)
+        encode = shared_cache.encode
+        with mock.patch.object(study_share, "encode", lambda data: encode(data[:-2] + b"\1\1")[:len(data) // 2]):
+            final, _ = self.open(study)
+        self.assertEqual(final["instances"], 20)
+        self.assertGreater(len(SENT), 0)  # The ones that were not compressed are fine.
+        self.check_pixels(study, final["cache"])
+
+    def test_cache_pc_is_reached_by_ipv4(self):
+        asked = []
+
+        def lookup(host, port, family=0, kind=0, *_):
+            if host != "cache-pc":
+                return find_address(host, port, family, kind)
+            asked.append(family)
+            return [(family, kind, 6, "", (ip, port)) for ip in ("127.0.0.2", "127.0.0.1")]
+        find_address = socket.getaddrinfo
+        cache = shared_cache.SharedCache("cache-pc", self.share_port, self.code)
+        with mock.patch.object(shared_cache.socket, "getaddrinfo", lookup):
+            for _ in range(2):
+                with closing(cache.connection()) as connection:
+                    self.assertIn("studies", cache.read_json(connection, "/v1/status"))
+        self.assertEqual(asked, [socket.AF_INET])  # The second connection needs no lookup.
+        self.assertEqual(cache.known, {"cache-pc": "127.0.0.1"})
+
     def test_verify_explains_what_is_wrong(self):
         self.cache_study(12)
 
@@ -506,6 +618,7 @@ class SharedCacheTests(unittest.TestCase):
             return json.loads(self.call("/api/shared-cache/check", {**self.config["shared_cache"], **changes}))
 
         self.assertTrue(check()["ok"], check())
+        self.assertRegex(check()["message"], r"^Connected in \d\.\d s\. .* Copy speed: \d+ MB/s of images, \d+ MB/s on the network\.")
         self.assertTrue(check(code=self.code.replace("-", " ").lower())["ok"])
         first = "B" if self.code[0] != "B" else "C"
         self.assertIn("refused the pairing code", check(code=first + self.code[1:])["message"])
@@ -594,7 +707,10 @@ class SharedCacheTests(unittest.TestCase):
             service.start()
             self.addCleanup(stopping.set)
             wait(lambda: (data / companion.STATUS_FILE).exists() and status().startswith("Waiting"))
-            self.assertIsNone(shared(port))
+            # Neither at first nor after a change that it notices meanwhile, such as the new pairing code.
+            for _ in range(5):
+                self.assertIsNone(shared(port))
+                time.sleep(.1)
         wait(lambda: status().startswith("Idle · 1 studies"))
         self.assertEqual(shared(port), 1)
         self.assertEqual(len(prepared), 1)
