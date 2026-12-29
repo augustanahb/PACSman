@@ -219,9 +219,9 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
   body:has(#study-empty:not([hidden])) .empty-viewport { justify-items: center; }
   body:has(#study-empty:not([hidden])) .empty-viewport strong { font-size: 15px; }
   body:has(#study-empty:not([hidden])) .startup-art { display: block; width: min(720px, 100cqw - 2rem, (100cqh - 130px) * 1.6); height: auto; }
-  body:has(#study-empty:not([hidden])) .startup-actions { display: flex; gap: 3px; margin-top: 16px; }
+  body:has(#study-empty:not([hidden])) .startup-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; margin-top: 16px; }
 }
-.startup-actions button { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 20px; border-radius: 8px 20px 20px 8px; font-weight: 650; pointer-events: auto; }
+.startup-actions button { display: flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 20px; border-radius: 8px 20px 20px 8px; font-weight: 650; pointer-events: auto; }
 .startup-actions button:first-child { border-radius: 20px 8px 8px 20px; background: var(--active-tool); color: #fff; }
 .startup-actions button:first-child:hover { background: color-mix(in srgb, var(--active-tool), #fff 8%); }
 .startup-actions svg { width: 18px; height: 18px; }
