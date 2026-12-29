@@ -1,7 +1,5 @@
 /* What differs from the Windows app: no Worklist, Search or Downloads, so Open takes that row. */
-.windows-titlebar .study-menus.local-only { grid-template-columns: minmax(0, 1fr); }
-.windows-titlebar .study-menus.local-only > .menu .open-trigger { gap: 6px; border-radius: 16px; font-size: 12px; }
-.windows-titlebar .study-menus.local-only .open-trigger svg { flex-basis: 14px; width: 14px; height: 14px; }
+.windows-titlebar .study-menus.local-only > .menu .open-trigger { gap: 8px; font-size: 12px; font-weight: 600; }
 .settings-card:not(:has(> :not([hidden]))) { display: none; }
 
 /* Phones: the Windows app never gets this narrow. Put the studies above the image, as the web version always has. */

@@ -9,7 +9,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   /* Buttons change shape while pressed and spring back. Only the icon changes size, so a click at the edge never misses. */
-  button, summary, select, .modality-options label {
+  button, summary, select, .choices label {
     transition: border-radius var(--spring-fast-time) var(--spring-fast), background-color .12s, border-color .12s, color .12s, opacity .12s;
   }
   :is(button, summary) > svg { transition: scale var(--spring-fast-time) var(--spring-fast), rotate var(--spring-time) var(--spring); }
@@ -18,16 +18,19 @@
   .toolbar .ruler-control > button:enabled:active,
   .toolbar .menu > summary:active,
   .toolbar .window-preset-control > button:enabled:active,
-  .study-menus .open-trigger:active,
   #open-viewer-settings:active,
   .reference-menu > summary:active,
   .series-actions button:enabled:active,
   .series-view-controls button:enabled:active,
   .close-button:enabled:active,
-  :is(form, .settings-row, .settings-buttons, .dialog-actions, .export-actions, .update-notice-actions, .actions, [role="toolbar"]) > button:enabled:active {
+  :is(form, .settings-row, .settings-buttons, .dialog-actions, .export-actions, .update-notice-actions, .actions, .startup-actions, .split-button, .choices, .transfer-heading, .transfer-buttons, header, [role="toolbar"]) > button:enabled:active {
     border-radius: 5px;
     transition-duration: .08s;
   }
+
+  .study-menus > * { transition: flex-grow var(--spring-fast-time) var(--spring-fast), border-radius var(--spring-fast-time) var(--spring-fast), background-color .12s; }
+  .study-menus > :is(.open-trigger:active, :has(> .open-trigger:active)), .study-menus .open-trigger:active { transition-duration: .12s; }
+  .study-menus .open-trigger:active > svg { scale: 1; }
 
   /* Invert swaps its dark and light halves. */
   #invert[aria-pressed="true"] > svg { rotate: 180deg; }
@@ -38,7 +41,7 @@
 
   /* Menus grow out of the button that opened them. */
   .menu[open] > :not(summary),
-  :is(#window-preset-options, #ruler-options, #grid-view-menu, #pane-tools-menu, #search-study-menu, .other-studies-menu, .downloads-context-menu):not([hidden]) {
+  :is(#window-preset-options, #ruler-options, #grid-view-menu, #pane-tools-menu, .study-menu, .other-studies-menu):not([hidden]) {
     transform-origin: 0 0;
     animation: menu-in var(--spring-fast-time) var(--spring-fast);
   }
