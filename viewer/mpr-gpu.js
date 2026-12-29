@@ -16,12 +16,13 @@ const mprGpu = (() => {
     uniform ivec3 size;
     uniform float gap, gain, shift;
     uniform int count, sign, empty;
+    uniform bool mean;
     out highp uint color;
     float at(ivec3 p) { return float(texelFetch(volume, min(p, size - 1), 0).r); }
     void main() {
       vec3 start = origin + dx * floor(gl_FragCoord.x) + dy * floor(gl_FragCoord.y);
       vec3 last = vec3(size - 1);
-      float best = -1e30;
+      float best = -1e30, sum = 0., hits = 0.;
       for (int i = 0; i < count; i++) {
         vec3 p = start + normal * ((float(i) - float(count - 1) * .5) * gap);
         if (any(lessThan(p, vec3(-.001))) || any(greaterThan(p, last + .001))) continue;
@@ -31,8 +32,12 @@ const mprGpu = (() => {
         vec4 near = vec4(at(a), at(a + ivec3(1, 0, 0)), at(a + ivec3(0, 1, 0)), at(a + ivec3(1, 1, 0)));
         if (f.z > 0.) near = mix(near, vec4(at(a + ivec3(0, 0, 1)), at(a + ivec3(1, 0, 1)), at(a + ivec3(0, 1, 1)), at(a + ivec3(1))), f.z);
         vec2 row = mix(near.xz, near.yw, f.x);
-        best = max(best, mix(row.x, row.y, f.y) * float(sign));
+        float value = mix(row.x, row.y, f.y);
+        best = max(best, value * float(sign));
+        sum += value;
+        hits++;
       }
+      if (mean && hits > 0.) best = sum / hits;
       color = best < -1e29 ? uint(empty) : uint(clamp(floor(best * float(sign) * gain + shift + .5), 0., 65535.));
     }`;
   let gl, failed = false, programs = new Map(), target, framebuffer, idle;
@@ -95,7 +100,7 @@ const mprGpu = (() => {
         const parallel = gl.getExtension("KHR_parallel_shader_compile");
         if (parallel && !gl.getProgramParameter(built.result, parallel.COMPLETION_STATUS_KHR)) return void setTimeout(warmUp, 20, entry);
         if (!gl.getProgramParameter(built.result, gl.LINK_STATUS)) return fail();
-        built.uniforms ??= Object.fromEntries(["origin", "dx", "dy", "normal", "size", "gap", "gain", "shift", "count", "sign", "empty"]
+        built.uniforms ??= Object.fromEntries(["origin", "dx", "dy", "normal", "size", "gap", "gain", "shift", "count", "sign", "empty", "mean"]
           .map(name => [name, gl.getUniformLocation(built.result, name)]));
         const zero = [0, 0, 0];
         paint(entry, { width: 1, height: 1, origin: zero, dx: zero, dy: zero, normal: zero }, volume, 1, "slice", 0);
@@ -192,6 +197,7 @@ const mprGpu = (() => {
     gl.uniform1f(uniforms.shift, (slices[0].intercept - min) / slope);
     gl.uniform1i(uniforms.count, count);
     gl.uniform1i(uniforms.sign, mode === "minip" ? -1 : 1);
+    gl.uniform1i(uniforms.mean, mode === "slice" ? 1 : 0);
     gl.uniform1i(uniforms.empty, reference.invert ? Math.min(65535, Math.round((max - min) / slope)) : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }

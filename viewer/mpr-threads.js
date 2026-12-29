@@ -3,7 +3,7 @@
 // Rotated views are split across CPU cores. The volume is shared, not copied, which needs a
 // cross-origin isolated page. Elsewhere, planSharedMpr draws on this thread only.
 if (typeof document === "undefined") {
-  importScripts("./mpr.js?v=threads");
+  importScripts("./mpr.js?v=average");
   let volume;
   onmessage = ({ data }) => {
     if (data.volume) volume = data.volume;
@@ -29,7 +29,7 @@ const mprThreads = (() => {
 
   function post(volume, message) {
     if (!workers.length) {
-      workers = Array.from({ length: limit }, () => new Worker("./viewer/mpr-threads.js?v=threads"));
+      workers = Array.from({ length: limit }, () => new Worker("./viewer/mpr-threads.js?v=average"));
       for (const worker of workers) worker.onerror = release;
     }
     if (sent?.deref() !== volume) {

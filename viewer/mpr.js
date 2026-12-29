@@ -373,7 +373,9 @@ function planObliqueMpr(volume, frame, plane, revision, mode = "slice", thicknes
   const { h, v, x, y, sx, sy, width, height } = frame.views[plane];
   const steps = [spacing[1], spacing[0], dz];
   const normal = frame.views[plane].n.map((value, i) => value / steps[i]);
-  const count = mode === "slice" ? 1 : Math.max(1, Math.min(31, Math.round(thickness * Math.hypot(...normal))));
+  const count = Math.max(1, Math.min(31, Math.round(thickness * Math.hypot(...normal))));
+  // "slice" with a thickness is the average of the cuts inside it, as in mprSlabImage.
+  const mean = mode === "slice" && count > 1;
   const origin = frame.pivot.map((value, i) => (value - h[i] * x * sx - v[i] * y * sy) / steps[i]);
   const dx = h.map((value, i) => value * sx / steps[i]);
   const dy = v.map((value, i) => value * sy / steps[i]);
@@ -400,15 +402,19 @@ function planObliqueMpr(volume, frame, plane, revision, mode = "slice", thicknes
   const sign = mode === "minip" ? -1 : 1;
   const band = Math.max(1, Math.min(8, Math.floor(65536 / (width * count))));
   const line = new Float64Array(width);
+  const hits = new Uint8Array(mean ? width : 0);
   function run(step) {
     const end = Math.min(height, (step + 1) * band);
     for (let row = step * band; row < end; row++) {
-      line.fill(-Infinity);
+      line.fill(mean ? 0 : -Infinity);
+      hits.fill(0);
       for (let sample = 0; sample < count; sample++) {
         const offset = (sample - (count - 1) / 2) * (thickness / count);
         projectObliqueRow(origin[0] + offset * normal[0] + dyu * row, origin[1] + offset * normal[1] + dyv * row,
           origin[2] + offset * normal[2] + dyw * row);
       }
+      // Parts of the thickness outside the volume do not count.
+      if (mean) for (let col = 0; col < width; col++) line[col] = hits[col] ? line[col] / hits[col] : -Infinity;
       // Encoding keeps the order of values, so once per pixel is enough.
       for (let col = 0, pixel = row * width; col < width; col++, pixel++) {
         if (line[col] === -Infinity) continue;
@@ -460,6 +466,11 @@ function planObliqueMpr(volume, frame, plane, revision, mode = "slice", thicknes
         a += fx * (p[at + nx] - a);
         b += fx * (p[below + nx] - b);
         value += fz * ((a + fy * (b - a)) * gains[iz + 1] + shifts[iz + 1] - value);
+      }
+      if (mean) {
+        line[col] += value;
+        hits[col]++;
+        continue;
       }
       value *= sign;
       if (value > line[col]) line[col] = value;

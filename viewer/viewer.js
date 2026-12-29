@@ -574,17 +574,21 @@ function start() {
   let selectedMeasurement;
   const calculateVolume = byId("calculate-volume");
   const volumeCount = byId("volume-count");
+  const rulerMenu = byId("ruler-menu");
+  const rulerOptions = byId("ruler-options");
+  let calculatingVolume = false;
   let volumeRulers = [];
   let volumeStudy;
 
   function updateVolumeCount() {
-    volumeCount.hidden = !calculateVolume.checked;
+    calculateVolume.setAttribute("aria-pressed", calculatingVolume);
+    volumeCount.hidden = !calculatingVolume;
     volumeCount.textContent = volumeRulers.length + "/3";
     volumeCount.setAttribute("aria-label", volumeRulers.length + " of 3 measurements");
   }
 
   function clearVolumeSession() {
-    calculateVolume.checked = false;
+    calculatingVolume = false;
     volumeRulers = [];
     volumeStudy = undefined;
     updateVolumeCount();
@@ -594,11 +598,34 @@ function start() {
     return Math.hypot((end.x - start.x) * spacing[1], (end.y - start.y) * spacing[0]) / 10;
   }
 
-  calculateVolume.onchange = () => {
-    if (calculateVolume.checked) updateVolumeCount();
-    else clearVolumeSession();
-    byId("measure").focus();
+  function setRulerMenuOpen(open) {
+    rulerOptions.hidden = !open;
+    rulerMenu.setAttribute("aria-expanded", open);
+  }
+  rulerMenu.onclick = () => setRulerMenuOpen(rulerOptions.hidden);
+  calculateVolume.onclick = () => {
+    calculatingVolume = !calculatingVolume;
+    if (calculatingVolume) {
+      updateVolumeCount();
+      setTool("measure");
+    } else clearVolumeSession();
+    setRulerMenuOpen(false);
+    activeSurface.focus({ preventScroll: true });
   };
+  rulerMenu.parentElement.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !rulerOptions.hidden) {
+      event.preventDefault();
+      setRulerMenuOpen(false);
+      rulerMenu.focus();
+    } else if (event.key === "ArrowDown" && event.target === rulerMenu) {
+      event.preventDefault();
+      setRulerMenuOpen(true);
+      calculateVolume.focus();
+    }
+  });
+  document.addEventListener("click", event => {
+    if (!rulerOptions.hidden && !rulerMenu.contains(event.target) && !rulerOptions.contains(event.target)) setRulerMenuOpen(false);
+  });
   const obliqueScrollJobs = new Map();
   let prefetchTimer;
   let prefetching = false;
@@ -4267,6 +4294,7 @@ function start() {
     byId("close-study").disabled = !groups.length;
     for (const key of controls) byId(key).disabled = !displayed;
     const image = displayed ? core.getImage(activeSurface) : null;
+    rulerMenu.disabled = byId("measure").disabled;
     byId("ellipse").disabled = !image || !!image.color || !isCtSurface(activeSurface);
     windowPresetMenu.disabled = !image || !!image.color;
     updateWindowPresetLabel();
@@ -4349,7 +4377,7 @@ function start() {
     const native = nominal > 0 ? nominal : spacing;
     const column = comparison?.byPane.get(grid);
     if (column?.volume) return { value: comparisonSlab(grid, column) ?? native, editable: false };
-    if (!volume || grid || !spacing || (oblique && projectionMode === "slice")) return { value: native, editable: false };
+    if (!volume || grid || !spacing) return { value: native, editable: false };
     const maximum = spacing * Math.min(31, plane === "axial" ? volume.depth : planeLength(plane));
     const override = thicknessOverrides.get(plane);
     const slab = override ?? (projectionMode === "slice" ? null : Math.min(maximum, spacing * 5));
@@ -4490,7 +4518,7 @@ function start() {
       core.enable(viewport);
       viewport.classList.remove("has-image");
       updateControls(true);
-      for (const key of ["level", "zoom", "pan", "measure", "invert", "reset"]) byId(key).disabled = true;
+      for (const key of ["level", "zoom", "pan", "measure", "ruler-menu", "invert", "reset"]) byId(key).disabled = true;
       imageStatus.textContent = "This slice could not be decoded. Try another slice or series.";
       if (performanceLogging) recordPerformance("slice-error", { stage: "axial", ...imageErrorDetails(error) });
       return false;
@@ -6573,8 +6601,6 @@ function start() {
   function setTool(tool) {
     if (tool === "measure" && activeTool !== "measure") toolBeforeRuler = activeTool;
     activeTool = tool;
-    byId("ruler-options").hidden = tool !== "measure";
-    byId("measure").setAttribute("aria-expanded", tool === "measure");
     for (const name of interactionTools) byId(name).setAttribute("aria-pressed", name === tool);
     reportTools();
   }
@@ -7067,7 +7093,7 @@ function start() {
       }
       if (dragging.measure) {
         const { start, end, kind } = dragging.measure;
-        const volumeMeasurement = kind === "measure" && calculateVolume.checked;
+        const volumeMeasurement = kind === "measure" && calculatingVolume;
         const sufficient = kind === "ellipse" ? Math.abs(start.x - end.x) >= 1 && Math.abs(start.y - end.y) >= 1
           : Math.hypot(start.x - end.x, start.y - end.y) >= .5;
         if (!dragging.resizeEnd && sufficient) {
@@ -7088,7 +7114,7 @@ function start() {
             if (activeTool === "measure") setTool(toolBeforeRuler);
           }
         }
-        if (!volumeMeasurement && !calculateVolume.checked && (!dragging.resizeEnd || activeTool === "measure")) setTool("scroll");
+        if (!volumeMeasurement && !calculatingVolume && (!dragging.resizeEnd || activeTool === "measure")) setTool("scroll");
         if (dragging.resizeEnd && dragging.measure.volumeGroup) {
           surfaces.filter(item => item !== surface && !item.closest(".pane").hidden).forEach(drawMeasurements);
         }
