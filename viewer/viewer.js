@@ -1122,7 +1122,7 @@ function start() {
       refused.push(unreadable + (unreadable === 1 ? " other file" : " other files") +
         " in the folder could not be read. The study may be incomplete.");
     }
-    if (refused.length) importStatus.textContent += " " + refused.join(" ");
+    if (refused.length) importStatus.append(" " + refused.join(" "));
   }
   window.pacsmanDesktop?.onOpenedFiles?.(openFilesFromWindows).catch(console.error);
 
@@ -1371,8 +1371,12 @@ function start() {
         return;
       }
       const count = [...result.studies.values()].reduce((sum, images) => sum + images.size, 0);
-      importStatus.textContent = count + " local images imported." +
-        (result.skipped ? " Skipped " + result.skipped + " unsupported or duplicate files." : "");
+      // The count goes away by itself. What was left out stays.
+      const imported = document.createElement("span");
+      imported.textContent = count + " local images imported.";
+      importStatus.replaceChildren(imported,
+        ...(result.skipped ? [" Skipped " + result.skipped + " unsupported or duplicate files."] : []));
+      setTimeout(() => imported.remove(), 2000);
       for (const [uid, images] of result.studies) {
         const combined = openedLocalStudies.get(uid) ?? new Map();
         for (const [sop, item] of images) combined.set(sop, item);
