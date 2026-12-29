@@ -549,12 +549,10 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .toolbar #ruler-menu:enabled:is(:has(> span:not([hidden])), #measure[aria-pressed="true"] + *) { border-start-end-radius: 16px; border-end-end-radius: 16px; background: var(--active-tool); color: #fff; }
 .toolbar #ruler-menu[aria-expanded="true"] { border-radius: 16px; }
 .toolbar #ruler-menu[aria-expanded="true"] svg { rotate: 180deg; }
-#ruler-options { position: absolute; top: calc(100% + .2rem); right: 0; z-index: 25; padding: .3rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 .45rem 1rem #0008; }
-.toolbar #ruler-options button { display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: max-content; height: auto; padding: 5px 12px 5px 8px; border-radius: 10px; background: transparent; font-size: 11px; line-height: 1.3; text-align: left; }
+#ruler-options { position: absolute; top: calc(100% + .2rem); left: 50%; translate: -50%; z-index: 25; padding: .3rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 .45rem 1rem #0008; }
+.toolbar #ruler-options button { display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: max-content; height: auto; padding: 6px 12px 6px 9px; border-radius: 10px; background: transparent; font-size: 11px; line-height: 1.3; text-align: left; }
 .toolbar #ruler-options button:is(:hover, :focus-visible) { background: var(--selected); }
 .toolbar #ruler-options button[aria-pressed="true"] { background: var(--active-tool); color: #fff; }
-#ruler-options button[aria-pressed="true"] small { color: inherit; }
-#ruler-options small { display: block; color: var(--muted); font-size: 10px; }
 .toolbar #ruler-options svg { flex: none; width: 18px; height: 18px; stroke-width: 1.5; }
 
 #reference-loading {
