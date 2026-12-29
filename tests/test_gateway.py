@@ -208,6 +208,41 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual((job["state"], job["completed"]), ("finished", 6), job)
         self.assertEqual(self.images(study, job["cache"]), 6)
 
+    def test_failed_and_waiting_downloads_leave_the_list_separately(self):
+        slow, failing = ROOT_UID + ".12", ROOT_UID + ".13"
+        STUDIES[slow] = [instance(slow, 1, n) for n in range(1, 61)]
+        STUDIES[failing] = [instance(failing, 1, 1)]
+        SLOW[slow] = 0.1
+        FAILING.add(failing)
+        self.addCleanup(FAILING.discard, failing)
+
+        def job(study):
+            return next((job for job in json.loads(self.call("/api/download-jobs")) if job["study"] == study), None)
+
+        def wait(study, state):
+            for _ in range(150):
+                if job(study)["state"] == state:
+                    return
+                time.sleep(0.1)
+            self.fail(f"{state} expected: {job(study)}")
+
+        def control(action, study=None):
+            body = {"action": action, **({"id": job(study)["id"]} if study else {})}
+            return json.loads(self.call("/api/download-jobs/control", body))
+
+        self.call("/api/download-jobs", {"server": "demo", "studies": [
+            {"study": study, "patient": "DEMO"} for study in (slow, failing)]})
+        wait(slow, "running")
+        self.assertEqual(control("remove", slow), {"cleared": 0})
+        control("pause", slow)
+        wait(slow, "paused")
+        wait(failing, "failed")
+        self.assertEqual(control("clear-failed"), {"cleared": 1})
+        self.assertIsNone(job(failing))
+        self.assertEqual(job(slow)["state"], "paused")
+        self.assertEqual(control("remove", slow), {"cleared": 1})
+        self.assertIsNone(job(slow))
+
     def test_move_accepts_the_pacs_and_refuses_strangers(self):
         study = ROOT_UID + ".6"
         STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]

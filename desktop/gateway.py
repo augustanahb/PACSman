@@ -1882,11 +1882,12 @@ def run_download_job(job):
 
 def control_download(body):
     id, action = body.get("id"), body.get("action")
-    if action == "clear-queue":
+    if action in ("clear-failed", "remove"):
         with DOWNLOAD_LOCK:
-            removable = [key for key, job in DOWNLOAD_JOBS.items()
-                         if job["state"] in ("queued", "paused", "finished", "failed", "canceled")
-                         and "started" not in job]
+            # A download that still has "started" is on its way out, and can be removed a moment later.
+            removable = [key for key, job in DOWNLOAD_JOBS.items() if "started" not in job and (
+                job["state"] in ("failed", "canceled") if action == "clear-failed"
+                else key == id and job["state"] in ("queued", "paused", "failed", "canceled"))]
             stages = []
             for key in removable:
                 job = DOWNLOAD_JOBS.pop(key)
