@@ -32,6 +32,9 @@
   .study-menus > :is(.open-trigger:active, :has(> .open-trigger:active)), .study-menus .open-trigger:active { transition-duration: .12s; }
   .study-menus .open-trigger:active > svg { scale: 1; }
 
+  /* Building the 3D picture keeps the page busy, which would freeze this change halfway. */
+  #toggle-volume-rendering[aria-pressed="true"] { transition: none; }
+
   /* Invert swaps its dark and light halves. */
   #invert[aria-pressed="true"] > svg { rotate: 180deg; }
 

@@ -215,6 +215,7 @@ function start() {
     volumeRenderJob = null;
     volumePanel.hidden = true;
     volumeButton.setAttribute("aria-pressed", "false");
+    volumeButton.closest(".toolbar").classList.remove("volume-open");
     volumeButton.disabled = true;
   }
 
@@ -246,6 +247,7 @@ function start() {
     recordVolumeEvent("3d-open", { build: "native-3d", native: job.native });
     volumePanel.hidden = false;
     volumeButton.setAttribute("aria-pressed", "true");
+    volumeButton.closest(".toolbar").classList.add("volume-open");
     const status = volumePanel.querySelector(".volume-status");
     status.textContent = "Preparing 3D volume…";
     updateControls(true);
