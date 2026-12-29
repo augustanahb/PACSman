@@ -1,6 +1,6 @@
 "use strict";
 
-function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
+function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, compareStudy) {
   const panel = document.getElementById("other-studies");
   const list = panel.querySelector("ul");
   const menu = document.getElementById("other-studies-menu");
@@ -16,6 +16,10 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
   let entries = [];
   let revision = 0;
   let running;
+  // The study that is shown beside the open one as soon as it has loaded.
+  let comparing;
+  // Studies chosen with the compare button stay listed with their check. Others that were added can be hidden.
+  const compared = new Set();
   const waiting = [];
   // Changes when the viewer is closed or shows something else, so that a late study is not added to it.
   let session = 0;
@@ -71,6 +75,17 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
       await retrieve(running);
     }
     paint();
+  }
+
+  function compare(entry) {
+    selected = entry;
+    // A second click while the study loads only adds it.
+    comparing = comparing === entry.study && stateOf(entry) ? undefined : entry.study;
+    if (comparing) compared.add(entry.study);
+    else compared.delete(entry.study);
+    compareStudy(comparing);
+    paint();
+    if (comparing) void run("add", entry);
   }
 
   async function download({ study, patient, server, title, name, date }) {
@@ -144,6 +159,8 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
       }
     } catch (error) {
       showTransfer({ ...progress, state: "Failed", finished: true });
+      if (!previewOpened) compared.delete(study);
+      if (comparing === study && !previewOpened) compareStudy(comparing = undefined);
       // Once a study is on screen, the viewer reports what is missing and offers to retry.
       if (!previewOpened) onStatus(error.message);
     }
@@ -161,13 +178,15 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
     paint();
   };
 
+  function stateOf({ study }) {
+    return running?.entry.study === study ? "Loading…" : waiting.some(task => task.entry.study === study) ? "Queued" : "";
+  }
+
   function paint() {
     const others = entries.filter(entry => !first.has(entry.study) || !opened.has(entry.study));
-    const stateOf = ({ study }) => running?.entry.study === study ? "Loading…"
-      : waiting.some(task => task.entry.study === study) ? "Queued" : "";
     const isAdded = entry => opened.has(entry.study) && !stateOf(entry);
-    const visible = others.filter(entry => showAdded || !isAdded(entry));
-    toggleAdded.hidden = !others.some(isAdded);
+    const visible = others.filter(entry => showAdded || compared.has(entry.study) || !isAdded(entry));
+    toggleAdded.hidden = !others.some(entry => isAdded(entry) && !compared.has(entry.study));
     toggleAdded.title = showAdded ? "Hide added studies" : "Show added studies";
     toggleAdded.setAttribute("aria-label", toggleAdded.title);
     toggleAdded.classList.toggle("is-showing", showAdded);
@@ -204,9 +223,19 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
         }
       };
       button.append(title, detail);
-      if (added) button.insertAdjacentHTML("beforeend",
-        '<svg viewBox="0 0 24 24" role="img" aria-label="Added"><path d="m5 13 4 4L19 7"/></svg>');
-      row.append(button);
+      const beside = document.createElement("button");
+      const awaited = comparing === entry.study && Boolean(state);
+      beside.type = "button";
+      beside.className = "compare-study";
+      beside.title = awaited ? "Opens beside the current study once loaded" : "Compare with the current study";
+      beside.setAttribute("aria-label", "Compare " + entry.title);
+      beside.setAttribute("aria-pressed", String(awaited));
+      beside.classList.toggle("is-added", added);
+      // An added study shows the check, and pointing at it brings the compare icon back.
+      beside.innerHTML = '<svg class="compare-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/></svg>' +
+        (added ? '<svg class="added-icon" viewBox="0 0 24 24" role="img" aria-label="Added"><path d="m5 13 4 4L19 7"/></svg>' : "");
+      beside.onclick = () => compare(entry);
+      row.append(button, beside);
       return row;
     }));
     panel.hidden = !others.length;
@@ -216,6 +245,7 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
     opened = new Set(studyIds);
     if (!id) {
       session++;
+      compared.clear();
       waiting.splice(0, waiting.length, ...waiting.filter(({ action }) => action !== "add"));
     }
     const requested = [...new Set(studyModalities.filter(modality => /^[A-Z0-9_]{1,16}$/.test(modality)))].sort();

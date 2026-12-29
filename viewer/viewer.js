@@ -969,7 +969,7 @@ function start() {
   };
   const otherStudies = window.pacsmanDesktop?.managedDownloads && typeof createOtherStudies === "function"
     ? createOtherStudies(window.pacsmanDesktop, text => { imageStatus.textContent = text; },
-      showSidebarTransfer, monitorDownloads) : null;
+      showSidebarTransfer, monitorDownloads, compareStudy) : null;
   const seriesSidebar = seriesList.parentElement;
   const compareSeries = byId("compare-series");
   const comparisonSelection = new Set();
@@ -1019,6 +1019,65 @@ function start() {
     const focused = Math.max(0, picked.indexOf(activeGroup));
     generation++;
     startComparison(picked.length, picked, focused);
+  }
+
+  // Of the added study's series, the one most like the series on screen: same kind of images, same plane, similar name.
+  function comparableSeries(items, study) {
+    const words = group => new Set(String(value(group[0], "0008103E")).toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean));
+    const normal = group => {
+      const axes = group[0]["00200037"]?.Value?.map(Number);
+      return axes?.length === 6 ? mprCross(axes.slice(0, 3), axes.slice(3)) : null;
+    };
+    const [wanted, plane, thickness] = [words(items), normal(items), Number(value(items[0], "00180050"))];
+    const modality = value(items[0], "00080060");
+    const geometry = !!ctGeometry(items);
+    const score = group => {
+      const named = words(group);
+      const shared = [...named].filter(word => wanted.has(word)).length;
+      const other = normal(group);
+      const otherThickness = Number(value(group[0], "00180050"));
+      return (value(group[0], "00080060") === modality ? 1000 : 0) +
+        (plane && other && Math.abs(mprDot(plane, other)) > .9 ? 50 : 0) +
+        (shared ? 40 * shared / (named.size + wanted.size - shared) : 0) +
+        ((group.length > 1) === (items.length > 1) ? 30 : 0) + (!!ctGeometry(group) === geometry ? 10 : 0) +
+        (thickness > 0 && otherThickness > 0
+          ? 20 * Math.min(thickness, otherThickness) / Math.max(thickness, otherThickness) : 0) +
+        10 * Math.min(group.length, items.length) / Math.max(group.length, items.length);
+    };
+    return groups.map((group, number) => ({ group, number }))
+      .filter(({ group }) => value(group[0], "0020000D") === study && visibleSeries(group))
+      .map(({ group, number }) => ({ number, score: score(group) }))
+      .sort((a, b) => b.score - a.score)[0]?.number;
+  }
+
+  // The study to show beside the series on screen, once all of its images are here.
+  let awaitedComparison;
+  function compareStudy(study) {
+    const active = groups[Number(series.value)];
+    awaitedComparison = study && active ? { study, from: displayedSeriesKey(active[0]) } : undefined;
+    showAwaitedComparison();
+  }
+
+  function showAwaitedComparison() {
+    if (!awaitedComparison) return;
+    const { study, from } = awaitedComparison;
+    const studyOf = group => value(group[0], "0020000D");
+    let current = Number(series.value);
+    // The added study may be on screen by now. It is compared with what was there before.
+    if (!groups[current] || studyOf(groups[current]) === study) {
+      current = groups.findIndex(group => displayedSeriesKey(group[0]) === from && studyOf(group) !== study);
+    }
+    if (current < 0) current = groups.findIndex(group => studyOf(group) !== study && visibleSeries(group));
+    if (current < 0 || pacsLoadingStudies.has(study) || pacsLoadingStudies.has(studyOf(groups[current]))) return;
+    const other = comparableSeries(groups[current], study);
+    if (other === undefined) return;
+    awaitedComparison = undefined;
+    comparisonSelection.clear();
+    comparisonSelection.add(current).add(other);
+    liveComparison = true;
+    series.value = String(current);
+    updateComparisonSelection();
+    applyComparisonSelection();
   }
 
   function stopLiveComparison() {
@@ -1576,6 +1635,7 @@ function start() {
       const order = append ? [...studiesOnScreen(), ...loaded] : loaded;
       if (append) pacsTransfer?.order.push(...loaded);
       displaySeries(imageItems, order, { append: append && groups.length > 0, compare: false });
+      showAwaitedComparison();
     }
     return loaded.length;
   }
@@ -1838,7 +1898,10 @@ function start() {
               total: total ?? previous?.total });
           } else transferError = error;
         }
-        if (outcomes.length) showIncompleteStudies();
+        if (outcomes.length) {
+          showIncompleteStudies();
+          showAwaitedComparison();
+        }
         imageStatus.textContent = transferError || "";
         updateSeriesProgress(checked);
         // Until something is on screen, look for the first images more often. Also do so while MPR waits for the end of
@@ -2008,6 +2071,7 @@ function start() {
 
   function clearViewer(activeTransfer) {
     seriesRangeAnchor = undefined;
+    awaitedComparison = undefined;
     manualSingleLayout = undefined;
     preferMpr = false;
     if (pacsTransfer !== activeTransfer || !activeTransfer) {
