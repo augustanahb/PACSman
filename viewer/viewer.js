@@ -890,6 +890,13 @@ function start() {
   let importing = false;
   const dropZone = byId("drop-zone");
   const importStatus = byId("import-status");
+  importStatus.onclick = () => importStatus.replaceChildren();
+  importStatus.onkeydown = event => {
+    if (!["Enter", " ", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    importStatus.replaceChildren();
+  };
   const searchMenu = byId("pacs-menu");
   const downloadsMenu = byId("downloads-menu");
 
