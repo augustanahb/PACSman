@@ -6,26 +6,27 @@
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/png" href="./images/favicon.png?v=hand-film">
 <link rel="icon" type="image/svg+xml" href="./images/pacsman-icon.svg?v=hand-film">
-<link rel="stylesheet" href="./viewer/style.css?v=windows-0.2.89">
-<link rel="stylesheet" href="./viewer/windows-titlebar.css?v=windows-0.2.89">
-<link rel="stylesheet" href="./viewer/motion.css?v=windows-0.2.89">
-<link rel="stylesheet" href="./viewer/web.css?v=windows-0.2.89">
+<link rel="stylesheet" href="./viewer/style.css?v=windows-0.2.90">
+<link rel="stylesheet" href="./viewer/windows-titlebar.css?v=windows-0.2.90">
+<link rel="stylesheet" href="./viewer/motion.css?v=windows-0.2.90">
+<link rel="stylesheet" href="./viewer/web.css?v=windows-0.2.90">
 <script defer src="./vendor/core.js"></script>
 <script defer src="./vendor/parser.js"></script>
 <script defer src="./vendor/loader.js"></script>
 <script defer src="./vendor/zip.js"></script>
-<script defer src="./viewer/local-import.js?v=windows-0.2.89"></script>
-<script defer src="./viewer/mpr.js?v=windows-0.2.89"></script>
-<script defer src="./viewer/mpr-gpu.js?v=windows-0.2.89"></script>
-<script defer src="./viewer/mpr-threads.js?v=windows-0.2.89"></script>
-<script defer src="./viewer/volume-renderer.js?v=windows-0.2.89"></script>
-<script defer src="./viewer/viewer-preferences.js?v=windows-0.2.89"></script>
-<script defer src="./viewer/viewer-performance.js?v=windows-0.2.89"></script>
-<script defer src="./viewer/slice-renderer.js?v=windows-0.2.89"></script>
-<script defer src="./viewer/slice-reader.js?v=windows-0.2.89"></script>
-<script defer src="./viewer/viewer.js?v=windows-0.2.89"></script>
-<script defer src="./viewer/reference.js?v=windows-0.2.89"></script>
-<script defer src="./viewer/windows-titlebar.js?v=windows-0.2.89"></script>
+<script defer src="./viewer/progress-bar.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/local-import.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/mpr.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/mpr-gpu.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/mpr-threads.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/volume-renderer.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/viewer-preferences.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/viewer-performance.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/slice-renderer.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/slice-reader.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/viewer.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/reference.js?v=windows-0.2.90"></script>
+<script defer src="./viewer/windows-titlebar.js?v=windows-0.2.90"></script>
 </head>
 <body>
 <svg id="enhance-filters" class="enhance-filters" width="0" height="0" aria-hidden="true"></svg>
@@ -134,7 +135,7 @@
   <button id="toggle-volume-rendering" class="shortcut-tool" type="button" disabled aria-pressed="false" aria-controls="volume-rendering" title="Toggle 3D CT rendering">
     <small>3D</small>
   </button>
-  <button id="invert" type="button" disabled aria-label="Invert" title="Invert">
+  <button id="invert" type="button" disabled aria-label="Invert" aria-pressed="false" title="Invert">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5z"/><path d="M5 19 19 5v14z" fill="currentColor" stroke="none"/></svg>
   </button>
   <button id="crosshair" type="button" disabled aria-label="Crosshair" aria-keyshortcuts="F3" title="Crosshair" aria-pressed="true">
@@ -289,7 +290,7 @@
         <h3 id="settings-updates-title">About and updates</h3>
         <div class="settings-card">
           <div class="settings-row">
-            <span><strong>PACSman <span id="settings-version"></span></strong><output id="portable-update-status" aria-live="polite"></output></span>
+            <span><strong>PACSman <span id="settings-version"></span></strong><output id="portable-update-status" aria-live="polite"></output><progress-bar aria-label="Downloading update" hidden></progress-bar></span>
             <div class="settings-buttons" id="update-buttons" hidden>
               <button type="button" id="check-update">Check for updates</button>
               <button type="button" id="settings-update-now" class="primary" hidden>Update now</button>
@@ -308,6 +309,7 @@
 </dialog>
 <section id="update-notice" aria-label="PACSman update" hidden>
   <p id="update-notice-status" role="status"></p>
+  <progress-bar aria-label="Downloading update" hidden></progress-bar>
   <button type="button" id="update-notice-close" class="close-button" aria-label="Close" title="Close">×</button>
   <div class="update-notice-actions">
     <button type="button" id="update-now">Update now</button>
@@ -374,7 +376,7 @@
   <strong id="sidebar-transfer-patient" class="sidebar-transfer-patient"></strong>
   <span id="sidebar-transfer-message" class="sidebar-transfer-message" role="status"></span>
   <span id="sidebar-transfer-detail" class="sidebar-transfer-detail"></span>
-  <progress aria-label="PACS download progress"></progress>
+  <progress-bar aria-label="PACS download progress"></progress-bar>
   <span class="sidebar-transfer-row">
     <span id="sidebar-transfer-state" class="sidebar-transfer-state"></span>
     <span id="sidebar-transfer-count" class="sidebar-transfer-count"></span>
@@ -485,7 +487,7 @@
   </section>
   <div id="dicom-loading" role="status" aria-live="polite" hidden>
     <span id="loading-label"></span>
-    <progress id="loading-progress" aria-labelledby="loading-label"></progress>
+    <progress-bar id="loading-progress" aria-labelledby="loading-label"></progress-bar>
   </div>
   <section class="pane" id="reference-pane" aria-labelledby="reference-title" hidden>
     <div class="reference-heading">
@@ -495,8 +497,8 @@
     <div id="reference-stack" tabindex="0" aria-label="Annotated CT reference. Scroll, drag vertically, or use the arrow keys.">
       <img id="reference-image" draggable="false" alt="">
       <div id="reference-loading" hidden>
-        <label for="reference-progress">Loading reference slices</label>
-        <progress id="reference-progress" value="0" max="1"></progress>
+        <span id="reference-progress-label">Loading reference slices</span>
+        <progress-bar id="reference-progress" aria-labelledby="reference-progress-label" value="0" max="1"></progress-bar>
       </div>
       <span id="reference-error" role="status" hidden>Reference image unavailable.</span>
     </div>
