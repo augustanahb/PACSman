@@ -23,6 +23,8 @@
   .series-actions button:enabled:active,
   .series-view-controls button:enabled:active,
   .close-button:enabled:active,
+  .volume-group > button:enabled:active,
+  .volume-group > .menu > summary:active,
   :is(form, .settings-row, .settings-buttons, .dialog-actions, .export-actions, .update-notice-actions, .actions, .startup-actions, .split-button, .choices, .transfer-heading, .transfer-buttons, header, [role="toolbar"]) > button:enabled:active {
     border-radius: 5px;
     transition-duration: .08s;
@@ -31,6 +33,12 @@
   .study-menus > * { transition: flex-grow var(--spring-fast-time) var(--spring-fast), border-radius var(--spring-fast-time) var(--spring-fast), background-color .12s; }
   .study-menus > :is(.open-trigger:active, :has(> .open-trigger:active)), .study-menus .open-trigger:active { transition-duration: .12s; }
   .study-menus .open-trigger:active > svg { scale: 1; }
+
+  /* The chosen 3D view widens and its neighbors give way. */
+  .volume-view-buttons > button { transition: flex-grow var(--spring-fast-time) var(--spring-fast), border-radius var(--spring-fast-time) var(--spring-fast), background-color .12s; }
+
+  /* Building the 3D picture keeps the page busy, which would freeze this change halfway. */
+  #toggle-volume-rendering[aria-pressed="true"] { transition: none; }
 
   /* Invert swaps its dark and light halves. */
   #invert[aria-pressed="true"] > svg { rotate: 180deg; }
