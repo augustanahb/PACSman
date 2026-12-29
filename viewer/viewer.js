@@ -445,6 +445,24 @@ function start() {
   let paneMenu = null;
   let gridVolume = null;
   let gridVolumeRequest = null;
+  // The first click selects the whole number, so typing replaces it. A second click places the cursor. Enter applies.
+  function prepareNumberField(input) {
+    let entered = false;
+    input.addEventListener("focus", () => {
+      entered = true;
+      input.select();
+    });
+    input.addEventListener("click", () => {
+      if (entered) input.select();
+      entered = false;
+    });
+    input.addEventListener("keydown", event => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      input.blur();
+    });
+  }
+
   const overlay = panes.map((pane, i) => {
     const surface = surfaces[i];
     const patient = document.createElement("div");
@@ -463,18 +481,16 @@ function start() {
     thickness.type = "number";
     thickness.step = "any";
     thickness.setAttribute("aria-label", plane + " thickness in millimeters");
+    thicknessLabel.className = "viewport-thickness";
     thicknessLabel.append("Thickness ", thickness, " mm");
+    const slabNote = document.createElement("div");
+    slabNote.className = "viewport-enhancement viewport-slab";
     const enhancement = document.createElement("div");
     enhancement.className = "viewport-enhancement";
     enhancement.textContent = "IE 0.00";
-    upperRight.append(study, enhancement, thicknessLabel);
+    upperRight.append(study, enhancement, thicknessLabel, slabNote);
     thickness.addEventListener("change", () => setThickness(surface, thickness.valueAsNumber));
-    thickness.addEventListener("keydown", event => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        thickness.blur();
-      }
-    });
+    prepareNumberField(thickness);
     thickness.addEventListener("wheel", event => {
       if (document.activeElement !== thickness || thickness.readOnly || !event.deltaY) return;
       event.preventDefault();
@@ -486,7 +502,7 @@ function start() {
     const projection = document.createElement("select");
     projection.setAttribute("aria-label", plane + " projection mode");
     projection.title = "Projection mode";
-    for (const [value, text] of [["slice", "Default"], ["mip", "MIP"], ["minip", "MinIP"]]) {
+    for (const [value, text] of [["slice", "Average"], ["mip", "MIP"], ["minip", "MinIP"]]) {
       projection.add(new Option(text, value));
     }
     projection.addEventListener("change", () => {
@@ -520,12 +536,7 @@ function start() {
       input.type = "number";
       input.step = "any";
       input.setAttribute("aria-label", plane + " " + label);
-      input.addEventListener("keydown", event => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          input.blur();
-        }
-      });
+      prepareNumberField(input);
       input.addEventListener("change", () => {
         if (input.value !== "" && Number.isFinite(input.valueAsNumber)) {
           selectSurface(surface);
@@ -543,7 +554,7 @@ function start() {
     });
     display.prepend(projection);
     pane.append(patient, upperRight, count, display);
-    return { pane, plane, patient, study, count, display, projection, fields, thicknessLabel, thickness, enhancement };
+    return { pane, plane, patient, study, count, display, projection, fields, thicknessLabel, thickness, slabNote, enhancement };
   });
   const displayBySurface = new Map(surfaces.map((surface, i) => [surface, overlay[i]]));
   let studyMetadata = null;
@@ -2266,20 +2277,18 @@ function start() {
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat) return;
-    const label = target.firstElementChild;
-    const id = target.dataset.copy;
     clearTimeout(target.copiedTimer);
     try {
-      await navigator.clipboard.writeText(id);
-      if (target.dataset.copy !== id) return;
-      target.classList.add("is-copied");
-      label.textContent = "Copied";
+      await navigator.clipboard.writeText(target.dataset.copy);
     } catch {
-      label.textContent = "Could not copy";
+      imageStatus.textContent = "Could not copy the Patient ID.";
+      return;
     }
+    target.classList.add("is-copied");
+    target.title = "Copied";
     target.copiedTimer = setTimeout(() => {
       target.classList.remove("is-copied");
-      label.textContent = target.dataset.copy;
+      target.title = "Copy Patient ID";
     }, 1400);
   }
   const studySidebar = byId("patient-summary").parentElement;
@@ -4346,7 +4355,7 @@ function start() {
   }
 
   function updateDisplayReadout(surface) {
-    const { display, projection, fields, thicknessLabel, thickness } = displayBySurface.get(surface);
+    const { display, projection, fields, thicknessLabel, thickness, slabNote } = displayBySurface.get(surface);
     const image = core.getImage(surface);
     display.hidden = !image || !!image.color;
     const slab = thicknessFor(surface);
@@ -4369,6 +4378,10 @@ function start() {
     projection.title = column && !column.volume ? "Projection requires the full comparison volume"
       : !grid && mprCuts ? "Projection needs more free memory for this series" : "Projection mode";
     projection.value = projection.disabled ? "slice" : grid ? grid.projectionMode ?? "slice" : projectionMode;
+    // Side views hide their fields, so a view that shows more than its plain slice says so in text.
+    const note = projection.value !== "slice" || slab.slab ? projection.selectedOptions[0].text +
+      (slab.value ? " " + Number(slab.value.toFixed(2)) + " mm" : "") : "";
+    if (slabNote.textContent !== note) slabNote.textContent = note;
   }
 
   let stackScrollDirection = -1;

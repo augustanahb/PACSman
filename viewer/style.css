@@ -14,7 +14,6 @@
   --muted: #c3c7cf;
   --accent: #a9c4e0;
   --active-tool: #34526f;
-  --active-tool-line: #7f9fc2;
   --selected: #3e4a59;
   --hover: #333537;
   --warning: #e3b96b;
@@ -56,7 +55,7 @@ input::placeholder { color: #969ba3; }
 button { cursor: pointer; }
 button:hover:enabled { background: var(--hover); }
 button:disabled, select:disabled { opacity: .48; cursor: default; }
-button[aria-pressed="true"]:enabled { color: var(--text); background: var(--selected); }
+button[aria-pressed="true"]:enabled { color: #fff; background: var(--active-tool); }
 form button { background: var(--active-tool); color: #fff; font-weight: 650; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 ul { margin: .65rem 0 0; padding: 0; list-style: none; display: grid; gap: .5rem; }
@@ -130,7 +129,7 @@ header { position: relative; z-index: 5; }
 .volume-views { position: absolute; top: calc(100% + 4px); left: 0; z-index: 1; width: max-content; min-width: 100%; padding: .3rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 .35rem .9rem #0009; }
 .volume-views button { display: flex; align-items: center; gap: .4rem; min-height: 28px; width: 100%; padding: 0 .55rem; border: 0; border-radius: 9px; background: transparent; text-align: left; }
 .volume-views button:hover, .volume-views button:focus-visible { background: var(--control); }
-.volume-views button[aria-pressed="true"] { background: var(--selected); color: #fff; }
+.volume-views button[aria-pressed="true"] { background: var(--active-tool); color: #fff; }
 .volume-views svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
 .volume-orientation { position: absolute; right: .25rem; bottom: .25rem; width: 118px; height: 118px; pointer-events: none; }
 .volume-status { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0; padding: .5rem .9rem; border-radius: 12px; background: var(--panel); color: var(--text); }
@@ -145,40 +144,65 @@ header { position: relative; z-index: 5; }
 .measurement { pointer-events: none; }
 .plane-label { position: absolute; top: .6rem; left: .65rem; padding: .15rem .35rem; background: #141414d9; border-radius: .2rem; color: var(--text); pointer-events: none; }
 .imaging-surface.has-image ~ .empty-viewport { display: none; }
-.viewport-caption { display: none; position: absolute; z-index: 1; pointer-events: none; padding: .18rem .35rem; border-radius: 3px; background: #090909bb; color: var(--text); font: 12px/1.35 ui-monospace, Consolas, monospace; white-space: pre-line; overflow-wrap: anywhere; text-shadow: 0 1px 2px #000; }
+.viewport-caption { display: none; position: absolute; z-index: 1; pointer-events: none; padding: .18rem .35rem; border-radius: 3px; background: #090909bb; color: var(--text); font: var(--annotation-size)/1.35 ui-monospace, Consolas, monospace; white-space: pre-line; overflow-wrap: anywhere; text-shadow: 0 1px 2px #000; }
 .viewport-caption:empty { display: none !important; }
 .imaging-surface.has-image ~ .viewport-count,
 .pane-main .imaging-surface.has-image ~ .viewport-caption { display: block; }
 .viewport-patient { top: .4rem; left: .45rem; max-width: 45%; }
-.viewport-upper-right { position: absolute; top: .4rem; right: .45rem; z-index: 2; max-width: 45%; text-align: right; pointer-events: none; }
+.viewport-upper-right { position: absolute; top: .4rem; right: .45rem; z-index: 2; display: flex; flex-direction: column; align-items: flex-end; max-width: 45%; text-align: right; pointer-events: none; }
 .viewport-upper-right .viewport-study { position: static; }
 .viewport-enhancement {
   display: none;
-  padding: .1rem .25rem;
+  padding: 0;
   color: var(--text);
-  font: 11px/1.2 ui-monospace, Consolas, monospace;
+  font: var(--annotation-size)/1.35 ui-monospace, Consolas, monospace;
   text-shadow: 0 1px 2px #000, 0 0 3px #000;
 }
 .imaging-surface.has-image ~ .viewport-upper-right .viewport-enhancement { display: block; }
+.imaging-surface.has-image ~ .viewport-upper-right .viewport-slab { display: var(--slab-note, none); }
 
 .pane-main .imaging-surface.has-image ~ .viewport-upper-right .viewport-study,
 .image-stage[data-layout^="compare"] .grid-pane .imaging-surface.has-image ~ .viewport-upper-right .viewport-study { display: block; }
-.viewport-upper-right label { display: none; color: #9fd8e5; background: #080808db; font: 11px/1.2 ui-monospace, Consolas, monospace; border-radius: .3rem; padding: .12rem .25rem; }
-.imaging-surface.has-image ~ .viewport-upper-right label { display: inline-flex; align-items: center; white-space: pre; }
-.viewport-upper-right input { pointer-events: auto; width: 5ch; text-align: right; min-height: 0; padding: .05rem .12rem; border: 0; border-bottom: 1px solid #547782; border-radius: 0; background: #101719; color: inherit; appearance: textfield; }
-.viewport-upper-right input::-webkit-inner-spin-button { appearance: none; }
+/* Thickness is a line of text like the ones above it, in blue where it can be changed. Pointing at it shows its box.
+   A click selects the number, to type a new one or to turn the wheel. */
+.imaging-surface.has-image ~ .viewport-upper-right .viewport-thickness { display: var(--fields, inline-flex); align-items: baseline; margin: 1px -6px 0 0; padding: 2px 6px; border-radius: 8px; color: var(--text); font: var(--annotation-size)/1.35 ui-monospace, Consolas, monospace; text-shadow: 0 1px 2px #000, 0 0 3px #000; white-space: pre; }
+.viewport-thickness input { width: 6ch; min-height: 0; padding: 0; border: 0; border-radius: 0; outline: 0; background: none; color: inherit; font: inherit; text-align: right; text-shadow: inherit; appearance: textfield; field-sizing: content; }
+@supports (field-sizing: content) { .viewport-thickness input { width: auto; min-width: 1ch; } }
+.viewport-thickness input::-webkit-inner-spin-button { appearance: none; }
+.imaging-surface.has-image ~ .viewport-upper-right .viewport-thickness:has(input:not(:read-only)) { color: #87ceeb; cursor: text; pointer-events: auto; }
+.viewport-thickness:has(input:not(:read-only)):is(:hover, :focus-within) { background: var(--raised); }
+.viewport-thickness:has(input:not(:read-only)):focus-within { outline: 2px solid var(--accent); }
+/* The number fields on the images. A click anywhere on a row, its label included, selects the number. */
+.viewport-display :is(input, select) { min-height: 2.15em; padding: .15em .7em; border: 0; border-radius: .7em; background: var(--raised); color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
+.viewport-display input { width: 4.9em; text-align: right; appearance: textfield; cursor: text; }
+.viewport-display :is(input, select):enabled:hover { background: #42454a; }
+.viewport-display :is(input, select):focus { outline: 2px solid var(--accent); outline-offset: 0; }
 .viewport-patient, .viewport-study {
   padding: 0;
   background: transparent;
   text-shadow: 0 1px 2px #000, 0 0 3px #000;
 }
 .viewport-count { bottom: .4rem; right: .45rem; }
-.viewport-display { position: absolute; bottom: .4rem; left: .45rem; z-index: 2; display: none; width: max-content; padding: .18rem .3rem; border-radius: .3rem; background: #080808db; color: #9fd8e5; font: 11px/1.2 ui-monospace, Consolas, monospace; }
-.imaging-surface.has-image ~ .viewport-display { display: grid; gap: .12rem; }
-.viewport-display select, .viewport-display input { min-height: 0; padding: .06rem .18rem; border: 0; border-bottom: 1px solid #547782; border-radius: 0; background: #101719; color: inherit; }
+.viewport-display { position: absolute; bottom: .4rem; left: .45rem; z-index: 2; display: none; width: max-content; padding: .6em; border-radius: 1.25em; background: #1e2022e6; color: var(--muted); font: var(--field-size)/1.3 var(--font); }
+.imaging-surface.has-image ~ .viewport-display { display: var(--fields, grid); gap: .4em; }
 .viewport-display select:disabled { opacity: .8; }
-.viewport-display label { display: flex; align-items: center; justify-content: space-between; gap: .35rem; }
-.viewport-display input { width: 5ch; text-align: right; appearance: textfield; }
+/* The fields scale with their view, from 10px text in a small one to 13px in a large one. */
+.image-stage > section { container-type: size; }
+.image-stage > section > * { --annotation-size: clamp(12px, 10px + .8cqmin, 14px); }
+.viewport-display { --field-size: clamp(10px, 8px + .8cqmin, 13px); }
+/* The small views of a large grid have no room for the fields. */
+@container (width < 360px) or (height < 300px) {
+  .grid-pane :is(.viewport-display, .viewport-thickness) { --fields: none; }
+  .grid-pane .viewport-slab { --slab-note: block; }
+}
+.viewport-slab { white-space: nowrap; }
+/* The small side views of MPR and of a comparison show no fields, only a line of text while they show a thicker slab.
+   Double-clicking one enlarges it and shows its fields. */
+:is(.image-stage.mpr:not([data-layout]) > .pane:not(.pane-main),
+  .has-comparison-reformats[data-layout="compare2"] > :is([data-plane="grid3"], [data-plane="grid4"], [data-plane="grid5"], [data-plane="grid6"]),
+  .has-comparison-reformats[data-layout="compare3"] > :is([data-plane="grid4"], [data-plane="grid5"], [data-plane="grid6"])
+):not(.is-expanded-pane) { --fields: none; --slab-note: block; }
+.viewport-display label { display: flex; align-items: center; justify-content: space-between; gap: .75em; padding-left: .3em; cursor: text; }
 .viewport-display input::-webkit-inner-spin-button { appearance: none; }
 .pane-main .imaging-surface.has-image ~ .plane-label { display: none; }
 #study-empty { margin: .45rem .2rem; }
@@ -274,14 +298,12 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .patient-summary { margin: 0 0 .4rem; padding: .25rem .3rem .45rem; border: 0; border-radius: 0; background: none; }
 .patient-summary h2 { margin: 0; overflow-wrap: anywhere; }
 .patient-id { display: flex; align-items: baseline; margin: 1px 0 3px; color: var(--muted); font-size: 11px; white-space: nowrap; }
-/* Click the number to copy it: the hover color and the copy icon say so, and a check follows. */
-.copy-id { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 1px 5px; border-radius: 6px; color: var(--text); font-variant-numeric: tabular-nums; white-space: normal; cursor: pointer; }
-.copy-id > span { min-width: 0; overflow-wrap: anywhere; }
-.copy-id svg { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
-.copy-id:is(:hover, :focus-visible, .is-copied) { background: var(--raised); }
+/* Click the number to copy it. Pointing at it shows a copy icon, which turns into a check. The number itself stays put. */
+.copy-id { display: flex; align-items: center; gap: 5px; min-width: 0; margin-left: 4px; color: var(--text); font-variant-numeric: tabular-nums; white-space: normal; cursor: pointer; outline: 0; }
+.copy-id > span { min-width: 0; margin: 0; color: inherit; font-size: 11px; overflow-wrap: anywhere; }
+.copy-id svg { flex: none; width: 12px; height: 12px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
 .copy-id:is(:hover, :focus-visible, .is-copied) svg { opacity: 1; }
-.copy-id:focus-visible { outline-offset: -2px; }
-.copy-id.is-copied { color: var(--accent); }
+.copy-id:focus-visible > span { text-decoration: underline; text-underline-offset: 3px; }
 .copy-id:not(.is-copied) .copied-icon, .copy-id.is-copied .copy-icon { display: none; }
 .series-patient-heading { grid-column: 1 / -1; }
 .study-details summary { color: var(--muted); font-size: 10px; cursor: pointer; }
@@ -324,7 +346,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .series-study-heading { display: flex; align-items: center; gap: 5px; }
 .series-study-heading > .series-tree-icon { width: 13px; height: 13px; }
 .series-unshown-note { grid-column: 1 / -1; padding: 6px 4px; font-size: 10px; color: var(--warning); }
-:is(#series-list, .series-import-list) .series-study-heading > span { font-size: inherit; line-height: 1.25; }
+:is(#series-list, .series-import-list) .series-study-heading > span:not(.series-incomplete) { display: -webkit-box; margin: 0; color: inherit; font-size: inherit; line-height: 1.25; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .series-study-heading > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .series-tree-icon { flex: 0 0 auto; width: 12px; height: 12px; align-self: center; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
 #other-studies { margin-bottom: 6px; }
@@ -349,15 +371,16 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .other-studies-menu { position: fixed; z-index: 150; display: grid; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .other-studies-menu button { border-radius: 8px; background: transparent; text-align: left; padding: 4px 7px; font-size: 11px; }
 .series-import-duplicate { display: none; }
-/* Each button is as wide as its own text plus an equal share of the rest, so the longest label keeps its margin. */
-.series-actions { display: flex; gap: 2px; margin-bottom: .35rem; }
+/* Equal buttons. The text and icons are sized so that the longest label, Compare, keeps a margin. */
+.series-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; margin-bottom: .35rem; }
 .series-footer { margin: .35rem 0 0; }
-.series-footer button { flex-basis: 0; }
-.series-actions button { display: flex; align-items: center; justify-content: center; flex: 1 1 auto; gap: .22rem; min-height: 28px; padding: 0 4px; border-radius: 8px; font-size: 11px; white-space: nowrap; }
+.series-actions button { display: flex; align-items: center; justify-content: center; gap: 3px; min-width: 0; min-height: 28px; padding: 0; border-radius: 8px; font-size: 10.5px; white-space: nowrap; }
 .series-actions button:first-child { border-radius: 14px 8px 8px 14px; }
 .series-actions button:last-child { border-radius: 8px 14px 14px 8px; }
 .series-actions small { font: inherit; }
-.series-actions svg { flex: 0 0 13px; width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+/* Button labels all look like the active tool's name in the toolbar. */
+#worklist-menu, .series-actions button, .toolbar #window-preset { font-size: 10px; font-weight: 750; }
+.series-actions svg { flex: 0 0 11px; width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 #series-list { display: grid; gap: 3px; margin: 0; }
 #series-list button { position: relative; display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border-radius: 4px; }
 /* Series read as one list per study: only the first and last rows have round corners. */
@@ -366,7 +389,9 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 /* The open series, and every series being compared: a tinted row. */
 .series-import-row > button[aria-pressed="true"],
 #series-list button:is([aria-pressed="true"], .is-compare-selected:not(:disabled)) { border-radius: 10px; background: var(--selected); color: #fff; }
-#series-list strong { display: block; overflow-wrap: anywhere; font-size: 11px; font-weight: 580; line-height: 1.2; }
+#series-list strong { display: block; overflow-wrap: anywhere; font-size: 11px; font-weight: 420; line-height: 1.2; }
+#series-list button:not([aria-pressed="true"], .is-compare-selected) strong { color: var(--muted); }
+#series-list .copy-id > span { font-size: 11px; }
 #series-list span { font-size: 10px; font-variant-numeric: tabular-nums; line-height: 1.2; }
 .series-thumb { width: 55px; height: 55px; border-radius: 7px; background: #050505; }
 #alignment-status { margin: .35rem 0 0; font-size: 10px; }
@@ -394,7 +419,8 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 
 /* PACS server picker and settings dialog */
 .worklist-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: .55rem; }
-.series-study-heading { grid-column: 1 / -1; padding: 2px; font-size: 11px; font-weight: 600; }
+/* The study stands out over its series: larger, white and bold. A long title takes a second line before it is cut off. */
+.series-study-heading { grid-column: 1 / -1; padding: 3px 2px; color: #fff; font-size: 12.5px; font-weight: 650; }
 .worklist-heading h2 { margin: 0; }
 .worklist-heading button { display: grid; place-items: center; width: 30px; min-height: 28px; padding: 0; }
 .worklist-heading button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
@@ -472,7 +498,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .settings-row select { flex: none; max-width: 55%; }
 .settings-row input[type="checkbox"] { appearance: none; position: relative; flex: none; width: 44px; height: 26px; min-height: 0; margin: 0; padding: 0; border: 2px solid #8d9199; border-radius: 13px; background: var(--raised); cursor: pointer; }
 .settings-row input[type="checkbox"]::before { content: ""; position: absolute; top: 4px; left: 4px; width: 14px; height: 14px; border-radius: 50%; background: #8d9199; }
-.settings-row input[type="checkbox"]:checked { border-color: var(--active-tool-line); background: var(--active-tool); }
+.settings-row input[type="checkbox"]:checked { border-color: var(--active-tool); background: var(--active-tool); }
 .settings-row input[type="checkbox"]:checked::before { top: 1px; left: 19px; width: 20px; height: 20px; background: #fff; }
 .settings-row input[type="checkbox"]:checked::after { content: ""; position: absolute; top: 6px; left: 26px; width: 4px; height: 7px; border: solid var(--active-tool); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .settings-buttons { display: flex; flex: none; gap: 6px; }
@@ -573,17 +599,19 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 /* Tools are icons; the active one is filled and also shows its name and key. One tool is active at a time.
    Inside More tools every tool keeps its name. */
 .toolbar .tool-group .shortcut-tool:not([aria-label="Clear all annotations"], #toggle-volume-rendering)[aria-pressed="true"]:enabled { width: auto; padding: 0 11px 0 9px; border-radius: 16px; }
-.toolbar .tool-group .shortcut-tool:not([aria-pressed="true"]:enabled) small,
-.toolbar .tool-group #toggle-volume-rendering small { display: none; }
-.toolbar .shortcut-tool[aria-pressed="true"]:enabled { border-color: var(--active-tool-line); background: var(--active-tool); color: #fff; }
+.toolbar .tool-group .shortcut-tool:not(#toggle-volume-rendering, [aria-pressed="true"]:enabled) small { display: none; }
+.toolbar .shortcut-tool[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; }
 .toolbar .shortcut-tool[aria-pressed="true"]:enabled small { font-weight: 750; }
+.toolbar #toggle-volume-rendering small { font-size: 13px; font-weight: 700; }
 .toolbar .shortcut-tool[aria-pressed="true"]:enabled kbd { color: inherit; font-weight: 650; }
 /* On a narrow window the active tool can sit inside More tools. */
-.toolbar .more-tools:has(:is(#scroll, #level, #rotate-image, #zoom, #pan, #measure, #ellipse, #enhance)[aria-pressed="true"]) > summary { border-color: var(--active-tool-line); background: var(--active-tool); color: #fff; }
-/* On/off buttons show their state with a colored icon, so they never look like the active tool. */
-.toolbar :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { border-color: transparent; background: var(--control); color: var(--accent); }
+.toolbar .more-tools:has(:is(#scroll, #level, #rotate-image, #zoom, #pan, #measure, #ellipse, #enhance)[aria-pressed="true"]) > summary { background: var(--active-tool); color: #fff; }
+/* On/off buttons that are on turn round and fill with a softer blue than the active tool, which also has a name. */
+.toolbar .tool-group :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { border-radius: 16px; background: var(--active-tool); color: #fff; }
+.toolbar .tool-group :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled:hover { background: #3f6184; }
+.toolbar .more-tools :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; }
 .series-actions button[aria-pressed="true"]:enabled,
-.series-view-controls button[aria-pressed="true"]:enabled { border-radius: 14px; background: var(--selected); color: #fff; }
+.series-view-controls button[aria-pressed="true"]:enabled { border-radius: 14px; background: var(--active-tool); color: #fff; }
 #toggle-annotations .annotation-slash path:first-child { stroke: var(--panel); stroke-width: 4.5; }
 
 @media (max-width: 850px) { .volume-toolbar, .volume-exclusions { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
@@ -687,7 +715,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .series-import-row > button { position: relative; width: 100%; text-align: left; display: grid; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border-radius: 4px; }
 .series-import-row > button:disabled { opacity: 1; background: transparent; }
 .series-import-row > button:enabled:hover { background: var(--hover); }
-.series-import-list strong { display: block; font-size: 11px; font-weight: 580; line-height: 1.2; overflow-wrap: anywhere; }
+.series-import-list strong { display: block; font-size: 11px; font-weight: 420; line-height: 1.2; overflow-wrap: anywhere; }
 .series-import-list span { font-size: 10px; }
 .series-import-list progress, .pacs-series-progress { position: absolute; left: 0; right: 0; bottom: 0; display: block; width: 100%; height: 2px; margin: 0; border: 0; border-radius: 0; appearance: none; -webkit-appearance: none; background: #ffffff12; color: var(--accent); pointer-events: none; }
 :is(.series-import-list progress, .pacs-series-progress)::-webkit-progress-bar { background: #ffffff12; }
