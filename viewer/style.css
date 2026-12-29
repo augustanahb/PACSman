@@ -211,20 +211,14 @@ header { position: relative; z-index: 5; }
 .empty-viewport p { font-size: 11px; }
 #dicom-loading { position: absolute; z-index: 4; right: .65rem; bottom: 1.65rem; width: min(260px, calc(100% - 1.3rem)); padding: .7rem .85rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); font-size: 11px; pointer-events: none; }
 #dicom-loading { box-shadow: 0 .3rem 1rem #0009; }
-/* Every progress bar: a rounded slate blue line. The thin bars in the series list have their own style below. */
-progress { appearance: none; height: 5px; border: 0; border-radius: 3px; overflow: hidden; background: var(--raised); color: var(--accent); }
-progress::-webkit-progress-bar { background: transparent; }
-progress::-webkit-progress-value { border-radius: 3px; background: var(--accent); }
-progress::-moz-progress-bar { border-radius: 3px; background: var(--accent); }
-progress:indeterminate { background: linear-gradient(var(--accent), var(--accent)) -60% 0 / 36% 100% no-repeat, var(--raised); animation: series-import-progress 1.25s linear infinite; }
-progress:indeterminate::-moz-progress-bar { background: transparent; }
-#loading-progress { display: block; width: 100%; margin-top: .45rem; }
+/* viewer/progress-bar.js draws the progress bars. */
+#loading-progress { margin-top: .45rem; }
 #pacs-transfer { position: fixed; z-index: 8; top: 3.5rem; right: .8rem; width: min(270px, calc(100vw - 1.6rem)); padding: .65rem .8rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); box-shadow: 0 .35rem 1rem #0008; pointer-events: none; }
 #pacs-transfer-details { margin: .35rem 0 0; font-variant-numeric: tabular-nums; }
 #pacs-transfer-details:empty { display: none; }
 .grid-loading { position: absolute; z-index: 3; left: .45rem; right: .45rem; bottom: 1.65rem; max-width: 180px; margin-left: auto; padding: .35rem .6rem; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font-size: 10px; pointer-events: none; }
 .grid-loading span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.grid-loading progress { display: block; width: 100%; margin-top: .3rem; }
+.grid-loading progress-bar { margin-top: .3rem; }
 .imaging-surface.crosshair-handle, #viewport.has-image.crosshair-handle { cursor: grab; }
 .imaging-surface.crosshair-handle:active, #viewport.has-image.crosshair-handle:active { cursor: grabbing; }
 .imaging-surface.crosshair-rotate, #viewport.has-image.crosshair-rotate,
@@ -521,6 +515,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #update-notice { position: fixed; bottom: 16px; right: 16px; z-index: 100; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; max-width: min(272px, calc(100vw - 32px)); padding: 8px 8px 10px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 6px 22px #0006; }
 #update-notice[hidden] { display: none; }
 #update-notice-status { margin: 0; overflow-wrap: anywhere; }
+#update-notice progress-bar { grid-row: 2; grid-column: 1 / -1; width: 222px; max-width: 100%; margin-right: 8px; }
 #update-notice .close-button { align-self: start; width: 24px; min-height: 24px; font-size: 18px; }
 .update-notice-actions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; justify-content: flex-end; gap: 4px; padding-right: 2px; }
 .update-notice-actions[hidden] { display: none; }
@@ -586,7 +581,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
   font-size: 11px;
   pointer-events: none;
 }
-#reference-progress { display: block; width: 100%; margin-top: .4rem; }
+#reference-progress { margin-top: .4rem; }
 
 .enhance-filters { position: absolute; pointer-events: none; }
 .imaging-surface[data-enhance] .cornerstone-canvas { filter: var(--enhancement-filter); }
@@ -607,9 +602,9 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 /* On a narrow window the active tool can sit inside More tools. */
 .toolbar .more-tools:has(:is(#scroll, #level, #rotate-image, #zoom, #pan, #measure, #ellipse, #enhance)[aria-pressed="true"]) > summary { background: var(--active-tool); color: #fff; }
 /* On/off buttons that are on turn round and fill with a softer blue than the active tool, which also has a name. */
-.toolbar .tool-group :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { border-radius: 16px; background: var(--active-tool); color: #fff; }
-.toolbar .tool-group :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled:hover { background: #3f6184; }
-.toolbar .more-tools :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; }
+.toolbar .tool-group :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { border-radius: 16px; background: var(--active-tool); color: #fff; }
+.toolbar .tool-group :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled:hover { background: #3f6184; }
+.toolbar .more-tools :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; }
 .series-actions button[aria-pressed="true"]:enabled,
 .series-view-controls button[aria-pressed="true"]:enabled { border-radius: 14px; background: var(--active-tool); color: #fff; }
 #toggle-annotations .annotation-slash path:first-child { stroke: var(--panel); stroke-width: 4.5; }
@@ -717,25 +712,8 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .series-import-row > button:enabled:hover { background: var(--hover); }
 .series-import-list strong { display: block; font-size: 11px; font-weight: 420; line-height: 1.2; overflow-wrap: anywhere; }
 .series-import-list span { font-size: 10px; }
-.series-import-list progress, .pacs-series-progress { position: absolute; left: 0; right: 0; bottom: 0; display: block; width: 100%; height: 2px; margin: 0; border: 0; border-radius: 0; appearance: none; -webkit-appearance: none; background: #ffffff12; color: var(--accent); pointer-events: none; }
-:is(.series-import-list progress, .pacs-series-progress)::-webkit-progress-bar { background: #ffffff12; }
-:is(.series-import-list progress, .pacs-series-progress)::-webkit-progress-value { background: color-mix(in srgb, var(--accent) 60%, transparent); }
-:is(.series-import-list progress, .pacs-series-progress)::-moz-progress-bar { background: color-mix(in srgb, var(--accent) 60%, transparent); }
-
-:is(.series-import-list progress, .pacs-series-progress):indeterminate {
-  appearance: none;
-  border: 0;
-  border-radius: 2px;
-  background: linear-gradient(color-mix(in srgb, var(--accent) 60%, transparent), color-mix(in srgb, var(--accent) 60%, transparent)) -60% 0 / 36% 100% no-repeat, #ffffff12;
-  animation: series-import-progress 1.25s linear infinite;
-}
-:is(.series-import-list progress, .pacs-series-progress):indeterminate::-webkit-progress-bar { background: transparent; }
-:is(.series-import-list progress, .pacs-series-progress):indeterminate::-webkit-progress-value { background: transparent; }
-:is(.series-import-list progress, .pacs-series-progress):indeterminate::-moz-progress-bar { background: transparent; }
-@keyframes series-import-progress { to { background-position: 160% 0; } }
-@media (prefers-reduced-motion: reduce) {
-  progress:indeterminate, :is(.series-import-list progress, .pacs-series-progress):indeterminate { animation: none; background-position: 50% 0; }
-}
+/* The bars in the series list are flat: there can be many at once, in little space. */
+:is(.series-import-list, #series-list) progress-bar { position: absolute; left: 0; right: 0; bottom: 0; pointer-events: none; }
 
 .image-stage[data-pane-expanded] { display: block; position: relative; }
 .image-stage[data-pane-expanded][data-layout]:has(#reference-pane:not([hidden])) { margin-right: 0; }
@@ -749,7 +727,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 
 #sidebar-transfers { min-width: 0; max-height: 45%; overflow-y: auto; }
 .sidebar-transfer { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; min-width: 0; max-width: 100%; overflow: hidden; gap: 3px; padding: .5rem .6rem; border-radius: 10px; font-size: 10px; text-align: left; }
-.sidebar-transfer progress { width: 100%; }
+.sidebar-transfer progress-bar { width: 100%; }
 .sidebar-transfer-detail { color: var(--muted); }
 
 .sidebar-transfer-patient, .sidebar-transfer-message, .sidebar-transfer-detail { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -414,7 +414,7 @@ function start() {
     const measurement = document.createElement("canvas");
     const indicator = document.createElement("div");
     const loadingLabel = document.createElement("span");
-    const progress = document.createElement("progress");
+    const progress = document.createElement("progress-bar");
     pane.dataset.plane = "grid" + (i + 1);
     pane.className = "pane grid-pane";
     pane.hidden = true;
@@ -947,7 +947,7 @@ function start() {
     indicator.hidden = true;
     const label = document.createElement("span");
     label.textContent = "Preparing MPR…";
-    const progress = document.createElement("progress");
+    const progress = document.createElement("progress-bar");
     progress.setAttribute("aria-label", "MPR loading progress");
     indicator.append(label, progress);
     surface.closest(".pane").append(indicator);
@@ -1209,10 +1209,11 @@ function start() {
         const row = document.createElement("li");
         const title = document.createElement("strong");
         const count = document.createElement("span");
-        const bar = document.createElement("progress");
+        const bar = document.createElement("progress-bar");
         const number = value(item, "00200011");
         title.textContent = value(item, "0008103E") || value(item, "00181030") ||
           "Series " + (number || loadingSeries.size + 1);
+        bar.toggleAttribute("flat", true);
         bar.setAttribute("aria-label", "Reading " + title.textContent);
         const preview = document.createElement("canvas");
         preview.width = preview.height = 112;
@@ -1777,7 +1778,7 @@ function start() {
         if (element.textContent !== (value ?? "")) element.textContent = value ?? "";
         if (field === "message" || field === "detail" || field === "patient") element.title = value ?? "";
       }
-      const bar = row.querySelector("progress");
+      const bar = row.querySelector("progress-bar");
       bar.hidden = Boolean(finished);
       if (knownTotal && completed != null) {
         bar.max = total;
@@ -2094,8 +2095,9 @@ function start() {
       button.title = [title.textContent, detail.textContent].filter(Boolean).join(" · ");
       const expected = Number(value(item, "00201209")) || seriesTotals.get(value(item, "0020000E"));
       if (pacsLoadingStudies.has(uid) && !(expected > 0 && items.length >= expected && !seriesAwaited.get(value(item, "0020000E")))) {
-        const bar = document.createElement("progress");
+        const bar = document.createElement("progress-bar");
         bar.className = "pacs-series-progress";
+        bar.toggleAttribute("flat", true);
         bar.dataset.series = displayedSeriesKey(item);
         bar.dataset.uid = value(item, "0020000E");
         bar.dataset.listed = items.length;
@@ -2507,7 +2509,7 @@ function start() {
     }
     const label = indicator.querySelector("span");
     if (label.textContent !== message) label.textContent = message;
-    const progress = indicator.querySelector("progress");
+    const progress = indicator.querySelector("progress-bar");
     if (total) {
       progress.max = total;
       progress.value = completed;
@@ -4623,9 +4625,11 @@ function start() {
   function updateWindowPresetLabel() {
     const settings = windowPresetMenu.disabled ? null : core.getViewport(activeSurface);
     let selected = "";
+    let inverted = false;
     if (settings) {
       const image = core.getImage(activeSurface);
       const initial = core.getDefaultViewportForImage(activeSurface, image);
+      inverted = Boolean(settings.invert) !== Boolean(initial.invert);
       if (settings.voi.windowCenter === initial.voi.windowCenter &&
           settings.voi.windowWidth === initial.voi.windowWidth && settings.voiLUT === initial.voiLUT) {
         selected = "1";
@@ -4638,6 +4642,7 @@ function start() {
         }
       }
     }
+    byId("invert").setAttribute("aria-pressed", inverted);
     if (selected === displayedPreset) return;
     displayedPreset = selected;
     windowPresetMenu.firstElementChild.textContent = windowPresets.get(selected)?.name ?? "Window preset";
@@ -6314,6 +6319,7 @@ function start() {
     const now = byId("settings-update-now");
     const check = byId("check-update");
     const noticeNow = byId("update-now");
+    const updateBars = [notice, settings.querySelector('section[data-section="updates"]')].map(place => place.querySelector("progress-bar"));
     let updating = false;
     let ready = false;
     function setReady(value) {
@@ -6325,6 +6331,7 @@ function start() {
     async function applyUpdate() {
       if (updating) return;
       updating = now.disabled = check.disabled = noticeActions.hidden = true;
+      for (const bar of updateBars) bar.hidden = false;
       status.textContent = noticeStatus.textContent = ready ? "Relaunching..." : "Downloading update...";
       try {
         if (ready) {
@@ -6344,6 +6351,7 @@ function start() {
         notice.hidden = settings.open;
       }
       updating = now.disabled = check.disabled = noticeActions.hidden = false;
+      for (const bar of updateBars) bar.hidden = true;
     }
     async function checkForUpdate(manual = false) {
       if (check.disabled || updating || ready) return;
@@ -6536,7 +6544,10 @@ function start() {
   for (const tool of interactionTools) {
     byId(tool).onclick = () => setTool(activeTool === tool ? "scroll" : tool);
   }
-  byId("invert").onclick = () => changeViewport(v => { v.invert = !v.invert; });
+  byId("invert").onclick = () => {
+    changeViewport(v => { v.invert = !v.invert; });
+    updateWindowPresetLabel();
+  };
   byId("reset").onclick = () => {
     for (const surface of surfaces) {
       cancelAnimationFrame(zoomAnimations.get(surface)?.frame);
