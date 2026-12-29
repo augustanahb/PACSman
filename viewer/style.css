@@ -144,7 +144,7 @@ header { position: relative; z-index: 5; }
 .measurement { pointer-events: none; }
 .plane-label { position: absolute; top: .6rem; left: .65rem; padding: .15rem .35rem; background: #141414d9; border-radius: .2rem; color: var(--text); pointer-events: none; }
 .imaging-surface.has-image ~ .empty-viewport { display: none; }
-.viewport-caption { display: none; position: absolute; z-index: 1; pointer-events: none; padding: .18rem .35rem; border-radius: 3px; background: #090909bb; color: var(--text); font: 12px/1.35 ui-monospace, Consolas, monospace; white-space: pre-line; overflow-wrap: anywhere; text-shadow: 0 1px 2px #000; }
+.viewport-caption { display: none; position: absolute; z-index: 1; pointer-events: none; padding: .18rem .35rem; border-radius: 3px; background: #090909bb; color: var(--text); font: var(--annotation-size)/1.35 ui-monospace, Consolas, monospace; white-space: pre-line; overflow-wrap: anywhere; text-shadow: 0 1px 2px #000; }
 .viewport-caption:empty { display: none !important; }
 .imaging-surface.has-image ~ .viewport-count,
 .pane-main .imaging-surface.has-image ~ .viewport-caption { display: block; }
@@ -153,9 +153,9 @@ header { position: relative; z-index: 5; }
 .viewport-upper-right .viewport-study { position: static; }
 .viewport-enhancement {
   display: none;
-  padding: .1rem .25rem;
+  padding: 0;
   color: var(--text);
-  font: 11px/1.2 ui-monospace, Consolas, monospace;
+  font: var(--annotation-size)/1.35 ui-monospace, Consolas, monospace;
   text-shadow: 0 1px 2px #000, 0 0 3px #000;
 }
 .imaging-surface.has-image ~ .viewport-upper-right .viewport-enhancement { display: block; }
@@ -163,15 +163,20 @@ header { position: relative; z-index: 5; }
 
 .pane-main .imaging-surface.has-image ~ .viewport-upper-right .viewport-study,
 .image-stage[data-layout^="compare"] .grid-pane .imaging-surface.has-image ~ .viewport-upper-right .viewport-study { display: block; }
+/* Thickness is a line of text like the ones above it, in blue where it can be changed. Pointing at it shows its box.
+   A click selects the number, to type a new one or to turn the wheel. */
+.imaging-surface.has-image ~ .viewport-upper-right .viewport-thickness { display: var(--fields, inline-flex); align-items: baseline; margin: 1px -6px 0 0; padding: 2px 6px; border-radius: 8px; color: var(--text); font: var(--annotation-size)/1.35 ui-monospace, Consolas, monospace; text-shadow: 0 1px 2px #000, 0 0 3px #000; white-space: pre; }
+.viewport-thickness input { width: 6ch; min-height: 0; padding: 0; border: 0; border-radius: 0; outline: 0; background: none; color: inherit; font: inherit; text-align: right; text-shadow: inherit; appearance: textfield; field-sizing: content; }
+@supports (field-sizing: content) { .viewport-thickness input { width: auto; min-width: 1ch; } }
+.viewport-thickness input::-webkit-inner-spin-button { appearance: none; }
+.imaging-surface.has-image ~ .viewport-upper-right .viewport-thickness:has(input:not(:read-only)) { color: #87ceeb; cursor: text; pointer-events: auto; }
+.viewport-thickness:has(input:not(:read-only)):is(:hover, :focus-within) { background: var(--raised); }
+.viewport-thickness:has(input:not(:read-only)):focus-within { outline: 2px solid var(--accent); }
 /* The number fields on the images. A click anywhere on a row, its label included, selects the number. */
 .viewport-display :is(input, select) { min-height: 2.15em; padding: .15em .7em; border: 0; border-radius: .7em; background: var(--raised); color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
-.viewport-display input { width: 6.2em; text-align: right; appearance: textfield; cursor: text; }
-.viewport-display :is(input, select):enabled:not(:read-only):hover, .viewport-display select:enabled:hover { background: #42454a; }
+.viewport-display input { width: 4.9em; text-align: right; appearance: textfield; cursor: text; }
+.viewport-display :is(input, select):enabled:hover { background: #42454a; }
 .viewport-display :is(input, select):focus { outline: 2px solid var(--accent); outline-offset: 0; }
-.viewport-display input:read-only { background: none; cursor: default; }
-.unit-field { position: relative; }
-.unit-field::after { content: "mm"; position: absolute; top: 50%; right: .7em; translate: 0 -50%; pointer-events: none; }
-.unit-field input { padding-right: 2.7em; }
 .viewport-patient, .viewport-study {
   padding: 0;
   background: transparent;
@@ -183,10 +188,11 @@ header { position: relative; z-index: 5; }
 .viewport-display select:disabled { opacity: .8; }
 /* The fields scale with their view, from 10px text in a small one to 13px in a large one. */
 .image-stage > section { container-type: size; }
+.image-stage > section > * { --annotation-size: clamp(12px, 10px + .8cqmin, 14px); }
 .viewport-display { --field-size: clamp(10px, 8px + .8cqmin, 13px); }
 /* The small views of a large grid have no room for the fields. */
 @container (width < 360px) or (height < 300px) {
-  .grid-pane > .viewport-display { --fields: none; }
+  .grid-pane :is(.viewport-display, .viewport-thickness) { --fields: none; }
   .grid-pane .viewport-slab { --slab-note: block; }
 }
 .viewport-slab { white-space: nowrap; }

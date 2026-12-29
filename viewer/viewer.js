@@ -481,16 +481,14 @@ function start() {
     thickness.type = "number";
     thickness.step = "any";
     thickness.setAttribute("aria-label", plane + " thickness in millimeters");
-    const thicknessField = document.createElement("span");
-    thicknessField.className = "unit-field";
-    thicknessField.append(thickness);
-    thicknessLabel.append("Thickness", thicknessField);
+    thicknessLabel.className = "viewport-thickness";
+    thicknessLabel.append("Thickness ", thickness, " mm");
     const slabNote = document.createElement("div");
     slabNote.className = "viewport-enhancement viewport-slab";
     const enhancement = document.createElement("div");
     enhancement.className = "viewport-enhancement";
     enhancement.textContent = "IE 0.00";
-    upperRight.append(study, enhancement, slabNote);
+    upperRight.append(study, enhancement, thicknessLabel, slabNote);
     thickness.addEventListener("change", () => setThickness(surface, thickness.valueAsNumber));
     prepareNumberField(thickness);
     thickness.addEventListener("wheel", event => {
@@ -504,7 +502,7 @@ function start() {
     const projection = document.createElement("select");
     projection.setAttribute("aria-label", plane + " projection mode");
     projection.title = "Projection mode";
-    for (const [value, text] of [["slice", "Default"], ["mip", "MIP"], ["minip", "MinIP"]]) {
+    for (const [value, text] of [["slice", "Average"], ["mip", "MIP"], ["minip", "MinIP"]]) {
       projection.add(new Option(text, value));
     }
     projection.addEventListener("change", () => {
@@ -555,7 +553,6 @@ function start() {
       return input;
     });
     display.prepend(projection);
-    display.append(thicknessLabel);
     pane.append(patient, upperRight, count, display);
     return { pane, plane, patient, study, count, display, projection, fields, thicknessLabel, thickness, slabNote, enhancement };
   });
@@ -4382,8 +4379,7 @@ function start() {
       : !grid && mprCuts ? "Projection needs more free memory for this series" : "Projection mode";
     projection.value = projection.disabled ? "slice" : grid ? grid.projectionMode ?? "slice" : projectionMode;
     // Side views hide their fields, so a view that shows more than its plain slice says so in text.
-    const projected = projection.value !== "slice";
-    const note = projected || slab.slab ? (projected ? projection.selectedOptions[0].text : "Thickness") +
+    const note = projection.value !== "slice" || slab.slab ? projection.selectedOptions[0].text +
       (slab.value ? " " + Number(slab.value.toFixed(2)) + " mm" : "") : "";
     if (slabNote.textContent !== note) slabNote.textContent = note;
   }
