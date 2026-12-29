@@ -116,30 +116,37 @@ svg.symbol.symbol { fill: currentColor; stroke: none; }
 .volume-canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 .volume-canvas:not(.is-rendered) { visibility: hidden; }
 .volume-canvas:active { cursor: grabbing; }
-.volume-controls { position: absolute; top: .5rem; left: .5rem; right: .5rem; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: .4rem; pointer-events: none; }
-.volume-toolbar, .volume-exclusions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) 7.5rem; width: min(100%, 49rem); gap: .4rem; pointer-events: auto; }
-.volume-cutout-row { display: flex; align-items: center; gap: .4rem; min-width: 0; }
-.volume-cutout-actions { display: flex; gap: .4rem; }
-.volume-exclusions button { min-height: 29px; display: inline-flex; align-items: center; gap: .3rem; }
-.volume-exclusions svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
-.volume-mask-tools { display: flex; flex: 1; gap: 2px; min-width: 0; }
-.volume-mask-tools > button, .volume-cutout-actions > button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; }
-.volume-mask-tools > button { flex: 1; min-width: 0; border-radius: 15px 8px 8px 15px; }
-.volume-mask-menu summary { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 8px 15px 15px 8px; background: var(--control); }
+/* The 3D controls: one row of button groups that wraps when the window is narrow. */
+.volume-controls { position: absolute; top: .6rem; left: .6rem; right: .6rem; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; pointer-events: none; }
+.volume-group { display: flex; gap: 2px; pointer-events: auto; }
+.volume-group > :is(button, label), .volume-group > .menu > summary { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 32px; height: 32px; min-height: 0; padding: 0 9px; border: 0; border-radius: 8px; background: var(--panel); font-size: 12px; white-space: nowrap; }
+.volume-group > :is(button, label):first-child, .volume-group > [hidden]:first-child + .menu > summary { border-start-start-radius: 16px; border-end-start-radius: 16px; }
+.volume-group > :is(button, label):last-child, .volume-group > .menu:last-child > summary { border-start-end-radius: 16px; border-end-end-radius: 16px; }
+.volume-group > button:enabled:hover, .volume-group > .menu:not([open]) > summary:hover { background: var(--hover); }
+.volume-group > button[aria-pressed="true"]:enabled { border-radius: 16px; background: var(--active-tool); color: #fff; font-weight: 700; }
+.volume-group > button:disabled { opacity: 1; color: #6d7277; }
+.volume-controls svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.volume-controls .menu-arrow { width: 14px; height: 14px; stroke-width: 2; }
+.volume-group > label, .volume-choice > summary span { color: var(--muted); }
+.volume-choice[open] > summary span { color: inherit; }
+.volume-choice > summary { padding-inline: 12px 10px; }
+/* Room for the longest choice, so the centered row never shifts. */
+.volume-choice > summary b { min-width: 88px; }
+[data-choice="volume-quality"] > summary b { min-width: 56px; }
+/* The chosen view also shows its name. The group keeps its width, so the controls beside it stay in place. */
+.volume-view-buttons { width: 306px; }
+.volume-view-buttons > button { flex: 1 1 0; padding: 0; overflow: hidden; }
+.volume-view-buttons > button[aria-pressed="true"] { flex-grow: 3.6; }
+.volume-view-buttons > button[aria-pressed="false"] span { display: none; }
+.volume-group > #volume-exclude { width: 90px; padding: 0; }
+.volume-group > .volume-mask-menu > summary { padding: 0; min-width: 28px; }
+.volume-group > #exit-volume-rendering { padding-inline: 10px 14px; }
 .volume-outline { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .volume-canvas.is-excluding { cursor: crosshair; }
-.volume-toolbar label, .volume-view-menu summary { display: flex; align-items: center; gap: .3rem; padding: 0 .3rem 0 .7rem; border-radius: 15px; background: var(--control); }
-.volume-toolbar > label, .volume-view-menu { min-width: 0; }
-.volume-toolbar > label, .volume-view-menu summary { height: 29px; justify-content: space-between; }
-.volume-toolbar label > :is(select, input) { min-width: 0; }
-.volume-toolbar select { height: 23px; min-height: 0; color: var(--text); background: var(--raised); border: 0; border-radius: 12px; padding: .1rem .3rem; }
-#exit-volume-rendering { height: 29px; min-height: 0; padding-block: 0; white-space: nowrap; }
-.volume-toolbar input[type="range"] { width: 78px; margin: 0 .15rem; accent-color: var(--accent); }
-.volume-views { position: absolute; top: calc(100% + 4px); left: 0; z-index: 1; width: max-content; min-width: 100%; padding: .3rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 .35rem .9rem #0009; }
-.volume-views button { display: flex; align-items: center; gap: .4rem; min-height: 28px; width: 100%; padding: 0 .55rem; border: 0; border-radius: 9px; background: transparent; text-align: left; }
-.volume-views button:hover, .volume-views button:focus-visible { background: var(--control); }
-.volume-views button[aria-pressed="true"] { background: var(--active-tool); color: #fff; }
-.volume-views svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
+.volume-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 1; display: grid; gap: 2px; width: max-content; min-width: max(100%, 140px); padding: 5px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); box-shadow: 0 .45rem 1rem #0008; }
+.volume-menu button { display: flex; align-items: center; gap: 9px; height: 30px; min-height: 0; padding: 0 11px; border: 0; border-radius: 11px; background: transparent; font-size: 12px; text-align: left; }
+.volume-menu button:enabled:is(:hover, :focus-visible) { background: var(--selected); }
+.volume-menu button[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; font-weight: 700; }
 .volume-orientation { position: absolute; right: .25rem; bottom: .25rem; width: 118px; height: 118px; pointer-events: none; }
 .volume-status { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0; padding: .5rem .9rem; border-radius: 12px; background: var(--panel); color: var(--text); }
 .volume-status:empty { display: none; }
@@ -353,24 +360,24 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 #series-panel[data-series-view="list"] :is(#series-list, .series-import-list) .series-row > button { border-radius: 9px; }
 #series-panel[data-series-view="list"] :is(#series-list, .series-import-list) .series-row > button:not(:hover, [aria-pressed="true"], .is-compare-selected) { background: transparent; }
 #series-panel:not([data-series-view="list"]) .series-tree-icon-series { display: none; }
-.series-study-heading { display: flex; align-items: center; gap: 5px; }
-.series-study-heading > .series-tree-icon { width: 13px; height: 13px; }
-.series-study-heading > div { flex: 1; min-width: 0; line-height: 1.25; }
+.series-study-heading { display: flex; gap: 6px; border-radius: 12px; background: var(--control); }
+.series-study-heading > div { flex: 1; min-width: 0; line-height: 18px; }
 .series-study-heading > div > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(#series-list, .series-import-list) .series-study-heading strong { color: inherit; font-size: inherit; font-weight: inherit; }
-.series-study-heading div small { margin-top: 1px; color: var(--muted); font-size: 10.5px; font-weight: 400; }
+.series-study-heading div small { margin-top: 2px; color: var(--muted); font-size: 11px; font-weight: 400; line-height: 15px; }
 .series-tree-icon { flex: 0 0 auto; width: 12px; height: 12px; align-self: center; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
+.series-study-heading > .series-tree-icon { align-self: flex-start; width: 14px; height: 14px; margin-top: 2px; }
 #other-studies { margin-bottom: 6px; }
 #other-studies summary { margin: 4px 0; font-size: 11px; font-weight: 600; cursor: pointer; }
-#other-studies ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; max-height: 124px; overflow-y: auto; scrollbar-width: thin; }
-#other-studies button { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-content: center; row-gap: 1px; width: 100%; height: 40px; box-sizing: border-box; padding: 4px 10px; border-radius: 4px; text-align: left; line-height: 1.25; }
+#other-studies ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; max-height: 130px; overflow-y: auto; scrollbar-width: thin; }
+#other-studies button { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-content: center; row-gap: 0; width: 100%; height: 42px; box-sizing: border-box; padding: 4px 10px; border-radius: 4px; text-align: left; line-height: 15px; }
 #other-studies li:first-child button { border-top-left-radius: 10px; border-top-right-radius: 10px; }
 #other-studies li:last-child button { border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
 /* The same two lines as a study in the list below. */
-#other-studies strong { color: #fff; font-size: 12.5px; font-weight: 650; }
+#other-studies strong { color: #fff; font-size: 13px; font-weight: 550; line-height: 18px; }
 #other-studies :is(strong, small) { grid-column: 1; }
 #other-studies svg { grid-area: 1 / 2 / 3 / 3; align-self: center; width: 16px; height: 16px; fill: none; stroke: var(--accent); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
-#other-studies small { color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+#other-studies small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 #other-studies button[aria-pressed="true"] { border-radius: 10px; color: var(--text); }
 #other-studies :is(strong, small) { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .other-studies-menu { position: fixed; z-index: 150; display: grid; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
@@ -386,7 +393,7 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 /* Button labels all look like the active tool's name in the toolbar. */
 .series-actions button, .toolbar #window-preset { font-size: 10px; font-weight: 750; }
 .series-actions svg { flex: 0 0 11px; width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-#series-list { display: grid; gap: 3px; margin: 0; }
+#series-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin: 0; }
 #series-list button { position: relative; display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border-radius: 4px; }
 /* Series read as one list per study: only the first and last rows have round corners. */
 #series-list .series-study-heading + .series-row button { border-top-left-radius: 10px; border-top-right-radius: 10px; }
@@ -426,8 +433,8 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 }
 
 /* PACS server picker and settings dialog */
-/* The study stands out over its series: larger, white and bold, with its date in quieter text below. */
-.series-study-heading { grid-column: 1 / -1; padding: 3px 2px; color: #fff; font-size: 12.5px; font-weight: 650; }
+/* The study stands out over its series: larger and white in a bar of its own, with its date in quieter text below. Whole pixels keep the text even. */
+.series-study-heading { grid-column: 1 / -1; padding: 6px 10px 7px 8px; color: #fff; font-size: 13px; font-weight: 550; }
 #pacs-settings { width: min(640px, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 0; border: 0; border-radius: 28px; background: var(--surface); color: var(--text); box-shadow: 0 1rem 3rem #000b; }
 #pacs-settings::backdrop { background: #000a; }
 #pacs-settings > form { padding: 0 1.1rem; max-height: calc(100dvh - 2rem); overflow: auto; }
@@ -564,6 +571,10 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .toolbar #ruler-menu:enabled:is(:has(> span:not([hidden])), #measure[aria-pressed="true"] + *) { border-start-end-radius: 16px; border-end-end-radius: 16px; background: var(--active-tool); color: #fff; }
 .toolbar #ruler-menu[aria-expanded="true"] { border-radius: 16px; }
 .toolbar #ruler-menu[aria-expanded="true"] svg { rotate: 180deg; }
+/* Like the Open button, a button with a menu is blue from the press until the menu closes. */
+.menu[open][open][open] > summary:not(.open-trigger),
+.menu.menu.menu > summary:not(.open-trigger):active,
+.toolbar :is(#window-preset, #ruler-menu):enabled:is([aria-expanded="true"], :active) { background: var(--active-tool); color: #fff; }
 #ruler-options { position: absolute; top: calc(100% + .2rem); left: 50%; translate: -50%; z-index: 25; padding: .3rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 .45rem 1rem #0008; }
 .toolbar #ruler-options button { display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: max-content; height: auto; padding: 6px 12px 6px 9px; border-radius: 10px; background: transparent; font-size: 11px; line-height: 1.3; text-align: left; }
 .toolbar #ruler-options button:is(:hover, :focus-visible) { background: var(--selected); }
@@ -593,25 +604,24 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #toggle-annotations[aria-pressed="true"] .annotation-slash { display: none; }
 
 /* Tools are icons; the active one is filled and also shows its name and key. One tool is active at a time.
-   Inside More tools every tool keeps its name. */
-.toolbar .tool-group .shortcut-tool:not([aria-label="Clear all annotations"], #toggle-volume-rendering)[aria-pressed="true"]:enabled { width: auto; padding: 0 11px 0 9px; border-radius: 16px; }
-.toolbar .tool-group .shortcut-tool:not(#toggle-volume-rendering, [aria-pressed="true"]:enabled) small { display: none; }
-.toolbar .shortcut-tool[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; }
-.toolbar .shortcut-tool[aria-pressed="true"]:enabled small { font-weight: 750; }
+   Inside More tools every tool keeps its name.
+   While 3D is open (volume-open) the tools are dimmed but keep their size, so nothing in the toolbar moves. */
+.toolbar .tool-group .shortcut-tool:not([aria-label="Clear all annotations"], #toggle-volume-rendering)[aria-pressed="true"]:is(:enabled, .volume-open *) { width: auto; padding: 0 11px 0 9px; border-radius: 16px; }
+.toolbar .tool-group .shortcut-tool:not(#toggle-volume-rendering, [aria-pressed="true"]:is(:enabled, .volume-open *)) small { display: none; }
+.toolbar .shortcut-tool[aria-pressed="true"]:is(:enabled, .volume-open *) { background: var(--active-tool); color: #fff; }
+.toolbar .shortcut-tool[aria-pressed="true"]:is(:enabled, .volume-open *) small { font-weight: 750; }
 .toolbar #toggle-volume-rendering small { font-size: 13px; font-weight: 700; }
-.toolbar .shortcut-tool[aria-pressed="true"]:enabled kbd { color: inherit; font-weight: 650; }
+.toolbar .shortcut-tool[aria-pressed="true"]:is(:enabled, .volume-open *) kbd { color: inherit; font-weight: 650; }
 /* On a narrow window the active tool can sit inside More tools. */
 .toolbar .more-tools:has(:is(#scroll, #level, #rotate-image, #zoom, #pan, #measure, #ellipse, #enhance)[aria-pressed="true"]) > summary { background: var(--active-tool); color: #fff; }
 /* On/off buttons that are on turn round and fill with a softer blue than the active tool, which also has a name. */
-.toolbar .tool-group :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { border-radius: 16px; background: var(--active-tool); color: #fff; }
+.toolbar .tool-group :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:is(:enabled, .volume-open *) { border-radius: 16px; background: var(--active-tool); color: #fff; }
 .toolbar .tool-group :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled:hover { background: #3f6184; }
-.toolbar .more-tools :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; }
+.toolbar .more-tools :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:is(:enabled, .volume-open *) { background: var(--active-tool); color: #fff; }
 .series-actions button[aria-pressed="true"]:enabled,
 .series-view-controls button[aria-pressed="true"]:enabled { border-radius: 14px; background: var(--active-tool); color: #fff; }
 #toggle-annotations .annotation-slash path:first-child { stroke: var(--panel); stroke-width: 4.5; }
 
-@media (max-width: 850px) { .volume-toolbar, .volume-exclusions { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 480px) { .volume-toolbar, .volume-exclusions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 .volume-control-guide {
   position: absolute;
@@ -634,32 +644,12 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 }
 .volume-control-guide dd { margin: 0; color: var(--muted); }
 
-.volume-toolbar #volume-opacity {
-  appearance: none;
-  flex: 1 1 78px;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 0;
-  border: 0;
-  cursor: pointer;
-  background: linear-gradient(var(--muted), var(--muted)) center / calc(100% - 14px) 3px no-repeat;
-}
-#volume-opacity::-webkit-slider-runnable-track { height: 14px; background: transparent; }
-#volume-opacity::-moz-range-track { height: 14px; background: transparent; }
-#volume-opacity::-webkit-slider-thumb {
-  appearance: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-#volume-opacity::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--accent);
-}
+/* Google's slider: a thick track, split by an upright handle. --fill is the handle's place, from 0 to 1. */
+.volume-controls #volume-opacity { appearance: none; width: 112px; height: 32px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; cursor: pointer; --at: calc(2px + (100% - 4px) * var(--fill, .3)); }
+#volume-opacity::-webkit-slider-runnable-track { height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--accent) calc(var(--at) - 6px), transparent 0 calc(var(--at) + 6px), #3a4a5b 0); }
+#volume-opacity::-moz-range-track { height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--accent) calc(var(--at) - 6px), transparent 0 calc(var(--at) + 6px), #3a4a5b 0); }
+#volume-opacity::-webkit-slider-thumb { appearance: none; width: 4px; height: 24px; margin-top: -6px; border-radius: 2px; background: var(--accent); }
+#volume-opacity::-moz-range-thumb { width: 4px; height: 24px; border: 0; border-radius: 2px; background: var(--accent); }
 
 .pacs-mpr-placeholder > .pane[data-plane="coronal"],
 .pacs-mpr-placeholder > .pane[data-plane="sagittal"] { background: #000; }
@@ -693,7 +683,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 
 .search-results { overflow-x: auto; }
 
-.series-import-list { display: grid; gap: 3px; list-style: none; margin: 0; padding: 0; }
+.series-import-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; list-style: none; margin: 0; padding: 0; }
 .series-import-list:empty, .series-import-list [hidden] { display: none; }
 .series-import-row > button { position: relative; width: 100%; text-align: left; display: grid; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border-radius: 4px; }
 .series-import-row > button:disabled { opacity: 1; background: transparent; }

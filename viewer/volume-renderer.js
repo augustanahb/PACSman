@@ -403,13 +403,10 @@ function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = 
     let fastFrames = 0;
     let excluding = false;
     maskMenu.open = false;
-    const viewMenu = panel.querySelector(".volume-view-menu");
-    const viewTrigger = viewMenu.querySelector("summary");
-    const viewButtons = viewMenu.querySelectorAll("[data-volume-view]");
+    const viewButtons = panel.querySelectorAll("[data-volume-view]");
     const selectViewButton = name => {
       viewButtons.forEach(button => button.setAttribute("aria-pressed", button.dataset.volumeView === name));
     };
-    viewMenu.open = false;
     selectViewButton("anterior");
     const views = {
       anterior: [-Math.PI / 2, 0], posterior: [Math.PI / 2, 0],
@@ -619,7 +616,12 @@ function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = 
       panel.querySelector(".volume-status").textContent = "3D graphics context lost. Close and reopen 3D to retry.";
     }, options);
     preset.addEventListener("change", () => { thresholdShift = 0; schedule(); }, options);
-    opacity.addEventListener("input", schedule, options);
+    const showOpacity = () => {
+      const { value, min, max } = opacity;
+      opacity.style.setProperty("--fill", (value - min) / (max - min));
+    };
+    showOpacity();
+    opacity.addEventListener("input", () => { showOpacity(); schedule(); }, options);
     quality.addEventListener("change", () => {
       autoLevel = 1;
       lastFrame = slowFrames = fastFrames = 0;
@@ -631,7 +633,7 @@ function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = 
       const label = button.textContent.trim();
       excludeButton.title = label;
       excludeButton.setAttribute("aria-label", label);
-      excludeButton.replaceChildren(button.querySelector("svg").cloneNode(true));
+      excludeButton.querySelector("svg").replaceWith(button.querySelector("svg").cloneNode(true));
       updateExclusions();
     };
     for (const button of maskButtons) {
@@ -654,18 +656,10 @@ function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = 
       button.addEventListener("click", () => {
         [azimuth, elevation] = views[button.dataset.volumeView];
         selectViewButton(button.dataset.volumeView);
-        viewMenu.open = false;
-        viewTrigger.focus();
         schedule();
       }, options);
     }
-    viewMenu.addEventListener("keydown", event => {
-      if (event.key !== "Escape" || !viewMenu.open) return;
-      viewMenu.open = false;
-      viewTrigger.focus();
-    }, options);
     document.addEventListener("pointerdown", event => {
-      if (viewMenu.open && !viewMenu.contains(event.target)) viewMenu.open = false;
       if (maskMenu.open && !maskMenu.contains(event.target)) maskMenu.open = false;
     }, options);
     canvas.addEventListener("pointerdown", event => {
@@ -709,7 +703,7 @@ function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = 
         if (pointer.middleAxis === "x") {
           pointer.opacity = Math.max(Number(opacity.min), Math.min(Number(opacity.max), pointer.opacity + dx * .01));
           opacity.value = pointer.opacity;
-
+          showOpacity();
         } else {
           thresholdShift += dy * 2;
         }
