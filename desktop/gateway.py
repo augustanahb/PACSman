@@ -2868,8 +2868,6 @@ class Handler(BaseHTTPRequestHandler):
             kind = "image/png"
         elif re.fullmatch(r"References/(bronchopulmonary|liver-segments)/\1-[0-9]{3}\.png", name):
             kind = "image/png"
-        elif name == "References/hounsfield-scale/hounsfield-scale.jpeg":
-            kind = "image/jpeg"
         else:
             raise Problem(404, "Unknown endpoint.")
         path = ROOT / name
