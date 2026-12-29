@@ -1906,7 +1906,8 @@ function start() {
     byId("study-empty").hidden = false;
     byId("patient-summary").hidden = true;
     byId("patient-name").textContent = "";
-    byId("patient-id").textContent = "";
+    byId("patient-id").hidden = true;
+    byId("patient-id").querySelector(".copy-id > span").textContent = "";
     byId("patient-details").replaceChildren();
     generation++;
     keptSlices = undefined;
@@ -2258,6 +2259,33 @@ function start() {
     if (!summary.hidden) fillPatientSummary(summary, item);
   }
 
+  // Each open patient has a summary of its own, so one listener on the sidebar serves them all.
+  async function copyPatientId(event) {
+    const target = event.target.closest(".copy-id");
+    if (!target || (event.type === "keydown" && event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    const label = target.firstElementChild;
+    const id = target.dataset.copy;
+    clearTimeout(target.copiedTimer);
+    try {
+      await navigator.clipboard.writeText(id);
+      if (target.dataset.copy !== id) return;
+      target.classList.add("is-copied");
+      label.textContent = "Copied";
+    } catch {
+      label.textContent = "Could not copy";
+    }
+    target.copiedTimer = setTimeout(() => {
+      target.classList.remove("is-copied");
+      label.textContent = target.dataset.copy;
+    }, 1400);
+  }
+  const studySidebar = byId("patient-summary").parentElement;
+  studySidebar.addEventListener("click", copyPatientId);
+  studySidebar.addEventListener("keydown", copyPatientId);
+
   function fillPatientSummary(summary, item) {
     const details = [
       ["Birth date", formatDate(value(item, "00100030"))],
@@ -2269,8 +2297,11 @@ function start() {
     ];
     summary.querySelector("h2").textContent = name(item) || "Patient name unavailable";
     const patientId = summary.querySelector(".patient-id");
-    patientId.textContent = String(value(item, "00100020") || "").trim();
-    patientId.hidden = !patientId.textContent;
+    const id = String(value(item, "00100020") || "").trim();
+    const copy = patientId.querySelector(".copy-id");
+    copy.classList.remove("is-copied");
+    copy.dataset.copy = copy.firstElementChild.textContent = id;
+    patientId.hidden = !id;
     const list = summary.querySelector("dl");
     list.replaceChildren();
     for (const [label, text] of details) {

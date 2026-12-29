@@ -6,6 +6,7 @@
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/png" href="./desktop/icons/pacsman.png">
 <link rel="stylesheet" href="./viewer/style.css?v=series-sidebar">
+<link rel="stylesheet" href="./viewer/motion.css">
 <script defer src="./vendor/core.js"></script>
 <script defer src="./vendor/parser.js"></script>
 <script defer src="./vendor/loader.js"></script>
@@ -313,7 +314,13 @@
 <p id="study-empty">No studies open</p>
 <section id="patient-summary" class="patient-summary" aria-label="Patient and study details" hidden>
   <h2 id="patient-name"></h2>
-  <p id="patient-id" class="patient-id" title="Patient ID" hidden></p>
+  <p id="patient-id" class="patient-id" hidden>Patient ID:
+    <span class="copy-id" role="button" tabindex="0" title="Copy Patient ID">
+      <span></span>
+      <svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+      <svg class="copied-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+    </span>
+  </p>
   <details class="study-details">
     <summary>Study details</summary>
     <dl id="patient-details"></dl>
