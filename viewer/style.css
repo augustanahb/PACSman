@@ -8,7 +8,8 @@
   --muted: #adadad;
   --accent: #a9c4e0;
   --on-accent: #12202e;
-  --active-tool: #4b6d92;
+  --active-tool: #34526f;
+  --active-tool-line: #7f9fc2;
   --selected: #252d36;
   --selected-line: #4f6b88;
   --hover: #202020;
@@ -268,7 +269,7 @@ header { position: relative; z-index: 5; }
 #series-panel[data-series-view="list"] :is(#series-list button, .series-import-row > button)::before {
   content: attr(data-series-number);
   align-self: start;
-  padding: 1px 0 0 4px;
+  padding-top: 1px;
   color: var(--muted);
   font-size: 10px;
 }
@@ -319,9 +320,9 @@ header { position: relative; z-index: 5; }
 #series-list { display: grid; gap: 3px; margin: 0; }
 #series-list button { position: relative; display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; background: transparent; }
 #series-list button:hover { background: var(--hover); border-color: var(--hover-line); }
-/* The open series, and every series being compared: a tinted row with a bright edge. */
+/* The open series, and every series being compared: a tinted row. */
 .series-import-row > button[aria-pressed="true"],
-#series-list button:is([aria-pressed="true"], .is-compare-selected:not(:disabled)) { background: var(--selected); border-color: transparent; box-shadow: inset 3px 0 0 var(--accent); color: var(--text); }
+#series-list button:is([aria-pressed="true"], .is-compare-selected:not(:disabled)) { background: var(--selected); border-color: transparent; color: var(--text); }
 #series-list button[aria-pressed="true"] :is(strong, .series-tree-icon) { color: var(--accent); }
 #series-list strong { display: block; overflow-wrap: anywhere; font-size: 11px; font-weight: 580; line-height: 1.2; }
 #series-list span { font-size: 10px; font-variant-numeric: tabular-nums; line-height: 1.2; }
@@ -523,13 +524,16 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #toggle-annotations:hover { border-color: var(--hover-line); }
 #toggle-annotations[aria-pressed="true"] .annotation-slash { display: none; }
 
-/* One tool is active at a time, so only that button is filled. */
+/* One tool is active at a time, so only that button is filled. The stroke thickens its small label
+   without making it wider, which would move the buttons beside it. */
 .toolbar [aria-label="Interaction tools"] .shortcut-tool[aria-pressed="false"] { border-color: transparent; background: transparent; }
 .toolbar [aria-label="Interaction tools"] .shortcut-tool[aria-pressed="false"]:hover:enabled { background: var(--control); }
-.toolbar .shortcut-tool[aria-pressed="true"]:enabled { border-color: var(--active-tool); background: var(--active-tool); color: #fff; }
+.toolbar .shortcut-tool[aria-pressed="true"]:enabled { border-color: var(--active-tool-line); background: var(--active-tool); color: #fff; }
+.toolbar .shortcut-tool[aria-pressed="true"]:enabled:not(#toggle-volume-rendering) small,
+#pane-tools-menu button[data-pane-tool][aria-pressed="true"] { -webkit-text-stroke: .3px currentColor; }
 .toolbar .shortcut-tool[aria-pressed="true"]:enabled kbd { color: inherit; }
 /* On a narrow window the active tool can sit inside More tools. */
-.toolbar .more-tools:has(:is(#scroll, #level, #rotate-image, #zoom, #pan, #measure, #ellipse, #enhance)[aria-pressed="true"]) > summary { border-color: var(--active-tool); background: var(--active-tool); color: #fff; }
+.toolbar .more-tools:has(:is(#scroll, #level, #rotate-image, #zoom, #pan, #measure, #ellipse, #enhance)[aria-pressed="true"]) > summary { border-color: var(--active-tool-line); background: var(--active-tool); color: #fff; }
 /* On/off buttons show their state with a colored icon, so they never look like the active tool. */
 .toolbar :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled,
 .series-actions button[aria-pressed="true"]:enabled,
