@@ -72,11 +72,14 @@ const watchSidebar = `(() => {
   }).observe(list, { childList: true, subtree: true, attributes: true });
 })()`;
 async function expectNoSidewaysScrolling(page) {
+  // Other Studies needs a PACS, so show its heading with the button that appears once a study is added.
+  await evaluate(page, `for (const id of ["other-studies", "toggle-added-studies"]) document.getElementById(id).hidden = false`);
   await evaluate(page, `document.querySelector("#series-view-thumbnails").click()`);
   await wait(500);
   const overflow = await evaluate(page, "window.sidebarOverflow");
   if (overflow !== 0) throw Error(`The series list is ${overflow} pixels wider than the sidebar.`);
-  await evaluate(page, `document.querySelector("#series-view-list").click()`);
+  await evaluate(page, `document.querySelector("#series-view-list").click();
+    for (const id of ["other-studies", "toggle-added-studies"]) document.getElementById(id).hidden = true`);
 }
 
 try {
