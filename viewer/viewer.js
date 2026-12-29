@@ -2706,6 +2706,8 @@ function start() {
       if (current()) {
         column.building = false;
         if (!column.volume) column.reservedBytes = 0;
+        // The rotate dots appear once the whole series is in memory.
+        else column.states.forEach(state => drawMeasurements(state.surface));
         column.previewVolume = null;
         if (axialOnly) {
           setGridLoading(axial);
@@ -3282,12 +3284,21 @@ function start() {
     return { start: end * .45, end };
   }
 
-  // What dragging a crosshair line does at this distance from the center. Short lines are only held where they show.
-  function crosshairLineAction(surface, distance, altKey) {
-    if (!preferences.shortCrosshair) return altKey || distance >= 59 ? "rotate" : "move";
+  // Finds the short crosshair part at an offset from the center: "center", "rotate" or one of the lines.
+  // The planes rotate from a wide area around each line end, as in Philips' viewers, so the dots need no exact aim.
+  function hitShortCrosshair(surface, dx, dy, lines, canRotate, altKey) {
+    if (Math.hypot(dx, dy) <= 13) return "center";
     const { start, end } = shortCrosshairSpan(surface);
-    if (distance < start - 4 || distance > end + 8) return null;
-    return altKey || distance >= end - 12 ? "rotate" : "move";
+    for (const line of lines) {
+      const [x, y] = line.direction;
+      const along = Math.abs(dx * x + dy * y);
+      if (Math.abs(dx * y - dy * x) > 8 || along < start - 4 || along > end + 8) continue;
+      if (canRotate && (altKey || along >= end - 12)) return "rotate";
+      return line;
+    }
+    const nearEnd = ({ direction: [x, y] }) => Math.min(Math.hypot(dx - x * end, dy - y * end),
+      Math.hypot(dx + x * end, dy + y * end)) <= end * .36;
+    return canRotate && lines.some(nearEnd) ? "rotate" : null;
   }
 
   function drawShortCrosshairLine(context, surface, { x, y }, [dx, dy], handles) {
@@ -3317,6 +3328,16 @@ function start() {
     const pivot = column.oblique?.views[state.view] ??
       (horizontal && vertical ? { x: vertical.coordinate, y: horizontal.coordinate } : null);
     const center = pivot && nativeToCanvas(surface, pivot);
+    if (preferences.shortCrosshair && center) {
+      const lines = guides.map(guide => {
+        const [first, next] = comparisonGuideLine(column.oblique, state.view, guide).map(pos => nativeToCanvas(surface, pos));
+        const size = Math.hypot(next.x - first.x, next.y - first.y) || 1;
+        return { guide, direction: [(next.x - first.x) / size, (next.y - first.y) / size] };
+      });
+      const hit = hitShortCrosshair(surface, pointer.x - center.x, pointer.y - center.y, lines, !!column.volume, event.altKey);
+      if (hit === "center") return horizontal && vertical ? [horizontal, vertical] : undefined;
+      return hit?.guide ? [hit.guide] : hit || undefined;
+    }
     if (center && horizontal && vertical) {
       if (Math.hypot(center.x - pointer.x, center.y - pointer.y) < 14) return [horizontal, vertical];
     }
@@ -3332,11 +3353,8 @@ function start() {
         nearest = guide;
       }
     }
-    if (nearest && center) {
-      const action = crosshairLineAction(surface, Math.hypot(center.x - pointer.x, center.y - pointer.y), event.altKey);
-      if (!action) return;
-      if (column.volume && action === "rotate") return "rotate";
-    }
+    if (nearest && column.volume && center &&
+        (event.altKey || Math.hypot(center.x - pointer.x, center.y - pointer.y) >= 59)) return "rotate";
     return nearest && [nearest];
   }
 
@@ -5443,12 +5461,14 @@ function start() {
     const rect = surface.getBoundingClientRect();
     const dx = event.clientX - rect.left - center.x;
     const dy = event.clientY - rect.top - center.y;
+    if (preferences.shortCrosshair) {
+      const hit = hitShortCrosshair(surface, dx, dy, crosshairLines(surface, center), !!volume, event.altKey);
+      return hit?.handle ?? hit;
+    }
     const distance = Math.hypot(dx, dy);
     if (distance <= 13) return "center";
     for (const { handle, direction: [x, y] } of crosshairLines(surface, center)) {
-      if (Math.abs(dx * y - dy * x) > 6) continue;
-      const action = crosshairLineAction(surface, distance, event.altKey);
-      return action && (volume && action === "rotate" ? "rotate" : handle);
+      if (Math.abs(dx * y - dy * x) <= 6) return volume && (event.altKey || distance >= 59) ? "rotate" : handle;
     }
     return null;
   }
@@ -6789,8 +6809,11 @@ function start() {
     surface.addEventListener("pointermove", event => {
       if (!dragging && core.getImage(surface)) {
         const resize = rulerHandleAt(event, surface, activeTool !== "measure");
-        surface.classList.toggle("crosshair-handle", !!measurementLabelAt(event, surface) || !!resize ||
-          (activeTool === "scroll" && !!(grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface))));
+        const label = !!measurementLabelAt(event, surface) || !!resize;
+        const handle = !label && activeTool === "scroll" &&
+          (grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface));
+        surface.classList.toggle("crosshair-handle", label || !!handle);
+        surface.classList.toggle("crosshair-rotate", handle === "rotate");
       }
     });
     function move(event) {
@@ -6974,7 +6997,7 @@ function start() {
     surface.addEventListener("lostpointercapture", event => {
       if (dragging?.surface === surface && !(dragging.chord && event.buttons)) cancelDrag();
     });
-    surface.addEventListener("pointerleave", () => surface.classList.remove("crosshair-handle"));
+    surface.addEventListener("pointerleave", () => surface.classList.remove("crosshair-handle", "crosshair-rotate"));
     new ResizeObserver(() => {
       if (dropZone.hasAttribute("data-pane-expanded") && !surface.clientWidth) return;
       paneSizes.set(surface, { width: surface.clientWidth, height: surface.clientHeight });

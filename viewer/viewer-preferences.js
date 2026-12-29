@@ -2,7 +2,7 @@
 
 const viewerPreferences = (() => {
   const key = "pacsman.viewer-preferences";
-  const defaults = { layout: "auto", crosshair: true, shortCrosshair: false, annotations: true, exportFormat: "dicom", performanceTier: "auto" };
+  const defaults = { layout: "auto", crosshair: true, shortCrosshair: true, annotations: true, exportFormat: "dicom", performanceTier: "auto" };
   return {
     read() {
       try {
