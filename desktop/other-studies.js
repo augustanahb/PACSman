@@ -168,7 +168,9 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
     const isAdded = entry => opened.has(entry.study) && !stateOf(entry);
     const visible = others.filter(entry => showAdded || !isAdded(entry));
     toggleAdded.hidden = !others.some(isAdded);
-    toggleAdded.textContent = showAdded ? "Hide Added" : "Show Added";
+    toggleAdded.title = showAdded ? "Hide added studies" : "Show added studies";
+    toggleAdded.setAttribute("aria-label", toggleAdded.title);
+    toggleAdded.classList.toggle("is-showing", showAdded);
     if (!visible.includes(selected)) selected = undefined;
     list.replaceChildren(...visible.map(entry => {
       const row = document.createElement("li");
