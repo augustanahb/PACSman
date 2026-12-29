@@ -345,7 +345,7 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 #other-studies summary { margin: 4px 0; font-size: 11px; font-weight: 600; cursor: pointer; }
 #worklist-menu { background: var(--selected); }
 #other-studies ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; max-height: 124px; overflow-y: auto; scrollbar-width: thin; }
-#other-studies button { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-content: center; row-gap: 1px; width: 100%; height: 40px; box-sizing: border-box; padding: 4px 10px; border-radius: 4px; text-align: left; line-height: 1.25; }
+#other-studies button { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-content: center; row-gap: 1px; width: 100%; height: 40px; box-sizing: border-box; padding: 4px 10px 4px 19px; border-radius: 4px; text-align: left; line-height: 1.25; }
 #other-studies li:first-child button { border-top-left-radius: 10px; border-top-right-radius: 10px; }
 #other-studies li:last-child button { border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
 /* The same two lines as a study in the list below. */
