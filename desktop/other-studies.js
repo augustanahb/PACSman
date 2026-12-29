@@ -4,6 +4,8 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
   const panel = document.getElementById("other-studies");
   const list = panel.querySelector("ul");
   const menu = document.getElementById("other-studies-menu");
+  const toggleAdded = document.getElementById("toggle-added-studies");
+  let showAdded = false;
   let selected;
   let patientId;
   let modalities = [];
@@ -152,27 +154,37 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
     context.show(event, button);
   }
 
+  toggleAdded.onclick = event => {
+    // The heading around the button folds the list.
+    event.preventDefault();
+    showAdded = !showAdded;
+    paint();
+  };
+
   function paint() {
-    const visible = entries.filter(entry => !first.has(entry.study) || !opened.has(entry.study));
+    const others = entries.filter(entry => !first.has(entry.study) || !opened.has(entry.study));
+    const stateOf = ({ study }) => running?.entry.study === study ? "Loading…"
+      : waiting.some(task => task.entry.study === study) ? "Queued" : "";
+    const isAdded = entry => opened.has(entry.study) && !stateOf(entry);
+    const visible = others.filter(entry => showAdded || !isAdded(entry));
+    toggleAdded.hidden = !others.some(isAdded);
+    toggleAdded.title = showAdded ? "Hide added studies" : "Show added studies";
+    toggleAdded.setAttribute("aria-label", toggleAdded.title);
+    toggleAdded.classList.toggle("is-showing", showAdded);
     if (!visible.includes(selected)) selected = undefined;
     list.replaceChildren(...visible.map(entry => {
       const row = document.createElement("li");
       const button = document.createElement("button");
       const title = document.createElement("strong");
       const detail = document.createElement("small");
-      const state = running?.entry.study === entry.study ? "Loading…"
-        : waiting.some(task => task.entry.study === entry.study) ? "Queued" : "";
+      const state = stateOf(entry);
       title.textContent = entry.title;
       detail.textContent = [state, ...details(entry)].filter(Boolean).join(" · ");
-      const added = !state && opened.has(entry.study);
+      const added = isAdded(entry);
       button.title = [entry.title, [entry.when, entry.modality].filter(Boolean).join(" · "), added && "Added to this window"]
         .filter(Boolean).join("\n");
       button.type = "button";
-      button.setAttribute("aria-pressed", String(entry === selected));
-      const select = () => {
-        selected = entry;
-        for (const item of list.querySelectorAll("button")) item.setAttribute("aria-pressed", String(item === button));
-      };
+      const select = () => { selected = entry; };
       button.onclick = select;
       button.ondblclick = () => run("add", entry);
       button.oncontextmenu = event => {
@@ -197,7 +209,7 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
       row.append(button);
       return row;
     }));
-    panel.hidden = !visible.length;
+    panel.hidden = !others.length;
   }
 
   async function show(id, studyIds, studyModalities = []) {

@@ -343,17 +343,24 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 .series-tree-icon { flex: 0 0 auto; width: 12px; height: 12px; align-self: center; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
 #other-studies { margin-bottom: 6px; }
 #other-studies summary { margin: 4px 0; font-size: 11px; font-weight: 600; cursor: pointer; }
+#toggle-added-studies { position: relative; float: right; display: grid; place-items: center; width: 18px; height: 1.35em; min-height: 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); }
+#toggle-added-studies[hidden] { display: none; }
+#toggle-added-studies:hover { background: none; color: #fff; }
+#toggle-added-studies.is-showing { color: var(--accent); }
+#toggle-added-studies.is-showing .eye-slash { display: none; }
+#toggle-added-studies::after { content: ""; position: absolute; inset: -4px -6px; }
+#other-studies:not([open]) #toggle-added-studies { display: none; }
 #worklist-menu { background: var(--selected); }
 #other-studies ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; max-height: 124px; overflow-y: auto; scrollbar-width: thin; }
-#other-studies button { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-content: center; row-gap: 1px; width: 100%; height: 40px; box-sizing: border-box; padding: 4px 10px; border-radius: 4px; text-align: left; line-height: 1.25; }
+#other-studies li button { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-content: center; row-gap: 1px; width: 100%; height: 40px; box-sizing: border-box; padding: 4px 10px 4px 19px; border-radius: 4px; text-align: left; line-height: 1.25; }
 #other-studies li:first-child button { border-top-left-radius: 10px; border-top-right-radius: 10px; }
 #other-studies li:last-child button { border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
 /* The same two lines as a study in the list below. */
 #other-studies strong { color: #fff; font-size: 12.5px; font-weight: 650; }
 #other-studies :is(strong, small) { grid-column: 1; }
-#other-studies svg { grid-area: 1 / 2 / 3 / 3; align-self: center; width: 16px; height: 16px; fill: none; stroke: var(--accent); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+#toggle-added-studies svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#other-studies li svg { grid-area: 1 / 2 / 3 / 3; align-self: center; width: 16px; height: 16px; fill: none; stroke: var(--accent); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 #other-studies small { color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
-#other-studies button[aria-pressed="true"] { border-radius: 10px; color: var(--text); }
 #other-studies :is(strong, small) { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .other-studies-menu { position: fixed; z-index: 150; display: grid; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .other-studies-menu button { border-radius: 8px; background: transparent; text-align: left; padding: 4px 7px; font-size: 11px; }
