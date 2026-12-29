@@ -592,6 +592,8 @@ function start() {
   let comparisonBudget = desktopMemory ? volumeBudget : 0;
   let maxRetainedVolumes = desktopMemory ? 2 : 3;
   let installedBytes = 0;
+  // The first study needs this for its startup layout, before the cache budget is worked out.
+  desktopMemory?.().then(hardware => { installedBytes = hardware.totalBytes; }).catch(() => {});
   let appliedMemoryBudget;
   let decodedBudget = (desktopMemory ? 64 : 128) * mib;
   let budgetRequest;
@@ -1459,7 +1461,6 @@ function start() {
 
   let pacsTransfer;
   const pacsLoadingStudies = new Set();
-  const reversePacsStudies = new Set();
   // When each series last received an image, so its bar can stop once images stop arriving.
   const seriesArrivals = new Map();
   // Image count of each series according to the PACS, when it tells.
@@ -1627,7 +1628,7 @@ function start() {
         const additions = new Map();
         let settled = false;
         const outcomes = [];
-        for (const { state, items, finished, error, reverse, partial, received, total, server, series: totals, awaited = {} } of snapshots) {
+        for (const { state, items, finished, error, partial, received, total, server, series: totals, awaited = {} } of snapshots) {
           for (const [uid, count] of Object.entries(totals ?? {})) seriesTotals.set(uid, count);
           for (const uid of new Set([...(state.awaited ?? []), ...Object.keys(awaited)])) {
             const count = finished ? 0 : awaited[uid] ?? 0;
@@ -1635,7 +1636,6 @@ function start() {
             seriesAwaited.set(uid, count);
           }
           state.awaited = Object.keys(awaited);
-          if (reverse) reversePacsStudies.add(state.study);
           state.offset += items.length;
           state.finished = finished;
           if (finished) {
@@ -1892,7 +1892,6 @@ function start() {
     if (pacsTransfer !== activeTransfer || !activeTransfer) {
       pacsTransfer = undefined;
       pacsLoadingStudies.clear();
-      reversePacsStudies.clear();
     }
     incompleteStudies.clear();
     showIncompleteStudies();
@@ -1907,6 +1906,7 @@ function start() {
     byId("study-empty").hidden = false;
     byId("patient-summary").hidden = true;
     byId("patient-name").textContent = "";
+    byId("patient-id").textContent = "";
     byId("patient-details").replaceChildren();
     generation++;
     keptSlices = undefined;
@@ -2260,7 +2260,6 @@ function start() {
 
   function fillPatientSummary(summary, item) {
     const details = [
-      ["Patient ID", value(item, "00100020")],
       ["Birth date", formatDate(value(item, "00100030"))],
       ["Sex", value(item, "00100040")],
       ["Study date", formatDate(value(item, "00080020"))],
@@ -2269,6 +2268,9 @@ function start() {
       ["Study", value(item, "00081030")],
     ];
     summary.querySelector("h2").textContent = name(item) || "Patient name unavailable";
+    const patientId = summary.querySelector(".patient-id");
+    patientId.textContent = String(value(item, "00100020") || "").trim();
+    patientId.hidden = !patientId.textContent;
     const list = summary.querySelector("dl");
     list.replaceChildren();
     for (const [label, text] of details) {
@@ -2323,7 +2325,6 @@ function start() {
     const first = items[0] ?? {};
     const study = value(first, "0020000D");
     if (isJoinedSeries(items)) return 0;
-    if (reversePacsStudies.has(study)) return items.length - 1;
     if (value(first, "00080060") === "CT" && isCranialSeries(first) && axialPositionOrder(items)) {
       return items.length - 1;
     }
@@ -2349,11 +2350,16 @@ function start() {
     return (isJoinedSeries(items) ? undefined : matchingSliceIndex(items, from)) ?? fallback;
   }
 
+  // Browsers round the amount to a power of two. Those that report nothing count as having enough.
+  function hasLittleMemory() {
+    return (installedBytes || (navigator.deviceMemory ?? 8) * 1024 * mib) < 5 * 1024 * mib;
+  }
+
+  // Only CT has MPR. Building its volume costs hundreds of MB, so on PCs with 4 GB of memory
+  // the automatic layout waits until MPR is chosen.
   function usesMprByDefault(items) {
-    // Building the MPR volume costs hundreds of MB, so smaller PCs wait until it is chosen.
-    // An 8 GB PC reports a little under 8 GiB, so the line sits at 6.
-    const small = desktopMemory && (installedBytes ? installedBytes < 6 * 1024 * mib : (navigator.deviceMemory ?? 8) <= 4);
-    return !small && preferences.layout === "auto" && value(items?.[0] ?? {}, "00080060") === "CT";
+    if (value(items?.[0] ?? {}, "00080060") !== "CT") return false;
+    return preferences.layout === "mpr" || (preferences.layout === "auto" && !hasLittleMemory());
   }
 
   function extendReceivingStack(group) {
@@ -2399,7 +2405,7 @@ function start() {
     stackItems = items;
     if (keptSlices && keptSlices.key !== displayedSeriesKey(items[0])) keptSlices = undefined;
     if (pacsLoadingStudies.has(value(items[0], "0020000D")) && !saved) {
-      stackScrollDirection = reversePacsStudies.has(value(items[0], "0020000D")) || isCranialSeries(items[0]) ? -1 : 1;
+      stackScrollDirection = isCranialSeries(items[0]) ? -1 : 1;
     }
     stack = items.map(item => {
       if (desktopMemory) return desktopImageId(item);
@@ -2696,6 +2702,8 @@ function start() {
       if (current()) {
         column.building = false;
         if (!column.volume) column.reservedBytes = 0;
+        // The rotate dots appear once the whole series is in memory.
+        else column.states.forEach(state => drawMeasurements(state.surface));
         column.previewVolume = null;
         if (axialOnly) {
           setGridLoading(axial);
@@ -3272,12 +3280,21 @@ function start() {
     return { start: end * .45, end };
   }
 
-  // What dragging a crosshair line does at this distance from the center. Short lines are only held where they show.
-  function crosshairLineAction(surface, distance, altKey) {
-    if (!preferences.shortCrosshair) return altKey || distance >= 59 ? "rotate" : "move";
+  // Finds the short crosshair part at an offset from the center: "center", "rotate" or one of the lines.
+  // The planes rotate from a wide area around each line end, as in Philips' viewers, so the dots need no exact aim.
+  function hitShortCrosshair(surface, dx, dy, lines, canRotate, altKey) {
+    if (Math.hypot(dx, dy) <= 13) return "center";
     const { start, end } = shortCrosshairSpan(surface);
-    if (distance < start - 4 || distance > end + 8) return null;
-    return altKey || distance >= end - 12 ? "rotate" : "move";
+    for (const line of lines) {
+      const [x, y] = line.direction;
+      const along = Math.abs(dx * x + dy * y);
+      if (Math.abs(dx * y - dy * x) > 8 || along < start - 4 || along > end + 8) continue;
+      if (canRotate && (altKey || along >= end - 12)) return "rotate";
+      return line;
+    }
+    const nearEnd = ({ direction: [x, y] }) => Math.min(Math.hypot(dx - x * end, dy - y * end),
+      Math.hypot(dx + x * end, dy + y * end)) <= end * .36;
+    return canRotate && lines.some(nearEnd) ? "rotate" : null;
   }
 
   function drawShortCrosshairLine(context, surface, { x, y }, [dx, dy], handles) {
@@ -3307,6 +3324,16 @@ function start() {
     const pivot = column.oblique?.views[state.view] ??
       (horizontal && vertical ? { x: vertical.coordinate, y: horizontal.coordinate } : null);
     const center = pivot && nativeToCanvas(surface, pivot);
+    if (preferences.shortCrosshair && center) {
+      const lines = guides.map(guide => {
+        const [first, next] = comparisonGuideLine(column.oblique, state.view, guide).map(pos => nativeToCanvas(surface, pos));
+        const size = Math.hypot(next.x - first.x, next.y - first.y) || 1;
+        return { guide, direction: [(next.x - first.x) / size, (next.y - first.y) / size] };
+      });
+      const hit = hitShortCrosshair(surface, pointer.x - center.x, pointer.y - center.y, lines, !!column.volume, event.altKey);
+      if (hit === "center") return horizontal && vertical ? [horizontal, vertical] : undefined;
+      return hit?.guide ? [hit.guide] : hit || undefined;
+    }
     if (center && horizontal && vertical) {
       if (Math.hypot(center.x - pointer.x, center.y - pointer.y) < 14) return [horizontal, vertical];
     }
@@ -3322,11 +3349,8 @@ function start() {
         nearest = guide;
       }
     }
-    if (nearest && center) {
-      const action = crosshairLineAction(surface, Math.hypot(center.x - pointer.x, center.y - pointer.y), event.altKey);
-      if (!action) return;
-      if (column.volume && action === "rotate") return "rotate";
-    }
+    if (nearest && column.volume && center &&
+        (event.altKey || Math.hypot(center.x - pointer.x, center.y - pointer.y) >= 59)) return "rotate";
     return nearest && [nearest];
   }
 
@@ -5433,12 +5457,14 @@ function start() {
     const rect = surface.getBoundingClientRect();
     const dx = event.clientX - rect.left - center.x;
     const dy = event.clientY - rect.top - center.y;
+    if (preferences.shortCrosshair) {
+      const hit = hitShortCrosshair(surface, dx, dy, crosshairLines(surface, center), !!volume, event.altKey);
+      return hit?.handle ?? hit;
+    }
     const distance = Math.hypot(dx, dy);
     if (distance <= 13) return "center";
     for (const { handle, direction: [x, y] } of crosshairLines(surface, center)) {
-      if (Math.abs(dx * y - dy * x) > 6) continue;
-      const action = crosshairLineAction(surface, distance, event.altKey);
-      return action && (volume && action === "rotate" ? "rotate" : handle);
+      if (Math.abs(dx * y - dy * x) <= 6) return volume && (event.altKey || distance >= 59) ? "rotate" : handle;
     }
     return null;
   }
@@ -6779,8 +6805,11 @@ function start() {
     surface.addEventListener("pointermove", event => {
       if (!dragging && core.getImage(surface)) {
         const resize = rulerHandleAt(event, surface, activeTool !== "measure");
-        surface.classList.toggle("crosshair-handle", !!measurementLabelAt(event, surface) || !!resize ||
-          (activeTool === "scroll" && !!(grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface))));
+        const label = !!measurementLabelAt(event, surface) || !!resize;
+        const handle = !label && activeTool === "scroll" &&
+          (grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface));
+        surface.classList.toggle("crosshair-handle", label || !!handle);
+        surface.classList.toggle("crosshair-rotate", handle === "rotate");
       }
     });
     function move(event) {
@@ -6964,7 +6993,7 @@ function start() {
     surface.addEventListener("lostpointercapture", event => {
       if (dragging?.surface === surface && !(dragging.chord && event.buttons)) cancelDrag();
     });
-    surface.addEventListener("pointerleave", () => surface.classList.remove("crosshair-handle"));
+    surface.addEventListener("pointerleave", () => surface.classList.remove("crosshair-handle", "crosshair-rotate"));
     new ResizeObserver(() => {
       if (dropZone.hasAttribute("data-pane-expanded") && !surface.clientWidth) return;
       paneSizes.set(surface, { width: surface.clientWidth, height: surface.clientHeight });

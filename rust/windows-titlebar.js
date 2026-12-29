@@ -60,11 +60,6 @@ if (window.pacsmanWindowsTitlebar || document.documentElement.classList.contains
 
 function setupToolOverflow(header) {
   const toolbar = header.querySelector(".toolbar");
-  const layout = toolbar.querySelector(".layout-menu summary");
-  const layoutLabel = document.createElement("span");
-  layoutLabel.textContent = "Layout";
-  layout.lastChild.replaceWith(layoutLabel);
-  layout.setAttribute("aria-label", "Layout");
 
   const more = document.createElement("details");
   more.className = "menu more-tools";
@@ -137,6 +132,11 @@ function setupToolOverflow(header) {
     }
   });
   new ResizeObserver(fit).observe(toolbar);
+  // The active tool shows its name, so choosing another one changes the toolbar's width.
+  const toolChanges = new MutationObserver(fit);
+  for (const tool of toolbar.querySelectorAll('[aria-label="Interaction tools"] .shortcut-tool')) {
+    toolChanges.observe(tool, { attributeFilter: ["aria-pressed"] });
+  }
 }
 
 function setupSidebar() {

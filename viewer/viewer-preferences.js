@@ -2,13 +2,13 @@
 
 const viewerPreferences = (() => {
   const key = "pacsman.viewer-preferences";
-  const defaults = { layout: "auto", crosshair: true, shortCrosshair: false, annotations: true, exportFormat: "dicom", performanceTier: "auto" };
+  const defaults = { layout: "auto", crosshair: true, shortCrosshair: true, annotations: true, exportFormat: "dicom", performanceTier: "auto" };
   return {
     read() {
       try {
         const saved = JSON.parse(localStorage.getItem(key)) ?? {};
         return {
-          layout: saved.layout === "axial" ? "axial" : defaults.layout,
+          layout: ["mpr", "axial"].includes(saved.layout) ? saved.layout : defaults.layout,
           crosshair: typeof saved.crosshair === "boolean" ? saved.crosshair : defaults.crosshair,
           shortCrosshair: typeof saved.shortCrosshair === "boolean" ? saved.shortCrosshair : defaults.shortCrosshair,
           annotations: typeof saved.annotations === "boolean" ? saved.annotations : defaults.annotations,

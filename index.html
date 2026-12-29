@@ -15,11 +15,11 @@
 <script defer src="./viewer/mpr-gpu.js"></script>
 <script defer src="./viewer/mpr-threads.js?v=threads"></script>
 <script defer src="./viewer/volume-renderer.js?v=3d-compact-toolbar"></script>
-<script defer src="./viewer/viewer-preferences.js?v=0.2.14"></script>
+<script defer src="./viewer/viewer-preferences.js?v=startup-layout"></script>
 <script defer src="./viewer/viewer-performance.js"></script>
 <script defer src="./viewer/slice-renderer.js"></script>
 <script defer src="./viewer/slice-reader.js"></script>
-<script defer src="./viewer/viewer.js?v=threads"></script>
+<script defer src="./viewer/viewer.js?v=startup-layout"></script>
 <script defer src="./viewer/reference.js?v=reference-folders"></script>
 </head>
 <body>
@@ -67,7 +67,7 @@
 </div>
 </details>
 <details class="menu layout-menu" id="layout-menu">
-  <summary title="Choose viewport layout"><span class="layout-icon" aria-hidden="true" style="--layout-rows:2;--layout-cols:2"><i></i><i></i><i></i><i></i></span>Layout</summary>
+  <summary title="Choose viewport layout" aria-label="Layout"><span class="layout-icon" aria-hidden="true" style="--layout-rows:2;--layout-cols:2"><i></i><i></i><i></i><i></i></span></summary>
   <div class="menu-panel layout-choices" aria-label="Choose viewport grid">
     <div id="layout-cells" class="layout-cells" role="group" aria-label="Grid size"></div>
   </div>
@@ -181,8 +181,8 @@
         <h3 id="settings-general-title">General</h3>
         <div class="settings-card">
           <label class="settings-row">
-            <span><strong>Startup layout</strong><small>Used for the next study you open.</small></span>
-            <select name="layout"><option value="auto">Automatic (MPR for CT)</option><option value="axial">Axial only</option></select>
+            <span><strong>Startup layout</strong><small>Automatic opens CT in MPR, or in Single view on computers with 4 GB of memory or less. Applies to the next study you open.</small></span>
+            <select name="layout"><option value="auto">Automatic</option><option value="mpr">MPR</option><option value="axial">Single view</option></select>
           </label>
           <label class="settings-row">
             <span><strong>Show crosshair</strong><small>Marks the same point in linked views.</small></span>
@@ -313,6 +313,7 @@
 <p id="study-empty">No studies open</p>
 <section id="patient-summary" class="patient-summary" aria-label="Patient and study details" hidden>
   <h2 id="patient-name"></h2>
+  <p id="patient-id" class="patient-id" title="Patient ID" hidden></p>
   <details class="study-details">
     <summary>Study details</summary>
     <dl id="patient-details"></dl>

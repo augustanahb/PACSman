@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
-from itertools import batched, chain, groupby
+from itertools import batched, groupby
 from pathlib import Path
 from queue import Empty
 from threading import Barrier, BoundedSemaphore, BrokenBarrierError, Condition, Event, Lock, RLock, Thread
@@ -320,8 +320,7 @@ def clean_server(raw, http_port=None):
         raise Problem(400, f"{label}: retrieve protocol must be C-GET or C-MOVE.")
     return {"id": server_id, "description": description.strip(),
             "host": host_name(raw.get("host"), label), "port": port_number(raw.get("port"), label),
-            "ae_title": ae_title(raw.get("ae_title"), label), "retrieve": retrieve,
-            "last_slices_first": raw.get("last_slices_first") is True}
+            "ae_title": ae_title(raw.get("ae_title"), label), "retrieve": retrieve}
 
 
 def clean_shared_cache(raw):
@@ -953,52 +952,8 @@ def count_series(study, patient, server, stage):
     Thread(target=ask, daemon=True).start()
 
 
-def retrieve_ordered_get(study, patient, server, stage, progress, receipt, transfer):
-    model = MODELS[CONFIG["model"]][1]
-    with closing(reverse_get_plan(study, patient, server)) as plan:
-        first = next(plan, None)
-        if first is None:
-            return None
-        assoc = association(model, server, lambda event: store_received(event, study, stage, receipt))
-        try:
-            if not any(c.as_scp for c in assoc.accepted_contexts if c.abstract_syntax in STORAGE):
-                return None
-            with TRANSFER_LOCK:
-                transfer["reverse"] = True
-            progress({"phase": "downloading"})
-            for series, entries in groupby(chain((first,), plan), key=lambda pair: pair[0]):
-                directory = stage / compact_uid(series)
-                for instances in batched((instance for _, instance in entries), 16):
-                    code = None
-                    for status, _ in assoc.send_c_get(image_identifier(study, patient, series, instances), model):
-                        if receipt.stopped.is_set():
-                            raise Problem(409, "Download interrupted.")
-                        code = getattr(status, "Status", None)
-                    if code != 0 or not all((directory / (compact_uid(instance) + ".dcm")).is_file()
-                                            for instance in instances):
-                        return None
-            return count_objects(stage)
-        finally:
-            if assoc.is_established and not receipt.stopped.is_set():
-                assoc.release()
-
-
 def retrieve_get(study, patient, server, stage, progress, receipt, job=None):
     model = MODELS[CONFIG["model"]][1]
-    transfer = None
-    if job is None and server.get("last_slices_first") is True:
-        with TRANSFER_LOCK:
-            transfer = TRANSFERS.get((study, stage.parent.name))
-    if transfer is not None:
-        progress({"phase": "indexing"})
-        try:
-            count = retrieve_ordered_get(study, patient, server, stage, progress, receipt, transfer)
-        except (Problem, ValueError, TypeError, AttributeError):
-            count = None
-        if receipt.stopped.is_set():
-            raise Problem(409, "Download interrupted.")
-        if count:
-            return count
     assoc = association(model, server, lambda event: store_received(event, study, stage, receipt))
     try:
         bind_download_association(job, assoc)
@@ -1297,12 +1252,6 @@ def retrieve_shared(study, patient, server, stage, progress, receipt, job):
             index = cache.index(connection, study) if job is None else []
     except shared_cache.SharedCacheError:
         return None
-    if server.get("last_slices_first") is True:
-        files = [file for _, series in groupby(files, key=lambda file: file[0]) for file in reversed(list(series))]
-        with TRANSFER_LOCK:
-            transfer = TRANSFERS.get((study, stage.parent.name))
-            if transfer:
-                transfer["reverse"] = True
     progress({"phase": "downloading", "source": "cache"})
     copies = SharedCopy(files)
     listed_series = list_shared_files(study, stage, files, index, copies)
@@ -2847,7 +2796,7 @@ class Handler(BaseHTTPRequestHandler):
                         transfer["headers"].clear()
                     hold_stage(stage)
                 snapshot = {"finished": finished, "error": transfer["error"],
-                            "reverse": transfer.get("reverse", False), "partial": transfer["partial"],
+                            "partial": transfer["partial"],
                             "received": transfer.get("received", len(transfer["files"]) - len(transfer["awaited"])), "total": transfer["total"],
                             "server": transfer["server"], "series": transfer.get("series", {}),
                             "awaited": Counter(transfer["awaited"].values())}
@@ -2910,6 +2859,8 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/html; charset=utf-8"
         elif name in {"viewer/style.css", "desktop/downloads.css", "desktop/search.css", "desktop/export-dialog.css"}:
             kind = "text/css"
+        elif name == "vendor/google-sans-flex.woff2":
+            kind = "font/woff2"
         elif name == "images/pacsman-icon.svg":
             kind = "image/svg+xml"
         elif name == "desktop/icons/pacsman.png":

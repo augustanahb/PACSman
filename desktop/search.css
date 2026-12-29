@@ -1,14 +1,22 @@
-.search-window { display: block; background: #101010; min-height: 0; height: 100dvh; }
-.search-window .search-layout { display: grid; grid-template-columns: clamp(205px, 31%, 310px) minmax(0, 1fr); gap: .55rem; height: 100%; min-height: 0; padding: .6rem; }
-.search-filters, .search-list { min-width: 0; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: .35rem; }
-.search-filters { align-self: start; max-height: 100%; overflow: auto; padding: .75rem; }
+.search-window { display: block; background: var(--bg); min-height: 0; height: 100dvh; }
+.search-window .search-layout { display: grid; grid-template-columns: clamp(205px, 31%, 310px) minmax(0, 1fr); gap: .5rem; height: 100%; min-height: 0; padding: .5rem; }
+.search-filters, .search-list { min-width: 0; min-height: 0; background: var(--surface); border-radius: 16px; }
+.search-filters { align-self: start; max-height: 100%; overflow: auto; padding: 1rem; }
+.search-filters .worklist-heading h2 { font-size: 18px; }
 .search-window #search { display: grid; gap: .65rem; }
 .search-window #search label { display: grid; gap: .3rem; }
-.search-window .modality-options label { display: flex !important; align-items: center; }
-.search-window #search button[type="submit"] { margin-top: .15rem; width: 100%; background: var(--accent); color: #102622; }
+.search-window .modality-options { gap: 4px; padding: 0; border: 0; }
+.search-window .modality-options legend { margin-bottom: .3rem; padding: 0; }
+/* Each modality is a chip: the checkbox covers it unseen, so clicking and the keyboard work as before. */
+.search-window #search .modality-options label { position: relative; display: flex; align-items: center; height: 30px; margin: 0; padding: 0 10px; border-radius: 8px; background: var(--control); }
+.search-window #search .modality-options label:hover { background: var(--hover); }
+.search-window #search .modality-options label:has(:checked) { border-radius: 15px; background: var(--selected); color: #fff; font-weight: 650; }
+.search-window #search .modality-options label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.search-window #search .modality-options input { appearance: none; position: absolute; inset: 0; width: 100%; min-height: 0; padding: 0; border: 0; outline: 0; background: none; cursor: pointer; }
+.search-window #search button[type="submit"] { margin-top: .15rem; width: 100%; min-height: 40px; border-radius: 20px; font-size: 13px; }
 .search-window #status { margin: .55rem 0 0; }
 .search-window #status:empty { display: none; }
-.search-list { display: flex; flex-direction: column; }
+.search-list { display: flex; flex-direction: column; overflow: hidden; }
 .search-results { flex: 1; min-height: 0; overflow: auto; }
 #ris-message { margin: 0; color: #fff; padding: .7rem .8rem; border-bottom: 1px solid var(--accent); font-size: 1rem; overflow-wrap: anywhere; }
 .search-window #studies { width: 100%; table-layout: fixed; }
@@ -18,13 +26,12 @@
 .search-window #studies th:nth-child(3) { width: 13%; }
 .search-window #studies th:nth-child(5) { width: 10%; }
 .search-window #studies th:nth-child(6) { width: 8%; }
-.search-window #studies th { position: sticky; top: 0; background: var(--control); }
-.search-window #studies th button { width: 100%; text-align: left; border: 0; background: transparent; }
+.search-window #studies th { position: sticky; top: 0; background: var(--surface); }
+.search-window #studies th button { width: 100%; padding-inline: 0; text-align: left; border: 0; border-radius: 0; background: transparent; }
 .search-window #studies th[aria-sort="ascending"] button::after { content: " ▲"; }
 .search-window #studies th[aria-sort="descending"] button::after { content: " ▼"; }
 .search-window #pacs-transfer { position: static; width: auto; margin-top: .65rem; box-shadow: none; }
 
-.search-window .modality-options { gap: .45rem; }
 .search-window #date-range-field:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .45rem; }
 .search-window #date-range-field input { min-width: 0; width: 100%; }
 .study-mark { display: inline-block; box-sizing: border-box; width: .5rem; height: .5rem; margin-inline-end: .5rem; border-radius: 50%; }
