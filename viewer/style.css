@@ -334,8 +334,10 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 .series-study-heading { display: flex; align-items: center; gap: 5px; }
 .series-study-heading > .series-tree-icon { width: 13px; height: 13px; }
 .series-unshown-note { grid-column: 1 / -1; padding: 6px 4px; font-size: 10px; color: var(--warning); }
-:is(#series-list, .series-import-list) .series-study-heading > span:not(.series-incomplete) { display: -webkit-box; margin: 0; color: inherit; font-size: inherit; line-height: 1.25; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.series-study-heading > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.series-study-heading > div { flex: 1; min-width: 0; line-height: 1.25; }
+.series-study-heading > div > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(#series-list, .series-import-list) .series-study-heading strong { color: inherit; font-size: inherit; font-weight: inherit; }
+.series-study-heading div small { margin-top: 1px; color: var(--muted); font-size: 10.5px; font-weight: 400; }
 .series-tree-icon { flex: 0 0 auto; width: 12px; height: 12px; align-self: center; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
 #other-studies { margin-bottom: 6px; }
 #other-studies summary { margin: 4px 0; font-size: 11px; font-weight: 600; cursor: pointer; }
@@ -407,7 +409,7 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 
 /* PACS server picker and settings dialog */
 .worklist-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: .55rem; }
-/* The study stands out over its series: larger, white and bold. A long title takes a second line before it is cut off. */
+/* The study stands out over its series: larger, white and bold, with its date in quieter text below. */
 .series-study-heading { grid-column: 1 / -1; padding: 3px 2px; color: #fff; font-size: 12.5px; font-weight: 650; }
 .worklist-heading h2 { margin: 0; }
 .worklist-heading button { display: grid; place-items: center; width: 30px; min-height: 28px; padding: 0; }

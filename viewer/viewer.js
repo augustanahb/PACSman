@@ -1110,11 +1110,14 @@ function start() {
     const dateLabel = Number.isFinite(date.getTime()) && date.toISOString().startsWith(isoDate + "T")
       ? seriesDateFormat.format(date) : "Unknown date";
     const title = value(item, "00081030") || "Untitled study";
-    const label = dateLabel + " - " + title;
-    const text = document.createElement("span");
-    text.textContent = label;
+    const text = document.createElement("div");
+    const name = document.createElement("strong");
+    const day = document.createElement("small");
+    name.textContent = title;
+    day.textContent = dateLabel;
+    text.append(name, day);
     heading.replaceChildren(seriesTreeIcon("folder"), text);
-    heading.title = label;
+    heading.title = title + "\n" + dateLabel;
     heading.dataset.study = value(item, "0020000D");
     markIncompleteHeading(heading);
   }
