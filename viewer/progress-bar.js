@@ -3,11 +3,12 @@
 /* Google's Material 3 Expressive wavy progress indicator, as <progress-bar>. It is used like <progress>: set max and
    value, or remove value while the total is unknown. The line is straight at first, and only becomes a wave when
    loading takes longer. It stays straight while the total is unknown, and with the flat attribute.
-   Sizes, timing and easing are those of LinearWavyProgressIndicator in Google's Compose Material 3. Every movement is
+   Sizes, timing and easing are those of LinearWavyProgressIndicator in Google's Compose Material 3, except while the
+   total is unknown: there Google's bar stands almost still for a moment between two rounds. Every movement is
    worked out beforehand and handed over as transforms, so the browser's compositor plays it without repainting and
    without waiting for the viewer's own work. */
 {
-  const second = 1000, cycle = 1750, tween = 500, sample = second / 24, quick = 2000, length = 40;
+  const second = 1000, cycle = 875, tween = 500, sample = second / 24, quick = 2000, length = 40;
   const rows = 24, rowHeight = 12, cap = 2, gap = 4;
   const accent = "#a9c4e0";
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -24,7 +25,7 @@
       return x <= 0 ? 0 : x >= 1 ? 1 : at(low, y1, y2);
     };
   };
-  const rise = bezier(.2, 0, 0, 1), fall = bezier(.3, 0, .8, .15);
+  const rise = bezier(.2, 0, 0, 1), fall = bezier(.3, 0, .8, .15), sweep = bezier(.35, .1, .75, .7);
   // How far the wave is from the middle line, as in the picture below: every half wave is a parabola 3px high.
   const swing = x => {
     const half = x / length * 2, part = half - Math.floor(half);
@@ -59,13 +60,14 @@
     element.append(...children);
     return element;
   };
-  // With no known total: where the ends of both lines are, from 0 to 1, first the line that leads.
+  // With no known total, a new line sets out every cycle and is gone two cycles later, so that one is always moving.
+  // Where the ends of both lines are, from 0 to 1, first the line that leads. It ends a cycle where the next one starts.
   const places = new Map();
   function unknownAt(time) {
     const at = Math.round(time % cycle * 100) / 100;
     if (!places.has(at)) {
-      const part = (delay, duration) => fall(clamp((at - delay) / duration, 0, 1));
-      places.set(at, [[part(250, 1000), part(0, 1000)], [part(900, 850), part(650, 850)]]);
+      const line = age => [sweep(clamp((age - 450) / 1300, 0, 1)), sweep(clamp(age / 1200, 0, 1))];
+      places.set(at, [line(at + cycle), line(at)]);
     }
     return places.get(at);
   }
@@ -273,7 +275,7 @@
 
     #playUnknown() {
       const still = reducedMotion.matches;
-      this.#animateParts(at => this.#place(unknownAt(at)), this.#movingParts(), still ? 900 : 0, still ? 0 : cycle, { loop: true });
+      this.#animateParts(at => this.#place(unknownAt(at)), this.#movingParts(), 0, still ? 0 : cycle, { loop: true });
     }
   });
 }
