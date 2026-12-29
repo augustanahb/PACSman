@@ -541,15 +541,8 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 [data-update-available]::after { content: ""; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .header-actions .reference-menu { position: static; }
 .reference-menu .menu-panel { right: 0; left: auto; width: max-content; max-width: calc(100vw - 1rem); padding: .3rem; }
-header .reference-menu.from-pane .menu-panel { position: fixed; top: var(--pane-top); right: auto; left: var(--pane-left); transform-origin: 0 0; }
-#reference-options { width: 236px; max-height: calc(100dvh - 60px); padding: 6px; }
-#reference-options section + section { margin-top: 8px; padding-top: 8px; border-top: 2px solid #5c6169; }
-#reference-options h3 { margin: 0; padding: 6px 12px 4px; color: var(--accent); font-size: 12px; font-weight: 700; }
-header #reference-options button, #reference-views button { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 36px; min-height: 0; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text); font-size: 13px; text-align: left; }
-header #reference-options button:hover, #reference-views button:hover { background: var(--hover); }
-header #reference-options button[aria-pressed="true"], #reference-views button[aria-pressed="true"] { background: var(--active-tool); color: #fff; }
-#reference-options button svg, .reference-heading svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-#reference-options button:not([aria-pressed="true"]) svg { display: none; }
+.toolbar #reference-options button { display: block; width: 100%; padding-inline: .7rem; border-radius: 10px; background: transparent; text-align: left; }
+.toolbar #reference-options button:hover, .toolbar #reference-options button[aria-pressed="true"] { background: var(--selected); }
 #reference-pane { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-column: 2; grid-row: 1; }
 .image-stage:not([data-layout]):has(#reference-pane:not([hidden])) {
   grid-template-columns: minmax(0, 2.15fr) repeat(2, minmax(0, .5fr));
@@ -561,14 +554,8 @@ header #reference-options button[aria-pressed="true"], #reference-views button[a
 .image-stage[data-layout]:has(#reference-pane:not([hidden])) { --ref-width: clamp(160px, 23vw, 330px); margin-right: calc(var(--ref-width) + .4rem); }
 .image-stage[data-layout] > #reference-pane { position: absolute; top: 0; left: calc(100% + .4rem); width: var(--ref-width); height: 66.67%; }
 .reference-heading, .reference-footer { display: flex; align-items: center; justify-content: space-between; gap: .4rem; padding: .25rem .7rem; background: var(--panel); }
-.reference-heading h2 { min-width: 0; margin: 0; }
-.reference-heading { position: relative; z-index: 1; justify-content: flex-start; }
-.reference-heading #close-reference { margin-left: auto; }
-.reference-heading :is(#switch-reference, summary) { display: flex; align-items: center; gap: 4px; width: auto; max-width: 100%; height: 26px; min-height: 26px; padding: 0 6px 0 10px; border: 0; border-radius: 13px; background: var(--tonal); color: var(--tonal-text); font-size: 12px; font-weight: 500; white-space: nowrap; }
-.reference-heading :is(#switch-reference, summary):hover { background: var(--selected); }
-#reference-title { overflow: hidden; text-overflow: ellipsis; }
-#reference-views { width: 132px; padding: 6px; }
-.reference-heading #close-reference { display: grid; place-items: center; width: 22px; min-height: 22px; padding: 0; border-radius: 50%; background: var(--raised); font-size: 15px; line-height: 1; }
+.reference-heading h2 { margin: 0; font-size: 11px; }
+.reference-heading button { display: grid; place-items: center; width: 22px; min-height: 22px; padding: 0; border-radius: 50%; background: var(--raised); font-size: 15px; line-height: 1; }
 .reference-footer { flex-wrap: wrap; font-size: 9px; color: var(--muted); }
 .reference-footer a { color: var(--accent); }
 #reference-stack { position: relative; display: grid; place-items: center; min-height: 0; touch-action: none; user-select: none; cursor: ns-resize; }

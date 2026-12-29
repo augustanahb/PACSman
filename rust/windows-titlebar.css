@@ -77,6 +77,12 @@
 }
 .windows-titlebar .reference-menu summary span { display: none; }
 .windows-titlebar .reference-menu .menu-panel { position: fixed; top: 46px; right: .35rem; }
+.windows-titlebar #reference-options { display: grid; gap: 2px; }
+.windows-titlebar #reference-options button {
+  width: 100%;
+  padding-inline: .5rem;
+  text-align: left;
+}
 
 .windows-titlebar .window-controls { grid-area: caption; display: flex; align-self: start; }
 .windows-titlebar .window-controls button {
