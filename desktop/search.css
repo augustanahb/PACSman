@@ -18,7 +18,7 @@
 .search-window #status:empty { display: none; }
 .search-list { display: flex; flex-direction: column; overflow: hidden; }
 .search-results { flex: 1; min-height: 0; overflow: auto; }
-#ris-message { margin: 0; color: #fff; padding: .7rem .8rem; border-bottom: 1px solid var(--accent); font-size: 1rem; overflow-wrap: anywhere; }
+#ris-message { margin: 0; color: #fff; padding: .7rem .8rem; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
 .search-window #studies { width: 100%; table-layout: fixed; }
 .search-window #studies :is(th, td) { overflow: hidden; text-overflow: ellipsis; }
 .search-window #studies th:nth-child(1) { width: 21%; }
@@ -35,5 +35,5 @@
 .search-window #date-range-field:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .45rem; }
 .search-window #date-range-field input { min-width: 0; width: 100%; }
 .study-mark { display: inline-block; box-sizing: border-box; width: .5rem; height: .5rem; margin-inline-end: .5rem; border-radius: 50%; }
-.study-mark.complete { background: #82c5b8; }
-.study-mark.incomplete { border: 1.5px solid #d9a35c; }
+.study-mark.complete { background: var(--accent); }
+.study-mark.incomplete { border: 1.5px solid var(--warning); }
