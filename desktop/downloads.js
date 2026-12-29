@@ -205,7 +205,7 @@ const chooseExport = createExportDialog(async (selected, options) => {
   busy = true;
   updateActions();
   try {
-    status.textContent = "Exporting selected studiesâ€¦";
+    status.textContent = "Exporting selected studies…";
     const { ready, errors } = await fetchShared(selected);
     if (errors.length) throw Error(errors.join(" "));
     const result = await window.pacsmanDesktop.exportStudies(ready, options.zip, options.format);
