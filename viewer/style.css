@@ -181,9 +181,11 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
   text-shadow: 0 1px 2px #000, 0 0 3px #000;
 }
 .viewport-count { bottom: .4rem; right: .45rem; }
-.viewport-display { position: absolute; bottom: .4rem; left: calc(.45rem - 6px); z-index: 2; display: none; justify-items: start; }
+.viewport-display { position: absolute; bottom: .4rem; left: calc(.45rem - 6px); z-index: 2; display: none; }
 .imaging-surface.has-image ~ .viewport-display { display: var(--fields, grid); }
-.viewport-display label { display: inline-flex; }
+/* The three rows are equally wide, at least as wide as "Average", and all of a row can be clicked. */
+.viewport-display > .viewport-field { box-sizing: border-box; width: 100%; min-width: calc(7ch + 12px); }
+.viewport-display label { display: flex; }
 .image-stage > section { container-type: size; }
 .image-stage > section > * { --annotation-size: clamp(12px, 10px + .8cqmin, 14px); }
 /* The small views of a large grid have no room for the fields. */

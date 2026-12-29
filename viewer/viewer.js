@@ -447,7 +447,7 @@ function start() {
   let gridVolumeRequest = null;
   // The first click selects the whole number, so typing replaces it. A second click places the cursor. Enter applies.
   // The wheel changes it only after a click, so that scrolling through slices never does.
-  function prepareNumberField(input, step) {
+  function prepareNumberField(field, input, step) {
     let entered = false;
     input.addEventListener("focus", () => {
       entered = true;
@@ -462,7 +462,7 @@ function start() {
       event.preventDefault();
       input.blur();
     });
-    input.addEventListener("wheel", event => {
+    field.addEventListener("wheel", event => {
       if (document.activeElement !== input || input.readOnly || !event.deltaY) return;
       event.preventDefault();
       if (input.value === "") return;
@@ -501,7 +501,7 @@ function start() {
     enhancement.textContent = "IE 0.00";
     upperRight.append(study, enhancement, thicknessLabel, slabNote, windowNote);
     thickness.addEventListener("change", () => setThickness(surface, thickness.valueAsNumber));
-    prepareNumberField(thickness, .5);
+    prepareNumberField(thicknessLabel, thickness, .5);
     const display = document.createElement("div");
     display.className = "viewport-display";
     display.hidden = true;
@@ -545,7 +545,7 @@ function start() {
       input.step = "any";
       input.setAttribute("aria-label", plane + " " + label);
       if (property === "windowWidth") input.min = 1;
-      prepareNumberField(input, 5);
+      prepareNumberField(field, input, 5);
       // What the image really uses, once typing or turning the wheel is over.
       input.addEventListener("blur", () => updateDisplayReadout(surface));
       input.addEventListener("change", () => {
