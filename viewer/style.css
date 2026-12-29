@@ -207,6 +207,10 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .imaging-surface.crosshair-rotate:active, #viewport.has-image.crosshair-rotate:active {
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M1 1v14l4-3 5-.5z' fill='%23fff' stroke='%23000'/%3E%3Cg fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13.5 20a7 7 0 0 1 12.6-2M26.5 13.5V18H22M27.5 21a7 7 0 0 1-12.6 2M14.5 27.5V23H19' stroke='%23000' stroke-width='4'/%3E%3Cpath d='M13.5 20a7 7 0 0 1 12.6-2M26.5 13.5V18H22M27.5 21a7 7 0 0 1-12.6 2M14.5 27.5V23H19' stroke='%23fff' stroke-width='1.8'/%3E%3C/g%3E%3C/svg%3E") 1 1, grab;
 }
+.imaging-surface.crosshair-move, #viewport.has-image.crosshair-move,
+.imaging-surface.crosshair-move:active, #viewport.has-image.crosshair-move:active {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M1 1v14l4-3 5-.5z' fill='%23fff' stroke='%23000'/%3E%3Cg fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20.5 12.5v15M13 20h15M18 15l2.5-2.5L23 15M18 25l2.5 2.5L23 25M15.5 17.5L13 20l2.5 2.5M25.5 17.5L28 20l-2.5 2.5' stroke='%23000' stroke-width='3.6'/%3E%3Cpath d='M20.5 12.5v15M13 20h15M18 15l2.5-2.5L23 15M18 25l2.5 2.5L23 25M15.5 17.5L13 20l2.5 2.5M25.5 17.5L28 20l-2.5 2.5' stroke='%23fff' stroke-width='1.4'/%3E%3C/g%3E%3C/svg%3E") 1 1, move;
+}
 [hidden] { display: none !important; }
 .viewer { position: relative; min-height: 0; padding: .5rem; overflow: auto; }
 .toolbar { justify-content: center; gap: .35rem; margin: 0; padding: .25rem .35rem; }
