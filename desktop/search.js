@@ -34,6 +34,12 @@ function pacsTransfer(message, details, dismiss = false, progress = {}) {
   const detail = byId("pacs-transfer-details");
   if (message !== undefined && label.textContent !== message) label.textContent = message;
   if (details !== undefined && detail.textContent !== details) detail.textContent = details;
+  const bar = byId("pacs-transfer-progress");
+  bar.hidden = dismiss;
+  if (progress.total > 0 && progress.total >= progress.completed) {
+    bar.max = progress.total;
+    bar.value = progress.completed;
+  } else bar.removeAttribute("value");
   panel.hidden = false;
   const now = performance.now();
   if (dismiss || now - lastTransferReport > 150 || message === "Starting PACS transfer…") {
@@ -62,9 +68,7 @@ const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), action => {
     const [study] = searchResults.selection();
     if (!study?.patient) return;
     byId("worklist-patient").value = "id:" + study.patient;
-    dateMode.value = "all";
-    dateMode.onchange();
-    refreshSearch();
+    searchAllDates();
   } else retrieveSelected(action);
 });
 // Image counts of the studies stored on this PC and on the cache PC.
@@ -123,11 +127,18 @@ function setBusy(busy) {
   }
 }
 
-const dateMode = byId("study-date-mode");
-dateMode.onchange = () => {
+const dateMode = byId("search").elements["study-date"];
+function showDateFields() {
   byId("specific-date-field").hidden = dateMode.value !== "specific";
   byId("date-range-field").hidden = dateMode.value !== "range";
-};
+}
+for (const input of dateMode) input.addEventListener("change", showDateFields);
+function searchAllDates() {
+  dateMode.value = "all";
+  showDateFields();
+  refreshSearch();
+}
+byId("search-all-dates").onclick = searchAllDates;
 const allModalities = byId("modality-all");
 const modalityFilters = [...document.querySelectorAll("[name=modality]")];
 allModalities.onchange = () => {
@@ -159,11 +170,11 @@ function recallFilters() {
   if (Array.isArray(saved?.dates)) dateInputs.forEach((input, i) => { input.value = saved.dates[i] ?? ""; });
   const [specific, from, to] = dateInputs.map(input => input.value);
   const complete = { specific, range: from && to && from <= to }[saved?.date] ?? true;
-  if (complete && [...dateMode.options].some(option => option.value === saved?.date)) dateMode.value = saved.date;
-  dateMode.onchange();
+  if (complete && [...dateMode].some(option => option.value === saved?.date)) dateMode.value = saved.date;
+  showDateFields();
 }
 recallFilters();
-for (const input of [dateMode, ...dateInputs, allModalities, ...modalityFilters]) input.addEventListener("change", rememberFilters);
+for (const input of [...dateMode, ...dateInputs, allModalities, ...modalityFilters]) input.addEventListener("change", rememberFilters);
 
 function dateQuery() {
   const compact = date => date.replaceAll("-", "");
@@ -190,12 +201,28 @@ function dateQuery() {
   return mode === "last-two" ? day(-1) + "-" + day(0) : day(0);
 }
 
+// Below the column names: a bar during a search, or what was searched for when nothing matches.
+function showNote(note) {
+  byId("search-progress").hidden = note !== "searching";
+  byId("no-studies").hidden = note !== "empty";
+}
+function searchedFor() {
+  const chosen = modalityFilters.filter(input => input.checked).map(input => input.value);
+  const dates = dateInputs.map(input => input.value);
+  return [
+    byId("worklist-patient").value.trim(),
+    chosen.length ? new Intl.ListFormat("en").format(chosen) : "All modalities",
+    { today: "today", "last-two": "last 2 days", "last-week": "last week", specific: dates[0],
+      range: dates[1] + " to " + dates[2], all: "all dates" }[dateMode.value],
+  ].filter(Boolean).join(", ");
+}
+
 byId("search").addEventListener("submit", async (event) => {
   event.preventDefault();
   const query = new URLSearchParams({ limit: "200", order: "newest" });
   for (const [key, input] of new FormData(event.currentTarget)) {
     const text = input.trim();
-    if (text) query.append(key, text);
+    if (text && key !== "study-date") query.append(key, text);
   }
   try {
     const date = dateQuery();
@@ -213,15 +240,21 @@ byId("search").addEventListener("submit", async (event) => {
   setBusy(true);
   searchResults.setItems([]);
   status.textContent = "Searching PACS…";
+  showNote("searching");
+  byId("no-studies-filters").textContent = searchedFor();
+  byId("search-all-dates").hidden = dateMode.value === "all";
   try {
     const result = await json("/dicomweb/studies?" + query);
     if (run !== searchRun) return;
     status.textContent = result.length ? result.length + " matching studies" : "No matching studies.";
     const server = query.get("server") || "";
     searchResults.setItems(searchEntries(result, server));
+    showNote(result.length ? "" : "empty");
     void refreshStored();
   } catch (error) {
-    if (run === searchRun) status.textContent = error.message;
+    if (run !== searchRun) return;
+    status.textContent = error.message;
+    showNote("");
   } finally {
     if (run === searchRun) setBusy(false);
   }
@@ -297,6 +330,7 @@ async function openFromRis() {
   setBusy(true);
   searchResults.setItems([]);
   status.textContent = "";
+  showNote("searching");
   let study;
   try {
     if (!accession) {
@@ -313,7 +347,10 @@ async function openFromRis() {
     }
   } finally {
     handoff.searching = false;
-    if (current()) setBusy(retrievalRunning);
+    if (current()) {
+      showNote("");
+      setBusy(retrievalRunning);
+    }
   }
   if (study && current()) {
     handoff.study = study;

@@ -2857,7 +2857,7 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/javascript"
         elif name in {"index.html", "desktop/downloads.html", "desktop/search.html"}:
             kind = "text/html; charset=utf-8"
-        elif name in {"viewer/style.css", "viewer/motion.css", "desktop/downloads.css", "desktop/search.css", "desktop/export-dialog.css"}:
+        elif name in {"viewer/style.css", "viewer/motion.css", "desktop/downloads.css", "desktop/search.css", "desktop/study-table.css", "desktop/export-dialog.css"}:
             kind = "text/css"
         elif name == "vendor/google-sans-flex.woff2":
             kind = "font/woff2"

@@ -6,7 +6,7 @@ const linuxToolbar = process.argv.includes("--linux-toolbar");
 const { version } = JSON.parse(await readFile(new URL("./tauri.conf.json", import.meta.url), "utf8"));
 const files = [
   "desktop/icons/pacsman.png",
-  "desktop/downloads.css", "desktop/downloads.js", "desktop/search.css",
+  "desktop/downloads.css", "desktop/downloads.js", "desktop/search.css", "desktop/study-table.css",
   "desktop/export-dialog.js", "desktop/export-dialog.css", "desktop/search.js", "desktop/study-table.js", "desktop/pacs-settings.js",
   "desktop/other-studies.js",
 ];

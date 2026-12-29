@@ -9,7 +9,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   /* Buttons change shape while pressed and spring back. Only the icon changes size, so a click at the edge never misses. */
-  button, summary, select, .modality-options label {
+  button, summary, select, .choices label {
     transition: border-radius var(--spring-fast-time) var(--spring-fast), background-color .12s, border-color .12s, color .12s, opacity .12s;
   }
   :is(button, summary) > svg { transition: scale var(--spring-fast-time) var(--spring-fast), rotate var(--spring-time) var(--spring); }
@@ -41,7 +41,7 @@
 
   /* Menus grow out of the button that opened them. */
   .menu[open] > :not(summary),
-  :is(#window-preset-options, #ruler-options, #grid-view-menu, #pane-tools-menu, #search-study-menu, .other-studies-menu, .downloads-context-menu):not([hidden]) {
+  :is(#window-preset-options, #ruler-options, #grid-view-menu, #pane-tools-menu, .study-menu, .other-studies-menu, .downloads-context-menu):not([hidden]) {
     transform-origin: 0 0;
     animation: menu-in var(--spring-fast-time) var(--spring-fast);
   }

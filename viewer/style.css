@@ -424,14 +424,8 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 }
 
 /* PACS server picker and settings dialog */
-.worklist-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: .55rem; }
 /* The study stands out over its series: larger, white and bold, with its date in quieter text below. */
 .series-study-heading { grid-column: 1 / -1; padding: 3px 2px; color: #fff; font-size: 12.5px; font-weight: 650; }
-.worklist-heading h2 { margin: 0; }
-.worklist-heading button { display: grid; place-items: center; width: 30px; min-height: 28px; padding: 0; }
-.worklist-heading button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
-.modality-options { display: flex; gap: .75rem; flex-wrap: wrap; margin: 0; min-width: 0; }
-.modality-options legend { color: var(--muted); }
 #pacs-settings { width: min(640px, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 0; border: 0; border-radius: 28px; background: var(--surface); color: var(--text); box-shadow: 0 1rem 3rem #000b; }
 #pacs-settings::backdrop { background: #000a; }
 #pacs-settings > form { padding: 0 1.1rem; max-height: calc(100dvh - 2rem); overflow: auto; }
@@ -696,19 +690,6 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 :root:has(#toggle-annotations[aria-pressed="true"]) .image-stage[data-layout^="compare"] .grid-pane .imaging-surface.has-image ~ .pane-view { top: 4.8rem; }
 
 .search-results { overflow-x: auto; }
-#studies { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
-#studies :is(th, td) { padding: .3rem .4rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
-#studies th { color: var(--muted); font-weight: 600; }
-#studies td { max-width: 15rem; overflow: hidden; text-overflow: ellipsis; }
-#studies tbody tr { cursor: default; }
-#studies tbody tr:hover { background: var(--hover); }
-#studies tbody tr[aria-selected="true"] { background: var(--selected); color: #fff; }
-#studies tbody tr[aria-selected="true"] td:first-child { border-radius: 10px 0 0 10px; }
-#studies tbody tr[aria-selected="true"] td:last-child { border-radius: 0 10px 10px 0; }
-#studies tr:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-#search-study-menu { position: fixed; z-index: 12; display: grid; min-width: 150px; padding: .35rem; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 .5rem 1rem #0009; }
-#search-study-menu button { padding: .28rem .6rem; min-height: 24px; border-radius: 9px; text-align: left; border-color: transparent; background: transparent; }
-#search-study-menu button:hover, #search-study-menu button:focus-visible { background: var(--control); }
 
 .series-import-list { display: grid; gap: 3px; list-style: none; margin: 0; padding: 0; }
 .series-import-list:empty, .series-import-list [hidden] { display: none; }
