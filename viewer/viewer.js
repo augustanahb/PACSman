@@ -1086,6 +1086,9 @@ function start() {
       if (files.length) importFiles(files);
     });
   }
+  for (const button of document.querySelectorAll("[data-choose]")) {
+    button.onclick = () => byId("choose-" + button.dataset.choose).click();
+  }
   const isFileDrop = (transfer) => transfer && (Array.from(transfer.types || []).includes("Files") ||
     transfer.files?.length || Array.from(transfer.items || []).some((item) => item.kind === "file"));
   window.addEventListener("dragover", (event) => {

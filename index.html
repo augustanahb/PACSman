@@ -473,8 +473,12 @@
     <span class="plane-label" hidden>Axial</span>
     <canvas class="measurement"></canvas>
     <div class="empty-viewport">
+    <img class="startup-art" src="./images/startup-hand.svg" width="720" height="432" alt="" draggable="false">
     <strong>Drop a DICOM folder, files or ZIP here</strong>
-    <p>Or use Open to choose a local folder or ZIP.</p>
+    <div class="startup-actions" role="group" aria-label="Open local DICOM">
+      <button type="button" data-choose="folder"><svg class="symbol" viewBox="0 -960 960 960" aria-hidden="true"><path d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12.44 0 23.72 5t19.37 13.09L481-740h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Zm0-60h680v-460H456l-60-60H140v520Zm0 0v-520 520Z"/></svg>Choose folder</button>
+      <button type="button" data-choose="zip"><svg class="symbol" viewBox="0 -960 960 960" aria-hidden="true"><path d="M640-496v-92h92v92h-92Zm0 92h-92v-92h92v92Zm0 92v-92h92v92h-92ZM456-680l-60-60H140v520h408v-92h92v92h180v-460H640v92h-92v-92h-92ZM140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12.44 0 23.72 5t19.37 13.09L481-740h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Zm0-60v-520 520Z"/></svg>Choose ZIP</button>
+    </div>
     </div>
   </section>
   <section class="pane pane-upper" data-plane="coronal">

@@ -2862,7 +2862,7 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/css"
         elif name == "vendor/google-sans-flex.woff2":
             kind = "font/woff2"
-        elif name == "images/pacsman-icon.svg":
+        elif name in {"images/pacsman-icon.svg", "images/startup-hand.svg"}:
             kind = "image/svg+xml"
         elif name == "desktop/icons/pacsman.png":
             kind = "image/png"

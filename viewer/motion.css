@@ -23,7 +23,7 @@
   .series-actions button:enabled:active,
   .series-view-controls button:enabled:active,
   .close-button:enabled:active,
-  :is(form, .settings-row, .settings-buttons, .dialog-actions, .export-actions, .update-notice-actions, .actions, .split-button, .choices, .transfer-heading, .transfer-buttons, header, [role="toolbar"]) > button:enabled:active {
+  :is(form, .settings-row, .settings-buttons, .dialog-actions, .export-actions, .update-notice-actions, .actions, .startup-actions, .split-button, .choices, .transfer-heading, .transfer-buttons, header, [role="toolbar"]) > button:enabled:active {
     border-radius: 5px;
     transition-duration: .08s;
   }
