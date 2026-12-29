@@ -393,7 +393,7 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 /* Button labels all look like the active tool's name in the toolbar. */
 .series-actions button, .toolbar #window-preset { font-size: 10px; font-weight: 750; }
 .series-actions svg { flex: 0 0 11px; width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-#series-list { display: grid; gap: 3px; margin: 0; }
+#series-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin: 0; }
 #series-list button { position: relative; display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border-radius: 4px; }
 /* Series read as one list per study: only the first and last rows have round corners. */
 #series-list .series-study-heading + .series-row button { border-top-left-radius: 10px; border-top-right-radius: 10px; }
@@ -700,7 +700,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 
 .search-results { overflow-x: auto; }
 
-.series-import-list { display: grid; gap: 3px; list-style: none; margin: 0; padding: 0; }
+.series-import-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; list-style: none; margin: 0; padding: 0; }
 .series-import-list:empty, .series-import-list [hidden] { display: none; }
 .series-import-row > button { position: relative; width: 100%; text-align: left; display: grid; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border-radius: 4px; }
 .series-import-row > button:disabled { opacity: 1; background: transparent; }

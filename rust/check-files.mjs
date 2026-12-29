@@ -23,6 +23,8 @@ function slice(study, number) {
   return Buffer.concat([Buffer.alloc(128), Buffer.from("DICM"),
     element(2, 0x10, "UI", "1.2.840.10008.1.2.1"),
     element(8, 0x18, "UI", `${study}.1.${number}`), element(8, 0x60, "CS", "CT"),
+    element(8, 0x1030, "LO", "Cranial (Plain/Contrast) (CTSCAN) with Delayed Phase, long name"),
+    element(8, 0x103e, "LO", "Soft_Thin_1mm_iDose_(2)_Reconstruction_Kernel_with_a_long_name"),
     element(0x10, 0x10, "PN", "SYNTHETIC"),
     element(0x20, 0x0d, "UI", study), element(0x20, 0x0e, "UI", `${study}.1`), element(0x20, 0x13, "IS", String(number)),
     element(0x20, 0x32, "DS", `0\\0\\${number}`), element(0x20, 0x37, "DS", "1\\0\\0\\0\\1\\0"),
@@ -61,6 +63,22 @@ async function expectImages(page, count) {
   throw Error(`Expected ${count} images. The viewer shows: ${shown}`);
 }
 
+// Long names must not make the series list wider than the sidebar, also not while the files are still being read.
+const watchSidebar = `(() => {
+  const list = document.querySelector(".series-sidebar-content");
+  window.sidebarOverflow = 0;
+  new MutationObserver(() => {
+    window.sidebarOverflow = Math.max(window.sidebarOverflow, list.scrollWidth - list.clientWidth);
+  }).observe(list, { childList: true, subtree: true, attributes: true });
+})()`;
+async function expectNoSidewaysScrolling(page) {
+  await evaluate(page, `document.querySelector("#series-view-thumbnails").click()`);
+  await wait(500);
+  const overflow = await evaluate(page, "window.sidebarOverflow");
+  if (overflow !== 0) throw Error(`The series list is ${overflow} pixels wider than the sidebar.`);
+  await evaluate(page, `document.querySelector("#series-view-list").click()`);
+}
+
 try {
   open("slice 5.dcm");
   const page = await findViewer();
@@ -68,8 +86,10 @@ try {
     .map(image => image.decode().then(() => "", () => image.getAttribute("src")))).then(names => names.filter(Boolean).join(", "))`);
   if (broken) throw Error("The app cannot show these pictures: " + broken);
   await expectImages(page, 9);
+  await evaluate(page, watchSidebar);
   open("IM0002", "Open in PACSman");
   await expectImages(page, 6);
+  await expectNoSidewaysScrolling(page);
   if (await evaluate(page, `document.querySelector("#default-app").hidden`)) throw Error("Settings does not offer the default app.");
   console.log("Windows opened files with and without an extension in PACSman.");
 } catch (error) {
