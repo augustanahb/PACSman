@@ -339,15 +339,14 @@ class SharedCacheTests(unittest.TestCase):
         self.assertEqual(final.get("instances"), 20, final)
         self.assertIn("could not ask the PACS", " ".join(event.get("warning", "") for event in events))
 
-    def test_last_slices_arrive_first_when_the_server_asks_for_it(self):
-        study = self.cache_study(8)
-        final, _ = self.open(study, "last")
-        progress = json.loads(self.call(f"/dicomweb/cache/{final['cache']}/studies/{study}/progress?offset=0"))
-        self.assertTrue(progress["reverse"])
-        files = [name for name in self.share.listing(self.share.directory(study))]
-        expected = [f"{gateway.compact_uid(ds.SeriesInstanceUID)}/{gateway.compact_uid(ds.SOPInstanceUID)}.dcm"
-                    for ds in STUDIES[study]]
-        self.assertEqual(files, expected)
+    def test_a_saved_last_slices_first_setting_is_ignored(self):
+        study = f"{ROOT_UID}.8"
+        STUDIES[study] = [ct(study, n) for n in range(1, 6)]
+        SENT.clear()
+        final, events = self.open(study, "last")
+        self.assertEqual(final.get("instances"), 5, final)
+        self.assertNotIn("indexing", [event.get("phase") for event in events])
+        self.assertEqual(SENT, [str(ds.SOPInstanceUID) for ds in STUDIES[study]])
 
     def test_background_download_uses_the_cache_pc(self):
         study = self.cache_study(9)

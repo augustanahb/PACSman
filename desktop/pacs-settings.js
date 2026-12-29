@@ -35,7 +35,6 @@
         <select id="srv-retrieve"><option value="C-GET">C-GET</option><option value="C-MOVE">C-MOVE</option></select>
       </label>
       <p id="retrieve-hint" class="hint"></p>
-      <label><input id="srv-last-slices-first" type="checkbox"> Last slices first when opening from PACS</label>
       <div class="verify-row">
         <button id="server-verify" type="button">Verify (C-ECHO)</button>
         <span id="verify-result" role="status"></span>
@@ -184,24 +183,14 @@
     if (!server) return;
     for (const [key, input] of Object.entries(field)) input.value = server[key];
     byId("retrieve-hint").textContent = HINTS[server.retrieve];
-    byId("srv-last-slices-first").checked = server.last_slices_first === true;
-    byId("srv-last-slices-first").disabled = server.retrieve !== "C-GET";
   }
-
-  byId("srv-last-slices-first").addEventListener("change", event => {
-    const server = currentServer();
-    if (server) server.last_slices_first = event.target.checked;
-  });
 
   for (const [key, input] of Object.entries(field)) {
     input.addEventListener("input", () => {
       const server = currentServer();
       if (!server) return;
       server[key] = input.value;
-      if (key === "retrieve") {
-        byId("retrieve-hint").textContent = HINTS[server.retrieve];
-        byId("srv-last-slices-first").disabled = server.retrieve !== "C-GET";
-      }
+      if (key === "retrieve") byId("retrieve-hint").textContent = HINTS[server.retrieve];
       renderList();
     });
   }

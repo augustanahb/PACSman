@@ -99,7 +99,6 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
               onStatus("");
             }
             if (event.started) progress.state = "Contacting PACS…";
-            if (event.phase === "indexing") progress.state = "Finding the last slices…";
             if (event.phase === "downloading") progress.state = "Downloading";
             if (event.phase === "finalizing") progress.state = "Finalizing";
             if (event.phase === "cached") progress.state = "Opening cached study";
