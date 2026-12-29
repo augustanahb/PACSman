@@ -326,6 +326,11 @@ function start() {
     };
   }
 
+  function scrollSlices(surface, event) {
+    event.preventDefault();
+    surface.dispatchEvent(new WheelEvent("wheel", event));
+  }
+
   let performanceLogInitialized = false;
   function enablePerformanceLogging() {
     performanceLogging = true;
@@ -446,8 +451,8 @@ function start() {
   let gridVolume = null;
   let gridVolumeRequest = null;
   // The first click selects the whole number, so typing replaces it. A second click places the cursor. Enter applies.
-  // The wheel changes it only after a click, so that scrolling through slices never does.
-  function prepareNumberField(field, input, step) {
+  // After a click the wheel changes it, anywhere on its row. Until then the wheel scrolls slices there as well.
+  function prepareNumberField(surface, field, input, step) {
     let entered = false;
     input.addEventListener("focus", () => {
       entered = true;
@@ -463,7 +468,8 @@ function start() {
       input.blur();
     });
     field.addEventListener("wheel", event => {
-      if (document.activeElement !== input || input.readOnly || !event.deltaY) return;
+      if (document.activeElement !== input) return scrollSlices(surface, event);
+      if (input.readOnly || !event.deltaY) return;
       event.preventDefault();
       if (input.value === "") return;
       const next = Number((input.valueAsNumber - Math.sign(event.deltaY) * step).toFixed(2));
@@ -501,7 +507,7 @@ function start() {
     enhancement.textContent = "IE 0.00";
     upperRight.append(study, enhancement, thicknessLabel, slabNote, windowNote);
     thickness.addEventListener("change", () => setThickness(surface, thickness.valueAsNumber));
-    prepareNumberField(thicknessLabel, thickness, .5);
+    prepareNumberField(surface, thicknessLabel, thickness, .5);
     const display = document.createElement("div");
     display.className = "viewport-display";
     display.hidden = true;
@@ -512,6 +518,7 @@ function start() {
     for (const [value, text] of [["slice", "Average"], ["mip", "MIP"], ["minip", "MinIP"]]) {
       projection.add(new Option(text, value));
     }
+    projection.addEventListener("wheel", event => scrollSlices(surface, event), { passive: false });
     projection.addEventListener("change", () => {
       const state = gridPanes.get(surface.id);
       const column = comparison?.byPane.get(state);
@@ -545,7 +552,7 @@ function start() {
       input.step = "any";
       input.setAttribute("aria-label", plane + " " + label);
       if (property === "windowWidth") input.min = 1;
-      prepareNumberField(field, input, 5);
+      prepareNumberField(surface, field, input, 5);
       // What the image really uses, once typing or turning the wheel is over.
       input.addEventListener("blur", () => updateDisplayReadout(surface));
       input.addEventListener("change", () => {
