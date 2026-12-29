@@ -46,6 +46,7 @@ ROOT_UID = "1.2.826.0.1.3680043.10.543.8"
 STUDIES = {}
 SENT = []  # Images the PACS sent, as SOP Instance UIDs
 NO_INVENTORY = set()
+NO_COUNTS = set()  # Studies for which the PACS does not tell how many images a series has
 COUNTED_ONLY = {}  # Objects the PACS counts and lists but never sends, such as unsupported ones
 MOVE_PORT = []
 
@@ -83,7 +84,9 @@ def find(event):
             yield 0xFF00, row
         row = Dataset()
         row.QueryRetrieveLevel, row.StudyInstanceUID, row.SeriesInstanceUID = "SERIES", wanted, images[0].SeriesInstanceUID
-        row.SeriesNumber, row.NumberOfSeriesRelatedInstances = 1, len(images)
+        row.SeriesNumber = 1
+        if wanted not in NO_COUNTS:
+            row.NumberOfSeriesRelatedInstances = len(images)
         yield 0xFF00, row
         return
     if wanted in NO_INVENTORY:
@@ -298,6 +301,46 @@ class SharedCacheTests(unittest.TestCase):
             final, _ = opening.result()
         self.assertEqual((final["instances"], SENT), (60, []))
         self.check_pixels(study, final["cache"])
+
+    def test_the_series_on_screen_is_copied_first(self):
+        files = [(series, number) for series in "abc" for number in range(4)]
+        copies = gateway.SharedCopy(files)
+        self.assertEqual(copies.next(), ("a", 0))
+        copies.wait(("b", 2), 0)
+        self.assertEqual([copies.next() for _ in range(5)], [("b", 2), ("b", 0), ("b", 1), ("b", 3), ("a", 1)])
+        # Spare connections leave other series alone while the viewer reads, and go on soon after.
+        copies.note_read(("b", 2))
+        started = time.monotonic()
+        self.assertEqual(copies.next(spare=True), ("a", 2))
+        self.assertGreaterEqual(time.monotonic() - started, gateway.SHARED_COPY_PAUSE * .9)
+        copies.note_read(("b", 2))
+        copies.stop()
+        self.assertIsNone(copies.next(spare=True))
+
+    def test_mpr_can_start_without_series_counts_from_the_pacs(self):
+        # Counts come from the copy only if the PACS confirms that the copy has the whole study.
+        for number, missing in ((40, 0), (41, 1)):
+            with self.subTest(missing=missing):
+                study = self.cache_study(number, images=60)
+                NO_COUNTS.add(study)
+                self.addCleanup(NO_COUNTS.discard, study)
+                STUDIES[study] += [ct(study, 61)] * missing
+                read = self.share.read
+
+                def slow(path):
+                    if path.endswith(".dcm"):
+                        time.sleep(.2)
+                    return read(path)
+
+                with mock.patch.object(self.share, "read", slow):
+                    opening = self.open_in_background(study)
+                    state = self.follow(study, lambda state: state["received"] >= 40)
+                    self.assertFalse(state["finished"])
+                    counts = {} if missing else {str(STUDIES[study][0].SeriesInstanceUID): 60}
+                    self.assertEqual(state["series"], counts)
+                    final, _ = opening.result()
+                self.assertEqual(final["instances"], 60 + missing)
+                self.check_pixels(study, final["cache"])
 
     def test_cache_pc_turned_off_while_reading_falls_back_to_the_pacs(self):
         study, off = self.cache_study(21, images=60), []

@@ -45,7 +45,7 @@ PACSman Companion keeps recent CT and MR studies on one PC. PACSman on other PCs
 1. On the cache PC, open Companion's **Settings**, turn on **Share cached studies with PACSman on this network** and save. If Windows asks, allow Companion on private networks. Other PCs must be able to reach its sharing port, normally TCP 11114.
 2. On each other PC, open **Settings > PACS connection > Cache PC**. Enter the computer name, port and pairing code that Companion shows, use **Verify**, and save.
 
-A study on the cache PC opens at once, with every image listed. PACSman copies the original files in the background and fetches the image you scroll to first. MPR starts when its series has been copied. This needs Companion 0.2.45 or later on the cache PC; with an older one, images appear as they are copied.
+A study on the cache PC opens at once, with every image listed. PACSman copies the original files in the background and fetches the image you scroll to first. The rest of that image's series is copied next, before other series, and MPR starts when its series has been copied. This needs Companion 0.2.45 or later on the cache PC; with an older one, images appear as they are copied.
 
 PACSman also asks the PACS how many images the study has, and gets only the missing ones from there. If the cache PC is turned off while you read, the remaining images come from the PACS. The whole study comes from the PACS if the cache PC does not have it. If the PACS cannot be asked, PACSman opens the copy and says so.
 
