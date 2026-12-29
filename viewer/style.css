@@ -335,7 +335,6 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 #series-panel:not([data-series-view="list"]) .series-tree-icon-series { display: none; }
 .series-study-heading { display: flex; align-items: center; gap: 5px; }
 .series-study-heading > .series-tree-icon { width: 13px; height: 13px; }
-.series-unshown-note { grid-column: 1 / -1; padding: 6px 4px; font-size: 10px; color: var(--warning); }
 .series-study-heading > div { flex: 1; min-width: 0; line-height: 1.25; }
 .series-study-heading > div > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(#series-list, .series-import-list) .series-study-heading strong { color: inherit; font-size: inherit; font-weight: inherit; }
@@ -382,7 +381,10 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 #series-list span { font-size: 10px; font-variant-numeric: tabular-nums; line-height: 1.2; }
 .series-thumb { width: 55px; height: 55px; border-radius: 7px; background: #050505; }
 #alignment-status { margin: .35rem 0 0; font-size: 10px; }
-#import-status { margin: .35rem 0 0; font-size: 10px; }
+#import-status { position: relative; margin: .35rem 0 0; padding: 4px 24px 4px 8px; border-radius: 8px; font-size: 10px; line-height: 1.35; overflow-wrap: anywhere; cursor: pointer; }
+#import-status:is(:hover, :focus-visible) { background: var(--hover); }
+#import-status:is(:hover, :focus-visible)::after { content: "×" / ""; position: absolute; top: 50%; right: 8px; translate: 0 -50%; font-size: 15px; line-height: 1; }
+#import-status:focus-visible { outline-offset: -2px; }
 #image-status { position: absolute; z-index: 2; left: 50%; bottom: 1rem; transform: translateX(-50%); max-width: 78%; width: max-content; margin: 0; padding: .35rem .8rem; border-radius: 12px; background: var(--panel); color: var(--text); font-size: 11px; pointer-events: none; }
 #incomplete-studies { display: grid; flex: 0 0 auto; gap: .5rem; margin-bottom: .4rem; padding: .4rem .7rem; border: 1px solid var(--warning); border-radius: 12px; background: #2a2317; color: var(--text); font-size: 11px; }
 .incomplete-study { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: .7rem; }
