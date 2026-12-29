@@ -245,6 +245,7 @@ header { position: relative; z-index: 5; }
 :is(#grid-view-menu, #pane-tools-menu) button { text-align: left; }
 .patient-summary { margin: 0 0 .4rem; padding: .25rem .15rem .45rem; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; }
 .patient-summary h2 { margin: 0; overflow-wrap: anywhere; }
+.patient-id { margin: 1px 0 3px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .series-patient-heading { grid-column: 1 / -1; }
 .study-details summary { color: var(--muted); font-size: 10px; cursor: pointer; }
 .study-details dl { margin-top: .35rem; font-size: 11px; }

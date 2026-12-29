@@ -1909,6 +1909,7 @@ function start() {
     byId("study-empty").hidden = false;
     byId("patient-summary").hidden = true;
     byId("patient-name").textContent = "";
+    byId("patient-id").textContent = "";
     byId("patient-details").replaceChildren();
     generation++;
     keptSlices = undefined;
@@ -2262,7 +2263,6 @@ function start() {
 
   function fillPatientSummary(summary, item) {
     const details = [
-      ["Patient ID", value(item, "00100020")],
       ["Birth date", formatDate(value(item, "00100030"))],
       ["Sex", value(item, "00100040")],
       ["Study date", formatDate(value(item, "00080020"))],
@@ -2271,6 +2271,9 @@ function start() {
       ["Study", value(item, "00081030")],
     ];
     summary.querySelector("h2").textContent = name(item) || "Patient name unavailable";
+    const patientId = summary.querySelector(".patient-id");
+    patientId.textContent = String(value(item, "00100020") || "").trim();
+    patientId.hidden = !patientId.textContent;
     const list = summary.querySelector("dl");
     list.replaceChildren();
     for (const [label, text] of details) {
