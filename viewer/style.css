@@ -116,30 +116,37 @@ svg.symbol.symbol { fill: currentColor; stroke: none; }
 .volume-canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 .volume-canvas:not(.is-rendered) { visibility: hidden; }
 .volume-canvas:active { cursor: grabbing; }
-.volume-controls { position: absolute; top: .5rem; left: .5rem; right: .5rem; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: .4rem; pointer-events: none; }
-.volume-toolbar, .volume-exclusions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) 7.5rem; width: min(100%, 49rem); gap: .4rem; pointer-events: auto; }
-.volume-cutout-row { display: flex; align-items: center; gap: .4rem; min-width: 0; }
-.volume-cutout-actions { display: flex; gap: .4rem; }
-.volume-exclusions button { min-height: 29px; display: inline-flex; align-items: center; gap: .3rem; }
-.volume-exclusions svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
-.volume-mask-tools { display: flex; flex: 1; gap: 2px; min-width: 0; }
-.volume-mask-tools > button, .volume-cutout-actions > button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; }
-.volume-mask-tools > button { flex: 1; min-width: 0; border-radius: 15px 8px 8px 15px; }
-.volume-mask-menu summary { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 8px 15px 15px 8px; background: var(--control); }
+/* The 3D controls: one row of button groups that wraps when the window is narrow. */
+.volume-controls { position: absolute; top: .6rem; left: .6rem; right: .6rem; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; pointer-events: none; }
+.volume-group { display: flex; gap: 2px; pointer-events: auto; }
+.volume-group > :is(button, label), .volume-group > .menu > summary { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 32px; height: 32px; min-height: 0; padding: 0 9px; border: 0; border-radius: 8px; background: var(--panel); font-size: 12px; white-space: nowrap; }
+.volume-group > :is(button, label):first-child, .volume-group > [hidden]:first-child + .menu > summary { border-start-start-radius: 16px; border-end-start-radius: 16px; }
+.volume-group > :is(button, label):last-child, .volume-group > .menu:last-child > summary { border-start-end-radius: 16px; border-end-end-radius: 16px; }
+.volume-group > button:enabled:hover, .volume-group > .menu:not([open]) > summary:hover { background: var(--hover); }
+.volume-group > button[aria-pressed="true"]:enabled { border-radius: 16px; background: var(--active-tool); color: #fff; font-weight: 700; }
+.volume-group > button:disabled { opacity: 1; color: #6d7277; }
+.volume-controls svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.volume-controls .menu-arrow { width: 14px; height: 14px; stroke-width: 2; }
+.volume-group > label, .volume-choice > summary span { color: var(--muted); }
+.volume-choice[open] > summary span { color: inherit; }
+.volume-choice > summary { padding-inline: 12px 10px; }
+/* Room for the longest choice, so the centered row never shifts. */
+.volume-choice > summary b { min-width: 88px; }
+[data-choice="volume-quality"] > summary b { min-width: 56px; }
+/* The chosen view also shows its name. The group keeps its width, so the controls beside it stay in place. */
+.volume-view-buttons { width: 306px; }
+.volume-view-buttons > button { flex: 1 1 0; padding: 0; overflow: hidden; }
+.volume-view-buttons > button[aria-pressed="true"] { flex-grow: 3.6; }
+.volume-view-buttons > button[aria-pressed="false"] span { display: none; }
+.volume-group > #volume-exclude { width: 90px; padding: 0; }
+.volume-group > .volume-mask-menu > summary { padding: 0; min-width: 28px; }
+.volume-group > #exit-volume-rendering { padding-inline: 10px 14px; }
 .volume-outline { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .volume-canvas.is-excluding { cursor: crosshair; }
-.volume-toolbar label, .volume-view-menu summary { display: flex; align-items: center; gap: .3rem; padding: 0 .3rem 0 .7rem; border-radius: 15px; background: var(--control); }
-.volume-toolbar > label, .volume-view-menu { min-width: 0; }
-.volume-toolbar > label, .volume-view-menu summary { height: 29px; justify-content: space-between; }
-.volume-toolbar label > :is(select, input) { min-width: 0; }
-.volume-toolbar select { height: 23px; min-height: 0; color: var(--text); background: var(--raised); border: 0; border-radius: 12px; padding: .1rem .3rem; }
-#exit-volume-rendering { height: 29px; min-height: 0; padding-block: 0; white-space: nowrap; }
-.volume-toolbar input[type="range"] { width: 78px; margin: 0 .15rem; accent-color: var(--accent); }
-.volume-views { position: absolute; top: calc(100% + 4px); left: 0; z-index: 1; width: max-content; min-width: 100%; padding: .3rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 .35rem .9rem #0009; }
-.volume-views button { display: flex; align-items: center; gap: .4rem; min-height: 28px; width: 100%; padding: 0 .55rem; border: 0; border-radius: 9px; background: transparent; text-align: left; }
-.volume-views button:hover, .volume-views button:focus-visible { background: var(--control); }
-.volume-views button[aria-pressed="true"] { background: var(--active-tool); color: #fff; }
-.volume-views svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
+.volume-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 1; display: grid; gap: 2px; width: max-content; min-width: max(100%, 140px); padding: 5px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); box-shadow: 0 .45rem 1rem #0008; }
+.volume-menu button { display: flex; align-items: center; gap: 9px; height: 30px; min-height: 0; padding: 0 11px; border: 0; border-radius: 11px; background: transparent; font-size: 12px; text-align: left; }
+.volume-menu button:enabled:is(:hover, :focus-visible) { background: var(--selected); }
+.volume-menu button[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; font-weight: 700; }
 .volume-orientation { position: absolute; right: .25rem; bottom: .25rem; width: 118px; height: 118px; pointer-events: none; }
 .volume-status { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0; padding: .5rem .9rem; border-radius: 12px; background: var(--panel); color: var(--text); }
 .volume-status:empty { display: none; }
@@ -622,8 +629,6 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .series-view-controls button[aria-pressed="true"]:enabled { border-radius: 14px; background: var(--active-tool); color: #fff; }
 #toggle-annotations .annotation-slash path:first-child { stroke: var(--panel); stroke-width: 4.5; }
 
-@media (max-width: 850px) { .volume-toolbar, .volume-exclusions { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 480px) { .volume-toolbar, .volume-exclusions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 .volume-control-guide {
   position: absolute;
@@ -646,32 +651,12 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 }
 .volume-control-guide dd { margin: 0; color: var(--muted); }
 
-.volume-toolbar #volume-opacity {
-  appearance: none;
-  flex: 1 1 78px;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 0;
-  border: 0;
-  cursor: pointer;
-  background: linear-gradient(var(--muted), var(--muted)) center / calc(100% - 14px) 3px no-repeat;
-}
-#volume-opacity::-webkit-slider-runnable-track { height: 14px; background: transparent; }
-#volume-opacity::-moz-range-track { height: 14px; background: transparent; }
-#volume-opacity::-webkit-slider-thumb {
-  appearance: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-#volume-opacity::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--accent);
-}
+/* Google's slider: a thick track, split by an upright handle. --fill is the handle's place, from 0 to 1. */
+.volume-controls #volume-opacity { appearance: none; width: 112px; height: 32px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; cursor: pointer; --at: calc(2px + (100% - 4px) * var(--fill, .3)); }
+#volume-opacity::-webkit-slider-runnable-track { height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--accent) calc(var(--at) - 6px), transparent 0 calc(var(--at) + 6px), #3a4a5b 0); }
+#volume-opacity::-moz-range-track { height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--accent) calc(var(--at) - 6px), transparent 0 calc(var(--at) + 6px), #3a4a5b 0); }
+#volume-opacity::-webkit-slider-thumb { appearance: none; width: 4px; height: 24px; margin-top: -6px; border-radius: 2px; background: var(--accent); }
+#volume-opacity::-moz-range-thumb { width: 4px; height: 24px; border: 0; border-radius: 2px; background: var(--accent); }
 
 .pacs-mpr-placeholder > .pane[data-plane="coronal"],
 .pacs-mpr-placeholder > .pane[data-plane="sagittal"] { background: #000; }
