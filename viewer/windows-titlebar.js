@@ -6,13 +6,6 @@ if (window.pacsmanWindowsTitlebar || document.documentElement.classList.contains
   const references = header.querySelector(".header-actions");
   const settings = references.querySelector("#open-viewer-settings");
   studyMenus.querySelector(".app-brand").remove();
-  for (const id of ["pacs-menu", "downloads-menu"]) {
-    const button = studyMenus.querySelector("#" + id);
-    if (id === "downloads-menu") {
-      button.setAttribute("aria-label", "Download");
-      button.title = "Download";
-    }
-  }
   references.append(settings);
   header.append(references);
 
