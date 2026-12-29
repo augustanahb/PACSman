@@ -3328,8 +3328,19 @@ function start() {
     return canRotate && lines.some(nearEnd) ? "rotate" : null;
   }
 
+  // The colors and line weight of Philips' viewers, measured on screen.
+  const crosshairColors = { axial: "#ff0000", coronal: "#007e00", sagittal: "#0000ff" };
+
+  // Moves a straight line onto whole pixels, so it keeps its full color instead of blending into the image.
+  function crispLinePoint(x, y, dx, dy, width) {
+    if (Math.abs(dx) > 1e-6 && Math.abs(dy) > 1e-6) return { x, y };
+    return width % 2 ? { x: Math.floor(x) + .5, y: Math.floor(y) + .5 } : { x: Math.round(x), y: Math.round(y) };
+  }
+
   function drawShortCrosshairLine(context, surface, { x, y }, [dx, dy], handles) {
     const { start, end } = shortCrosshairSpan(surface);
+    context.lineWidth = 2;
+    ({ x, y } = crispLinePoint(x, y, dx, dy, 2));
     for (const sign of [-1, 1]) {
       context.beginPath();
       context.moveTo(x + sign * dx * start, y + sign * dy * start);
@@ -3435,7 +3446,6 @@ function start() {
     const column = comparison?.byPane.get(state);
     if (!crosshairEnabled || !column || !state.geometry || !core.getImage(surface) ||
         (!column.oblique && state.view !== "axial" && state.cutIndex !== state.index)) return;
-    const colors = { axial: "#df7586", coronal: "#71c993", sagittal: "#76ade7" };
     const reach = Math.hypot(width, height);
     context.save();
     context.lineWidth = 1;
@@ -3451,14 +3461,15 @@ function start() {
         .map(pos => nativeToCanvas(surface, pos));
       const scale = reach / (Math.hypot(next.x - first.x, next.y - first.y) || 1);
       const dx = (next.x - first.x) * scale, dy = (next.y - first.y) * scale;
-      context.strokeStyle = context.fillStyle = colors[guide.peer.view];
+      context.strokeStyle = context.fillStyle = crosshairColors[guide.peer.view];
       if (preferences.shortCrosshair && center) {
         drawShortCrosshairLine(context, surface, center, [dx / reach, dy / reach], column.volume);
         continue;
       }
       context.beginPath();
-      context.moveTo(first.x - dx, first.y - dy);
-      context.lineTo(first.x + dx, first.y + dy);
+      const line = crispLinePoint(first.x, first.y, dx, dy, 1);
+      context.moveTo(line.x - dx, line.y - dy);
+      context.lineTo(line.x + dx, line.y + dy);
       context.stroke();
       if (column.volume && center) {
         for (const sign of [-1, 1]) {
@@ -5502,20 +5513,20 @@ function start() {
 
   function drawCrosshair(context, surface, { x, y }, guides, width, height) {
     const radius = Math.hypot(width, height) * 2;
-    const colors = { axial: "#df7586", coronal: "#71c993", sagittal: "#76ade7" };
     context.save();
     context.lineWidth = 1;
     for (const { other, direction: [dx, dy] } of guides) {
-      context.fillStyle = context.strokeStyle = colors[other];
+      context.fillStyle = context.strokeStyle = crosshairColors[other];
       if (preferences.shortCrosshair) {
         drawShortCrosshairLine(context, surface, { x, y }, [dx, dy], volume);
         continue;
       }
       context.beginPath();
-      context.moveTo(x - dx * radius, y - dy * radius);
-      context.lineTo(x - dx * 7, y - dy * 7);
-      context.moveTo(x + dx * 7, y + dy * 7);
-      context.lineTo(x + dx * radius, y + dy * radius);
+      const line = crispLinePoint(x, y, dx, dy, 1);
+      context.moveTo(line.x - dx * radius, line.y - dy * radius);
+      context.lineTo(line.x - dx * 7, line.y - dy * 7);
+      context.moveTo(line.x + dx * 7, line.y + dy * 7);
+      context.lineTo(line.x + dx * radius, line.y + dy * radius);
       context.stroke();
       // Rotated planes need the whole series in memory.
       if (volume) for (const sign of [-1, 1]) {
