@@ -3,9 +3,7 @@
 const byId = (id) => document.getElementById(id);
 const viewport = byId("viewport");
 const series = byId("series");
-const status = byId("status");
 const imageStatus = byId("image-status");
-const studies = byId("studies");
 const interactionTools = ["scroll", "level", "rotate-image", "zoom", "pan", "measure", "ellipse", "enhance"];
 const controls = [...interactionTools, "invert", "reset"];
 const windowPresets = new Map([
@@ -68,17 +66,93 @@ if (!window.cornerstone || !window.dicomParser || !loader) {
 
 function start() {
   const core = window.cornerstone;
+  const desktopMemory = window.pacsmanDesktop?.hardware;
+  const archivedItems = new Map();
+  const archiveIds = new WeakMap();
+  const releaseArchiveId = new FinalizationRegistry(id => archivedItems.delete(id));
+
+  function nativeMonochromeImage(data, imageId) {
+    const found = sliceReader.samples(data);
+    if (!found) return;
+    const { values, min, max, rows, columns, photometric } = found;
+    const slope = data.floatString("x00281053") || 1;
+    const intercept = data.floatString("x00281052") || 0;
+    const center = data.floatString("x00281050");
+    const width = data.floatString("x00281051");
+    const windowed = Number.isFinite(center) && width > 0;
+    return {
+      data, imageId, rows, columns, width: columns, height: rows,
+      rowPixelSpacing: data.floatString("x00280030", 0) || 1,
+      columnPixelSpacing: data.floatString("x00280030", 1) || 1,
+      slope, intercept, minPixelValue: min, maxPixelValue: max,
+      windowCenter: windowed ? center : (min + max) * slope / 2 + intercept,
+      windowWidth: windowed ? width : Math.max(1, Math.abs((max - min) * slope)),
+      color: false, rgba: false, invert: photometric === "MONOCHROME1",
+      getPixelData: () => values,
+      sizeInBytes: data.byteArray.byteLength + (values.buffer === data.byteArray.buffer ? 0 : values.byteLength),
+      render: core.rendering.grayscaleImage,
+    };
+  }
+
+  // Uncompressed grayscale, which is how PACS studies are stored, needs no decoder. Sending it through
+  // the decoder threads would copy each slice several times.
+  function loadWadoSlice(id, read) {
+    const options = read ? { loader: read } : undefined;
+    if (!desktopMemory) return loader.wadouri.loadImage(id, options);
+    const files = loader.wadouri.dataSetCacheManager;
+    const { url, frame } = loader.wadouri.parseImageId(id);
+    let held = false, released = false;
+    const promise = (async () => {
+      const data = await files.load(url, read ?? loader.internal.xhrRequest, id);
+      if (released) files.unload(url);
+      else held = true;
+      // The loader finds the file already open, and leaves releasing it to decache below.
+      return (!frame && nativeMonochromeImage(data, id)) || loader.wadouri.loadImage(id, options).promise;
+    })();
+    return { promise, decache() {
+      released = true;
+      if (held) files.unload(url);
+      held = false;
+    } };
+  }
+
+  function loadSliceImage(id) {
+    const readCachedDicom = window.pacsmanDesktop?.readCachedDicom;
+    if (!id.startsWith("pacsman-zip:")) {
+      return loadWadoSlice(id, readCachedDicom && window.pacsmanDesktop.dicomHeaders?.(id) ? readCachedDicom : undefined);
+    }
+    const item = archivedItems.get(id)?.deref();
+    return { promise: (async () => {
+      if (!item) throw new Error("The ZIP study is closed.");
+      const url = URL.createObjectURL(await item.archiveRead());
+      let load;
+      try {
+        load = loadWadoSlice("wadouri:" + url);
+        const image = await load.promise;
+        image.imageId = id;
+        return image;
+      } finally {
+        load?.decache?.();
+        URL.revokeObjectURL(url);
+      }
+    })() };
+  }
+  core.registerImageLoader("pacsman-zip", loadSliceImage);
   let preferences = viewerPreferences.read();
+  const mib = 1024 * 1024;
   loader.external.cornerstone = core;
   loader.external.dicomParser = window.dicomParser;
-  loader.configure({ useWebWorkers: true });
+  loader.configure({ useWebWorkers: true, beforeSend: (xhr, imageId) => window.pacsmanDesktop?.dicomHeaders?.(imageId) });
+  if (desktopMemory) core.registerImageLoader("wadouri", loadSliceImage);
+  const logicalCores = navigator.hardwareConcurrency || 2;
+  let mprConcurrency = 1;
   loader.webWorkerManager.initialize({
-    maxWebWorkers: Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)),
+    maxWebWorkers: Math.max(1, Math.min(desktopMemory ? 6 : 4, desktopMemory ? logicalCores - 2 : logicalCores)),
     startWebWorkersOnDemand: true,
     webWorkerTaskPaths: [],
     taskConfiguration: { decodeTask: { initializeCodecsOnStartup: false, strict: false } },
   });
-  core.imageCache.setMaximumSizeBytes(128 * 1024 * 1024);
+  core.imageCache.setMaximumSizeBytes((desktopMemory ? 64 : 128) * mib);
   core.enable(viewport);
   const maxRows = 5;
   const maxColumns = 6;
@@ -108,7 +182,7 @@ function start() {
   const volumeButton = byId("toggle-volume-rendering");
   const volumePanel = byId("volume-rendering");
   let volumeRenderJob;
-  const performanceLogging = new URLSearchParams(location.search).get("perf") === "1";
+  let performanceLogging = new URLSearchParams(location.search).get("perf") === "1";
   const volumeLogKey = "pacsman-3d-diagnostics-v1";
   const volumeLogButton = byId("download-3d-log");
   let volumeLog = [];
@@ -187,7 +261,7 @@ function start() {
         if (!series.source) {
           const resources = series.geometry.items.map(openImage);
           try {
-            series.source = await readMprVolume(loader.wadouri.loadImage, series.geometry,
+            series.source = await readMprVolume(loadSliceImage, series.geometry,
               resources.map(resource => resource.id), current, (done, total) => {
                 if (current()) status.textContent = "Preparing 3D volume… " + done + " / " + total;
               }, volumeBudget);
@@ -197,7 +271,11 @@ function start() {
         }
         if (!current() || !series.source) return;
       }
-      job.dispose = createVolumeRenderer(volumePanel, series.source, recordVolumeEvent);
+      job.dispose = createVolumeRenderer(volumePanel, series.source, (event, fields) => {
+        if (event === "texture-ready") job.textureBytes = fields.textureBytes;
+        recordVolumeEvent(event, fields);
+        if (performanceLogging) recordPerformance(event, fields);
+      }, effectiveProfile ? effectiveProfile.gpu - sliceTextureBudget : undefined, () => effectiveProfile?.tier);
       status.textContent = "";
     } catch (error) {
       if (volumeRenderJob !== job) return;
@@ -217,6 +295,30 @@ function start() {
   const performanceLogLimit = 5000;
   let performanceEventCount = 0;
   const ms = value => Math.round(value * 10) / 10;
+  const scrollTrace = new WeakMap();
+
+  function performanceEvents() {
+    const start = performanceEventCount % performanceLogLimit;
+    return performanceEventCount > performanceLogLimit
+      ? [...performanceLog.slice(start), ...performanceLog.slice(0, start)] : performanceLog;
+  }
+
+  function performanceReport() {
+    const events = performanceEvents();
+    return JSON.stringify({ version: 2, droppedEvents: performanceEventCount - events.length, events }, null, 2);
+  }
+
+  function traceScrollPaint(surface, image) {
+    const input = scrollTrace.get(surface);
+    if (!input || !image || image === input.previous) return;
+    scrollTrace.delete(surface);
+    const grid = gridPanes.get(surface.id);
+    recordPerformance("scroll-paint", { pane: surface.id, plane: grid?.view ?? surface.closest(".pane").dataset.plane,
+      elapsedMs: ms(performance.now() - input.at), inputsCoalesced: input.count,
+      comparison: comparison?.columns.length ?? 0 });
+  }
+  for (const surface of mprSurfaces) surface.addEventListener("cornerstoneimagerendered",
+    event => traceScrollPaint(surface, event.detail.image));
 
   function recordPerformance(event, fields) {
     performanceLog[performanceEventCount++ % performanceLogLimit] = {
@@ -224,30 +326,38 @@ function start() {
     };
   }
 
-  if (performanceLogging) {
+  let performanceLogInitialized = false;
+  function enablePerformanceLogging() {
+    performanceLogging = true;
+    if (performanceLogInitialized) return;
+    performanceLogInitialized = true;
     const download = byId("download-performance-log");
     download.hidden = false;
     download.onclick = () => {
-      const start = performanceEventCount % performanceLogLimit;
-      const events = performanceEventCount > performanceLogLimit
-        ? [...performanceLog.slice(start), ...performanceLog.slice(0, start)] : performanceLog;
-      const data = { version: 1, droppedEvents: performanceEventCount - events.length, events };
-      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const url = URL.createObjectURL(new Blob([performanceReport()], { type: "application/json" }));
       const link = document.createElement("a");
       link.href = url;
       link.download = "pacsman-performance.json";
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
+    setInterval(() => {
+      const consolePanel = byId("performance-console");
+      if (!consolePanel.open || !byId("viewer-settings").open) return;
+      const lines = byId("performance-console-lines");
+      const text = performanceEvents().slice(-18).map(({atMs, event, ...fields}) =>
+        `${atMs.toFixed(1)}  ${event}  ${JSON.stringify(fields)}`).join("\n");
+      if (lines.textContent !== text) lines.textContent = text;
+    }, 500);
     if (window.PerformanceObserver?.supportedEntryTypes.includes("longtask")) {
       new PerformanceObserver(list => {
-        if (!comparison) return;
         for (const entry of list.getEntries()) {
           recordPerformance("long-task", { startMs: ms(entry.startTime), durationMs: ms(entry.duration) });
         }
       }).observe({ type: "longtask" });
     }
   }
+  if (performanceLogging) enablePerformanceLogging();
   for (const [key, { name }] of windowPresets) {
     const button = document.createElement("button");
     button.type = "button";
@@ -380,9 +490,26 @@ function start() {
       projection.add(new Option(text, value));
     }
     projection.addEventListener("change", () => {
-      if (!volume || oblique) return;
+      const state = gridPanes.get(surface.id);
+      const column = comparison?.byPane.get(state);
+      if (column?.volume) {
+        state.projectionMode = projection.value;
+        selectSurface(surface);
+        if (column.oblique) renderComparisonOblique(column);
+        else if (state.view === "axial") void showGridSlice(state, state.index);
+        else {
+          state.cutIndex = null;
+          scheduleComparisonCuts(column, 0);
+        }
+        return;
+      }
+      if (!volume) return;
       projectionMode = projection.value;
       selectSurface(surface);
+      if (oblique) {
+        renderOblique();
+        return;
+      }
       show(index);
       showReformat("coronal");
       showReformat("sagittal");
@@ -461,10 +588,207 @@ function start() {
   const completedVolumes = new Map();
   const mprJobs = new Map();
   let runningMprJob;
-  const volumeBudget = ((navigator.deviceMemory ?? 4) <= 4 ? 384 : 768) * 1024 * 1024;
+  let volumeBudget = (desktopMemory ? 256 : (navigator.deviceMemory ?? 4) <= 4 ? 384 : 768) * mib;
+  let comparisonBudget = desktopMemory ? volumeBudget : 0;
+  let maxRetainedVolumes = desktopMemory ? 2 : 3;
+  let installedBytes = 0;
+  let appliedMemoryBudget;
+  let decodedBudget = (desktopMemory ? 64 : 128) * mib;
+  let budgetRequest;
+  let effectiveProfile;
+  let graphicsProbe;
+  let grayscaleRenderer;
+  let sliceTextureBudget = 0;
+  let lastProfileLog = "";
+  async function refreshCacheBudget() {
+    if (!desktopMemory) return;
+    budgetRequest ??= (async () => {
+      try {
+        const hardware = await desktopMemory();
+        installedBytes = hardware.totalBytes;
+        graphicsProbe ??= viewerPerformance.probeGraphics();
+        const previous = effectiveProfile;
+        effectiveProfile = viewerPerformance.choose(hardware, graphicsProbe, preferences.performanceTier, previous);
+        const { tier, requested, workers, retained, ram, mpr, gpu, pressure, adapter } = effectiveProfile;
+        appliedMemoryBudget = ram;
+        decodedBudget = Math.max(16 * mib, Math.floor(ram / (4 * mib)) * mib);
+        const borrowed = borrowedCacheBytes();
+        const cacheLimit = Math.max(16 * mib, decodedBudget - borrowed);
+        if (core.imageCache.getCacheInfo().maximumSizeInBytes !== cacheLimit) core.imageCache.setMaximumSizeBytes(cacheLimit);
+        volumeBudget = ram - decodedBudget;
+        comparisonBudget = Math.max(volumeBudget, mpr);
+        // Under memory pressure keep only the series on screen.
+        maxRetainedVolumes = pressure ? 1 : retained;
+        mprConcurrency = Math.min(workers, logicalCores, hardware.logicalCores);
+        // Use Cornerstone's direct canvas path on low-tier desktops, as on the web.
+        sliceTextureBudget = tier === "low" ? 0 : Math.floor(gpu * .35);
+        grayscaleRenderer?.setBudget(sliceTextureBudget);
+        // The graphics chip holds a copy of the series only while its planes are rotated. Most PCs share their RAM with it.
+        const chipLimit = pressure || !graphicsProbe.available ? 0 : Math.min(768 * mib, hardware.availableBytes * .3);
+        if (!mprGpu.ready || !chipLimit) mprGpu.setLimit(chipLimit);
+        trimRetainedVolumes();
+        if (previous && (previous.ram > ram || previous.tier !== tier)) preloadEpoch++;
+        if (previous && pressure > previous.pressure && comparison) {
+          const perColumn = Math.floor(comparisonBudget / comparison.columns.length);
+          for (const column of comparison.columns) {
+            if (column.oblique || (column.reservedBytes ?? 0) <= perColumn) continue;
+            column.revision++;
+            column.reservedBytes = 0;
+            column.volume = null;
+            column.previewVolume = null;
+            column.building = false;
+            column.cuts.clear();
+            for (const state of column.states) state.cutIndex = null;
+            void prepareComparisonVolume(column);
+          }
+        }
+        const profileLabel = tier[0].toUpperCase() + tier.slice(1);
+        byId("performance-tier-status").textContent = profileLabel + (pressure ? " · memory pressure" : "");
+        byId("performance-in-use").hidden = false;
+        byId("performance-hardware").textContent = [adapter?.name || graphicsProbe.renderer, Math.round(hardware.totalBytes / (1024 * mib)) + " GB RAM",
+          hardware.logicalCores + " logical cores", adapter?.dedicatedBytes ? Math.round(adapter.dedicatedBytes / mib) + " MiB dedicated VRAM" : ""]
+          .filter(Boolean).join(" · ");
+        const profileKey = [tier, requested, ram, gpu, pressure].join("/");
+        if (performanceLogging && profileKey !== lastProfileLog) {
+          lastProfileLog = profileKey;
+          recordPerformance("profile", { tier, requested, pressure, ramBudgetBytes: ram, gpuBudgetBytes: gpu,
+            mprBudgetBytes: comparisonBudget, availableBytes: hardware.availableBytes,
+            commitAvailableBytes: hardware.commitAvailableBytes, totalBytes: hardware.totalBytes,
+            logicalCores: hardware.logicalCores, adapter, renderer: graphicsProbe.renderer });
+        }
+        return true;
+      } catch {
+        // The initial conservative limits also cover unavailable hardware data.
+        return false;
+      }
+    })().finally(() => { budgetRequest = undefined; });
+    return budgetRequest;
+  }
+
+  // A closed study otherwise stays in memory until the browser engine decides to clean up. The next study then
+  // finds too little free memory, and its MPR falls back to reading slices again for every cut.
+  async function reclaimMemory() {
+    if (!desktopMemory || typeof window.gc !== "function") return;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await window.gc({ type: "major", execution: "async" });
+    await refreshCacheBudget();
+  }
+
+  // Panes whose image is still behind the crosshair. Nothing may be measured on them.
+  const pendingDraws = new Map();
+  const drawNowLimit = 3e6; // voxel samples; larger slabs would noticeably stall input
+
+  function setPendingDraw(surface, job) {
+    if (job) pendingDraws.set(surface, job);
+    else if (!pendingDraws.delete(surface)) return;
+    surface.closest(".pane").classList.toggle("is-drawing", !!job);
+  }
+
+  function shownImage(surface) {
+    return core.getEnabledElements().find(entry => entry.element === surface)?.image;
+  }
+
+  // The graphics chip only draws while a view moves. Its rounding is not exactly the processor's, so once
+  // the view rests, every image it drew is replaced by the processor's.
+  const chipDraws = new Map();
+  let chipSettle;
+  function settleChipDraw(surface, request) {
+    chipDraws.set(surface, request);
+    clearTimeout(chipSettle);
+    chipSettle = setTimeout(() => {
+      const waiting = [...chipDraws];
+      chipDraws.clear();
+      for (const [surface, request] of waiting) {
+        if (shownImage(surface)?.fromChip && request.current()) drawRotated(surface, request, true);
+      }
+    }, 200);
+  }
+
+  // request: plan(still) builds the drawing, current() says it is still wanted, show(image) presents it.
+  function drawRotated(surface, request, still = false) {
+    const plan = request.plan(still);
+    if (plan.cost <= drawNowLimit) {
+      setPendingDraw(surface);
+      for (let step = 0; step < plan.steps; step++) plan.run(step);
+      const image = plan.image();
+      request.show(image);
+      if (image.fromChip) settleChipDraw(surface, request);
+      return;
+    }
+    const running = pendingDraws.get(surface);
+    // Let the running drawing finish so a long drag still updates; only the newest waits.
+    if (running) running.next = { request, plan };
+    else startDraw(surface, request, plan);
+  }
+
+  function startDraw(surface, request, plan) {
+    const job = { step: 0, shown: shownImage(surface) };
+    setPendingDraw(surface, job);
+    drawMeasurements(surface);
+    const tick = () => {
+      if (pendingDraws.get(surface) !== job) return;
+      if (!request.current() || shownImage(surface) !== job.shown) {
+        plan.stop?.();
+        finishDraw();
+        return;
+      }
+      const until = performance.now() + 25;
+      do plan.run(job.step++);
+      while (job.step < plan.steps && performance.now() < until);
+      if (job.step < plan.steps) {
+        setTimeout(tick, 0);
+        return;
+      }
+      finishDraw(() => request.show(plan.image()));
+    };
+    function finishDraw(show) {
+      setPendingDraw(surface);
+      show?.();
+      // A newer drawing that was waiting starts now, on top of whatever is shown.
+      if (job.next?.request.current()) startDraw(surface, job.next.request, job.next.plan);
+      else if (shownImage(surface)) drawMeasurements(surface);
+    }
+    setTimeout(tick, 0);
+  }
+
+  function presentImage(surface, image, settings) {
+    setPendingDraw(surface);
+    if (sliceTextureBudget && !image.color) {
+      if (grayscaleRenderer === undefined) {
+        grayscaleRenderer = createSliceRenderer(core, (event, fields) => {
+          if (performanceLogging) recordPerformance(event, fields);
+        });
+        grayscaleRenderer?.setBudget(sliceTextureBudget);
+      }
+      if (grayscaleRenderer) {
+        const fallback = image.render || core.rendering.grayscaleImage;
+        image = { ...image, render: (enabled, invalidated) => grayscaleRenderer.render(enabled, invalidated, fallback) };
+      }
+    }
+    core.displayImage(surface, image, settings);
+  }
+
+  if (desktopMemory) {
+    setTimeout(refreshCacheBudget, 0);
+    setInterval(refreshCacheBudget, 5000);
+    setInterval(() => {
+      if (!performanceLogging) return;
+      recordPerformance("cache", { tier: effectiveProfile?.tier, decodedBytes: core.imageCache.getCacheInfo().cacheSizeInBytes,
+        decodedLimitBytes: decodedBudget, gpuTextureBytes: grayscaleRenderer?.bytes ?? 0, gpuTextureLimitBytes: sliceTextureBudget,
+        volumeTextureBytes: volumeRenderJob?.textureBytes ?? 0, gpuBudgetBytes: effectiveProfile?.gpu ?? 0,
+        mprBytes: (comparison?.columns.reduce((total, column) => total + (column.reservedBytes ?? 0), 0) ?? 0) +
+          [...completedVolumes.values()].reduce((total, retained) => total + retained.bytes, 0) + reservedMprBytes(),
+      });
+    }, 3000);
+  }
   let projectionMode = "slice";
   const thicknessOverrides = new Map();
   let previewVolume;
+  // Full-resolution cuts read as needed when the whole series does not fit in memory.
+  let mprCuts;
+  let lastAxialRequest = -Infinity;
+  let axialLoads = 0;
+  let mprReadPaused = false;
   let currentGeometry;
   let volumeLoading = false;
   let mprMessage = "";
@@ -478,12 +802,16 @@ function start() {
   const inferredSurviews = new Set();
   let layoutHistory = [];
   let restoredPlanes;
+  // Where each series was left: the image on screen and, for MPR, the other two planes.
+  const seriesPlaces = new Map();
+  let lastViewedItem;
   let stack = [];
   let stackItems = [];
   let index = 0;
   let generation = 0;
   let dragging;
   let activeTool = "scroll";
+  let toolBeforeRuler = "scroll";
   const value = dicomValue;
   const name = (item) => {
     const person = value(item, "00100010");
@@ -494,15 +822,14 @@ function start() {
     "/studies/" + encodeURIComponent(uid);
   const cachedImageSources = new WeakMap();
   let localUrls = [];
+  const desktopStackUrls = new Map();
   const warmedSeriesImages = new Map();
   let importing = false;
   const dropZone = byId("drop-zone");
   const importStatus = byId("import-status");
-  const searchButton = byId("search").querySelector("button[type=submit]");
+  const searchMenu = byId("pacs-menu");
   const downloadsMenu = byId("downloads-menu");
-  const downloadsStatus = byId("downloads-status");
-  const downloadedStudies = byId("downloaded-studies");
-  const deleteAllDownloads = byId("delete-all-downloads");
+
   const seriesList = byId("series-list");
   const seriesPanel = byId("series-panel");
   const seriesListView = byId("series-view-list");
@@ -531,6 +858,10 @@ function start() {
     seriesDisclosure.setAttribute("aria-label", label);
     seriesDisclosure.title = label;
   };
+  const otherStudies = window.pacsmanDesktop?.managedDownloads && typeof createOtherStudies === "function"
+    ? createOtherStudies(window.pacsmanDesktop, text => { imageStatus.textContent = text; },
+      showSidebarTransfer, monitorDownloads) : null;
+  const seriesSidebar = seriesList.parentElement;
   const compareSeries = byId("compare-series");
   const comparisonSelection = new Set();
   let seriesRangeAnchor;
@@ -540,7 +871,7 @@ function start() {
     const count = comparisonSelection.size;
     compareSeries.disabled = !liveComparison && count < 2;
     compareSeries.setAttribute("aria-pressed", String(liveComparison));
-    for (const button of seriesList.querySelectorAll("button[data-series-group]")) {
+    for (const button of seriesSidebar.querySelectorAll("[data-series-group]")) {
       const picked = comparisonSelection.has(Number(button.dataset.seriesGroup));
       button.classList.toggle("is-compare-selected", picked);
       if (picked) button.setAttribute("aria-description", "Selected for comparison");
@@ -591,7 +922,12 @@ function start() {
   const openedLocalStudies = new Map();
   const loading = new Map();
   const loadingPanes = new Set();
+  // Opening an image shows no progress box, but background preloading still waits for it.
+  let firstImagePending = false;
+  const firstImagePanes = new Set();
   const loadingPanel = byId("dicom-loading");
+  let pacsMprPlaceholder = false;
+  let mprProgressAt = -Infinity;
   const mprLoadingIndicators = mprSurfaces.map(surface => {
     const indicator = document.createElement("div");
     indicator.className = "grid-loading mpr-loading";
@@ -602,30 +938,10 @@ function start() {
     progress.setAttribute("aria-label", "MPR loading progress");
     indicator.append(label, progress);
     surface.closest(".pane").append(indicator);
-    return { indicator, progress };
+    return { indicator, progress, label };
   });
-  let pacsTransferTimer;
-
-  function pacsTransfer(message, details, dismiss = false) {
-    clearTimeout(pacsTransferTimer);
-    const panel = byId("pacs-transfer");
-    if (message !== undefined) byId("pacs-transfer-label").textContent = message;
-    if (details !== undefined) byId("pacs-transfer-details").textContent = details;
-    panel.hidden = false;
-    if (dismiss) pacsTransferTimer = setTimeout(() => { panel.hidden = true; }, 2200);
-  }
-
-  function formatTransferBytes(bytes) {
-    const units = ["B", "KiB", "MiB", "GiB"];
-    let unit = 0;
-    while (bytes >= 1024 && unit < units.length - 1) {
-      bytes /= 1024;
-      unit++;
-    }
-    return bytes.toFixed(unit ? 1 : 0) + " " + units[unit];
-  }
-
   function setLoading(task, text, completed, total) {
+    if (task === "mpr" && loading.get(task)?.completed !== completed) mprProgressAt = performance.now();
     if (text) loading.set(task, { text, completed, total });
     else loading.delete(task);
     updateLoadingPanel();
@@ -633,11 +949,14 @@ function start() {
 
   function updateLoadingPanel() {
     const paneCount = loadingPanes.size;
-    const current = loading.get("import") || loading.get("first-image") || loading.get("mpr") ||
+    const current = loading.get("import") || loading.get("cached-study") || loading.get("mpr") ||
       (paneCount ? { text: paneCount === 1 ? "Preparing images in 1 pane…" : "Preparing images in " + paneCount + " panes…" } : null);
-    const mprLoading = loading.get("mpr");
-    for (const { indicator, progress } of mprLoadingIndicators) {
+    const reconstruction = loading.get("mpr");
+    const mprLoading = reconstruction || (pacsMprPlaceholder ? {} : null);
+    for (const { indicator, progress, label } of mprLoadingIndicators) {
       indicator.hidden = !mprLoading;
+      const text = pacsMprPlaceholder && !reconstruction ? "Receiving PACS images…" : "Preparing MPR…";
+      if (label.textContent !== text) label.textContent = text;
       if (mprLoading?.total) {
         progress.max = mprLoading.total;
         progress.value = mprLoading.completed;
@@ -715,10 +1034,51 @@ function start() {
     importFiles(droppedFiles(event.dataTransfer), true);
   });
 
+  // Windows starts PACSman once for every selected file, so wait until no more arrive.
+  let openedFilesTimer;
+  function openFilesFromWindows() {
+    clearTimeout(openedFilesTimer);
+    openedFilesTimer = setTimeout(() => {
+      if (importing) openFilesFromWindows();
+      else takeOpenedFiles().catch(error => { importStatus.textContent = "Could not open the file. " + error.message; });
+    }, 500);
+  }
+  async function takeOpenedFiles() {
+    const opened = await window.pacsmanDesktop.takeOpenedFiles();
+    if (!opened.length) return;
+    const usable = opened.filter(file => file.dicom);
+    const refused = opened.filter(file => !file.dicom).map(file =>
+      file.name + (file.dicom === null ? " could not be read." : " is not a DICOM file.")).slice(0, 3);
+    if (!usable.length) {
+      importStatus.textContent = refused.join(" ");
+      return;
+    }
+    let unreadable = 0;
+    await importFiles(readOpenedFiles(usable, window.pacsmanDesktop, () => { unreadable++; }), true);
+    if (unreadable) {
+      refused.push(unreadable + (unreadable === 1 ? " other file" : " other files") +
+        " in the folder could not be read. The study may be incomplete.");
+    }
+    if (refused.length) importStatus.textContent += " " + refused.join(" ");
+  }
+  window.pacsmanDesktop?.onOpenedFiles?.(openFilesFromWindows).catch(console.error);
+
   const seriesDateFormat = new Intl.DateTimeFormat("en-US", {
     month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
   });
 
+  const seriesTreeIconPaths = {
+    folder: '<path d="M2 4.5a1 1 0 0 1 1-1h3.2l1.4 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/>',
+    series: '<rect x="2.5" y="4.5" width="8" height="8" rx="1.2"/><path d="M4.5 2.5H13v8.5"/>',
+  };
+  function seriesTreeIcon(kind) {
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("viewBox", "0 0 16 16");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("class", "series-tree-icon series-tree-icon-" + kind);
+    icon.innerHTML = seriesTreeIconPaths[kind];
+    return icon;
+  }
   function fillSeriesStudyHeading(heading, item) {
     heading.className = "series-study-heading";
     const isoDate = formatDate(value(item, "00080020"));
@@ -726,12 +1086,18 @@ function start() {
     const dateLabel = Number.isFinite(date.getTime()) && date.toISOString().startsWith(isoDate + "T")
       ? seriesDateFormat.format(date) : "Unknown date";
     const title = value(item, "00081030") || "Untitled study";
-    heading.textContent = dateLabel + " - " + title;
-    heading.title = heading.textContent;
+    const label = dateLabel + " - " + title;
+    const text = document.createElement("span");
+    text.textContent = label;
+    heading.replaceChildren(seriesTreeIcon("folder"), text);
+    heading.title = label;
+    heading.dataset.study = value(item, "0020000D");
+    markIncompleteHeading(heading);
   }
 
   async function importFiles(files, fresh = false) {
     if (importing) return;
+    cancelCachedOpen();
     importing = true;
     if (fresh) {
       openedLocalStudies.clear();
@@ -750,11 +1116,13 @@ function start() {
     seriesList.before(pending);
     const loadingSeries = new Map();
     const possibleScouts = new Map();
+    const pendingSeries = new Set();
     const completedThumbnails = new Map();
     let currentSeriesKey;
     const loadingPatients = new Map();
     const existingPatient = studyMetadata;
     let provisionalPatient;
+    let browsingImport = false;
     let updateFrame = 0;
 
     function patientRows(item) {
@@ -840,16 +1208,25 @@ function start() {
         const caption = document.createElement("div");
         count.textContent = "1 image read";
         caption.append(title, count, bar);
-        row.append(preview, caption);
-        row.className = "series-import-row";
-        row.dataset.seriesNumber = number;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.seriesNumber = number;
+        button.disabled = true;
+        button.append(preview, seriesTreeIcon("series"), caption);
+        button.onclick = event => browseImportedSeries(key, event);
+        row.append(button);
+        row.className = "series-import-row series-row";
         patientRows(item).append(row);
-        entry = { count, items, bar, preview, total: 0, complete: false };
+        entry = { count, items, bar, preview, button, total: 0, complete: false };
         loadingSeries.set(key, entry);
+        pendingSeries.add(key);
       } else {
         entry.items.push(item);
         if (entry.complete) {
           entry.complete = false;
+          entry.button.disabled = true;
+          entry.button.removeAttribute("title");
+          entry.bar.hidden = false;
           completedThumbnails.delete(key);
           entry.preview.getContext("2d").clearRect(0, 0, entry.preview.width, entry.preview.height);
         }
@@ -878,6 +1255,9 @@ function start() {
 
     async function completeSeries(key, entry) {
       entry.complete = true;
+      entry.button.disabled = false;
+      entry.button.title = "Open series";
+      entry.bar.hidden = true;
       const { items, preview } = entry;
       const completedCount = items.length;
       const ordered = orderSeries(items).items;
@@ -894,10 +1274,29 @@ function start() {
       }
     }
 
+    function browseImportedSeries(key, event) {
+      const entry = loadingSeries.get(key);
+      if (!entry?.complete) return;
+      if (!browsingImport) {
+        if (!openedLocalStudies.size) clearViewer();
+        browsingImport = true;
+      }
+      let number = groups.findIndex(items => displayedSeriesKey(items[0]) === key);
+      if (number < 0) {
+        number = groups.length;
+        displaySeries(entry.items, [], {
+          append: Boolean(number), compare: false, preferMultiImage: true, completedThumbnails, pendingSeries,
+        });
+      }
+      entry.button.dataset.seriesGroup = number;
+      if (gridLayout || number !== Number(series.value) || event.ctrlKey || event.metaKey || event.shiftKey) pickSeries(number, event);
+      markSeries(Number(series.value));
+    }
+
     try {
       const result = await readLocalStudies(files, count => {
         setLoading("import", "Reading local files · " + count + (total ? " / " + total : ""), count, total);
-      }, updateSeriesProgress);
+      }, updateSeriesProgress, desktopMemory ? Math.min(4, effectiveProfile?.workers ?? 2) : 0);
       if (!result.studies.size) {
         importStatus.textContent = result.count
           ? "No supported images found. The viewer accepts single-frame grayscale or RGB DICOM in uncompressed or JPEG Lossless SV1 format."
@@ -912,18 +1311,30 @@ function start() {
         for (const [sop, item] of images) combined.set(sop, item);
         openedLocalStudies.set(uid, combined);
       }
-      if (!searchButton.disabled) {
-        const studyOrder = [...new Set([...result.studies.keys(), ...openedLocalStudies.keys()])];
-        const items = studyOrder.flatMap(uid => [...openedLocalStudies.get(uid).values()]);
-        openLocalStudy(items, studyOrder.length > 1 ? studyOrder : [], completedThumbnails);
-        provisionalPatient = undefined;
-      }
+      const studyOrder = [...new Set([...result.studies.keys(), ...openedLocalStudies.keys()])];
+      const items = studyOrder.flatMap(uid => [...openedLocalStudies.get(uid).values()]);
+      const order = studyOrder.length > 1 ? studyOrder : [];
+      if (browsingImport) {
+        const selected = Number(series.value);
+        const oldGroup = groups[selected];
+        const saved = !gridLayout && stackItems.length
+          ? { views: { ...restoredPlanes, axial: saveView(viewport, index, stackItems[index]) } }
+          : undefined;
+        displaySeries(items, order, { append: true, reconcile: true, completedThumbnails });
+        if (saved && oldGroup !== groups[selected]) {
+          const sop = value(saved.views.axial.item ?? {}, "00080018");
+          saved.views.axial.item = groups[selected]?.find(item => value(item, "00080018") === sop);
+          selectSeries(saved);
+        }
+      } else openLocalStudy(items, order, completedThumbnails);
+      provisionalPatient = undefined;
     } catch (error) {
       importStatus.textContent = "Could not import files. " + (error.message || "The files could not be read.");
     } finally {
       cancelAnimationFrame(updateFrame);
       const sidebarScroll = sidebar.scrollTop;
       pending.remove();
+      for (const row of seriesList.querySelectorAll(".series-import-duplicate")) row.classList.remove("series-import-duplicate");
       sidebar.scrollTop = sidebarScroll;
       if (provisionalPatient && !studyMetadata) {
         byId("patient-summary").hidden = true;
@@ -940,317 +1351,527 @@ function start() {
   }
 
   async function json(url, options) {
-    const response = await fetch(url, options);
+    const response = await (window.pacsmanDesktop?.request || fetch)(url, options);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "The gateway returned an error.");
     return data;
   }
 
-  let downloadsRevision = 0;
-  downloadsMenu.addEventListener("toggle", () => {
-    if (downloadsMenu.open) refreshDownloads();
-    else downloadsRevision++;
-  });
+  if (window.pacsmanDesktop) {
+    searchMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showSearch);
+    downloadsMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showDownloads);
+    if (window.pacsmanDesktop.showCompanionStudies) {
+      const button = byId("worklist-menu");
+      button.hidden = false;
+      button.onclick = () => openDesktopPanel(window.pacsmanDesktop.showCompanionStudies);
+    }
+  } else {
+    searchMenu.hidden = true;
+    downloadsMenu.hidden = true;
+    searchMenu.closest(".study-menus").classList.add("local-only");
+  }
 
-  async function refreshDownloads(message = "") {
-    const revision = ++downloadsRevision;
-    downloadedStudies.replaceChildren();
-    deleteAllDownloads.disabled = true;
-    downloadsStatus.textContent = "Reading downloaded studies…";
+  async function openDesktopPanel(open) {
+    try { await open(); }
+    catch (error) { imageStatus.textContent = error.message; }
+  }
+
+  let cachedOpen;
+  let openingSession = 0; // Changes when the viewer is closed or opens another study instead.
+  function cancelCachedOpen() {
+    cachedOpen?.abort();
+    cachedOpen = undefined;
+    setLoading("cached-study");
+  }
+
+  async function readCachedMetadata(study, cache, signal, progress) {
+    const request = window.pacsmanDesktop?.request || fetch;
+    const response = await request(studyUrl(study, cache) + "/metadata?viewer=stream", {signal});
+    if (!response.ok) throw new Error((await response.json()).error || "Could not open the downloaded study.");
+    if (!response.headers.get("Content-Type")?.includes("application/x-ndjson")) return response.json();
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "";
     try {
-      const entries = await json("/api/downloads");
-      if (revision !== downloadsRevision) return;
-      downloadsStatus.textContent = message || (entries.length ? "" : "No downloaded studies.");
-      for (const entry of entries) {
-        const row = document.createElement("li");
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = value(entry, "00081030") || name(entry) || "Downloaded study";
-        const details = document.createElement("span");
-        details.textContent = [name(entry), value(entry, "00100020"), formatDate(value(entry, "00080020"))]
-          .filter(Boolean).join(" · ");
-        if (details.textContent) button.append(details);
-        button.disabled = searchButton.disabled;
-        button.addEventListener("click", () => openDownloadedStudy(entry));
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "delete-download";
-        remove.textContent = "Delete";
-        remove.setAttribute("aria-label", "Delete cached copy of " + button.textContent);
-        remove.disabled = searchButton.disabled;
-        remove.addEventListener("click", () => removeDownloads({ study: entry.study, cache: entry.cache }));
-        row.append(button, remove);
-        downloadedStudies.append(row);
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        pending += value;
+        let boundary;
+        while ((boundary = pending.indexOf("\n")) >= 0) {
+          const event = JSON.parse(pending.slice(0, boundary));
+          pending = pending.slice(boundary + 1);
+          if (event.error) throw new Error(event.error);
+          if (event.items) return event.items;
+          progress(event.completed, event.total);
+        }
       }
-      deleteAllDownloads.disabled = searchButton.disabled || !downloadedStudies.childElementCount;
-    } catch (error) {
-      if (revision === downloadsRevision) downloadsStatus.textContent = error.message;
-    }
-  }
-
-  deleteAllDownloads.addEventListener("click", () => removeDownloads({ all: true }));
-
-  async function removeDownloads(selection) {
-    if (searchButton.disabled) return;
-    const question = selection.all ? "Delete all downloaded studies from this computer?"
-      : "Delete this downloaded study from this computer?";
-    if (!window.confirm(question + " Studies stored on PACS will stay available.")) return;
-    setBusy(true);
-    downloadsStatus.textContent = "Deleting cached studies…";
-    try {
-      const result = await json("/api/downloads/delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(selection),
-      });
-      const affected = groups.some(items => {
-        const item = items[0];
-        const source = cachedImageSources.get(item);
-        return !item.blob && result.deleted.some(entry =>
-          entry.study === value(item, "0020000D") && (!source || source === entry.cache));
-      });
-      if (affected) clearViewer();
-      if (result.deleted.length) core.imageCache.purgeCache();
-      const removed = result.deleted.length;
-      const message = result.failed ? `${removed} deleted. ${result.failed} could not be deleted.`
-        : removed ? `${removed} cached ${removed === 1 ? "study" : "studies"} deleted.` : "No cached studies to delete.";
-      if (downloadsMenu.open) await refreshDownloads(message);
-    } catch (error) {
-      downloadsStatus.textContent = error.message;
+      throw new Error("The study index did not finish loading.");
     } finally {
-      setBusy(false);
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
     }
   }
 
-  async function openDownloadedStudy(entry) {
-    if (searchButton.disabled) return;
-    setBusy(true);
-    downloadsStatus.textContent = "Opening downloaded study…";
-    try {
-      const instances = await json(studyUrl(entry.study, entry.cache) + "/metadata");
-      if (!instances.some(isDisplayImage)) throw Error("This study has no supported images.");
-      for (const item of instances) cachedImageSources.set(item, entry.cache);
-      gridLayout = "";
-      clearViewer();
-      updateLayoutChoice();
-      displaySeries(instances);
-      downloadsMenu.open = false;
-    } catch (error) {
-      downloadsStatus.textContent = error.message;
-    } finally {
-      setBusy(false);
-    }
+  function studiesOnScreen() {
+    return new Set(groups.map(items => value(items[0], "0020000D")));
   }
 
-  const openSelected = byId("open-selected");
-  const downloadSelected = byId("download-selected");
-  const worklistActions = openSelected.parentElement;
-  const openSelectedLabel = openSelected.querySelector("span");
-  const downloadSelectedLabel = downloadSelected.querySelector("span");
-  const selectableStudies = new Map();
-
-  function updateDownloadSelection() {
-    const count = studies.querySelectorAll("input:checked").length;
-    downloadSelected.disabled = openSelected.disabled = searchButton.disabled || count === 0;
-    openSelectedLabel.textContent = count ? "Open selected (" + count + ")" : "Open selected";
-    downloadSelectedLabel.textContent = count ? "Download selected (" + count + ")" : "Download selected";
-  }
-
-  studies.addEventListener("change", updateDownloadSelection);
-  function setBusy(busy) {
-    searchButton.disabled = busy;
-    studies.querySelectorAll("button, input").forEach((control) => { control.disabled = busy; });
-    downloadedStudies.querySelectorAll("button").forEach(button => { button.disabled = busy; });
-    deleteAllDownloads.disabled = busy || !downloadedStudies.childElementCount;
-    updateDownloadSelection();
-  }
-
-  const dateMode = byId("study-date-mode");
-  dateMode.onchange = () => {
-    byId("specific-date-field").hidden = dateMode.value !== "specific";
-  };
-
-  function dateQuery() {
-    const compact = date => date.replaceAll("-", "");
-    const day = offset => {
-      const date = new Date();
-      date.setDate(date.getDate() + offset);
-      return String(date.getFullYear()) + String(date.getMonth() + 1).padStart(2, "0") + String(date.getDate()).padStart(2, "0");
-    };
-    const mode = dateMode.value;
-    if (mode === "all") return "";
-    if (mode === "specific") {
-      const date = byId("study-date-specific").value;
-      if (!date) throw Error("Choose a study date.");
-      return compact(date);
+  async function displayCachedStudies(entries, append, signal) {
+    const loaded = [];
+    const imageItems = [];
+    const existing = append ? studiesOnScreen() : new Set();
+    const seen = new Set(existing);
+    const requests = [];
+    for (const { study, cache } of entries) {
+      if (seen.has(study)) continue;
+      seen.add(study);
+      requests.push({ study, cache });
     }
-    return mode === "last-two" ? day(-1) + "-" + day(0) : day(0);
-  }
-
-  byId("search").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const query = new URLSearchParams({ limit: "30", order: "newest" });
-    for (const [key, input] of new FormData(event.currentTarget)) {
-      const text = input.trim();
-      if (text) query.append(key, text);
-    }
-    try {
-      const date = dateQuery();
-      if (date) query.set("StudyDate", date);
-      const patient = byId("worklist-patient").value.trim();
-      if (patient) {
-        const explicitId = /^id\s*:/i.test(patient);
-        const looksLikeId = /^(?=.*\d)[\w.-]+$/.test(patient);
-        if (explicitId || looksLikeId) query.set("PatientID", patient.replace(/^id\s*:\s*/i, ""));
-        else query.set("PatientName", /[?*^]/.test(patient) ? patient : (patient.toUpperCase().slice(0, 63) + "*"));
-      }
-    } catch (error) { status.textContent = error.message; return; }
-    setBusy(true);
-    studies.replaceChildren();
-    selectableStudies.clear();
-    worklistActions.hidden = true;
-    status.textContent = "Searching PACS…";
-    try {
-      const result = await json("/dicomweb/studies?" + query);
-      status.textContent = result.length ? "Open a study or select studies to download." : "No matching studies.";
-      for (const item of result) {
-        const uid = value(item, "0020000D");
-        if (!uid) continue;
-        const li = document.createElement("li");
-        const button = document.createElement("button");
-        const checkbox = document.createElement("input");
-        const downloadState = document.createElement("span");
-        checkbox.type = "checkbox";
-        downloadState.className = "download-state";
-        downloadState.hidden = true;
-        button.type = "button";
-        button.textContent = value(item, "00081030") || "Unnamed study";
-        const details = document.createElement("span");
-        details.textContent = [name(item), value(item, "00100020"), value(item, "00080020"), value(item, "00080061")]
-          .filter(Boolean).join(" · ");
-        checkbox.setAttribute("aria-label", "Select " + [button.textContent, details.textContent].filter(Boolean).join(" · "));
-        button.append(details);
-        const server = query.get("server") || "";
-        button.addEventListener("click", () => openStudy(uid, value(item, "00100020"), server));
-        selectableStudies.set(checkbox, { study: uid, patient: value(item, "00100020"), server, downloadState });
-        li.append(checkbox, button, downloadState);
-        studies.append(li);
-      }
-      worklistActions.hidden = !selectableStudies.size;
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      setBusy(false);
-    }
-  });
-
-  downloadSelected.addEventListener("click", () => retrieveSelected(false));
-  openSelected.addEventListener("click", () => retrieveSelected(true));
-
-  async function retrieveSelected(open) {
-    const selected = [...selectableStudies].filter(([checkbox]) => checkbox.checked);
-    if (!selected.length || searchButton.disabled) return;
-    const pending = new Set(selected.map(([, entry]) => entry));
-    const ready = [];
-    const mark = (entry, label) => {
-      entry.downloadState.hidden = false;
-      entry.downloadState.textContent = label;
-    };
-    setBusy(true);
-    for (const entry of pending) mark(entry, "Queued");
-    status.textContent = "Downloading selected studies…";
-    pacsTransfer("Starting PACS downloads…", "");
-    try {
-      const response = await fetch("/api/retrieve", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
-        body: JSON.stringify({
-          server: selected[0][1].server,
-          studies: selected.map(([, { study, patient }]) => ({ study, patient })),
+    for (let offset = 0; offset < requests.length; offset += 3) {
+      const batch = await Promise.all(requests.slice(offset, offset + 3).map(async ({ study, cache }) => ({
+        study, cache, instances: await readCachedMetadata(study, cache, signal, (completed, total) => {
+          if (requests.length === 1 && !signal.aborted) setLoading("cached-study", "Indexing downloaded images…", completed, total);
         }),
+      })));
+      if (signal.aborted) return 0;
+      for (const { study, cache, instances } of batch) {
+        if (!instances.some(isDisplayImage)) continue;
+        for (const item of instances) cachedImageSources.set(item, cache);
+        imageItems.push(...instances);
+        loaded.push(study);
+      }
+    }
+    if (loaded.length) {
+      if (!append) {
+        gridLayout = "";
+
+        openedLocalStudies.clear();
+        clearViewer();
+        updateLayoutChoice();
+      }
+      // Studies already on screen stay above the new ones, also while one of them is still arriving.
+      const order = append ? [...studiesOnScreen(), ...loaded] : loaded;
+      if (append) pacsTransfer?.order.push(...loaded);
+      displaySeries(imageItems, order, { append: append && groups.length > 0, compare: false });
+    }
+    return loaded.length;
+  }
+
+  let pacsTransfer;
+  const pacsLoadingStudies = new Set();
+  const reversePacsStudies = new Set();
+  // When each series last received an image, so its bar can stop once images stop arriving.
+  const seriesArrivals = new Map();
+  // Image count of each series according to the PACS, when it tells.
+  const seriesTotals = new Map();
+
+  // Images of each series that are listed but still on their way from the cache PC.
+  const seriesAwaited = new Map();
+
+  function seriesListed(items) {
+    const total = seriesTotals.get(value(items[0], "0020000E"));
+    return total > 0 && items.length >= total;
+  }
+
+  function seriesReceived(items) {
+    return seriesListed(items) && !seriesAwaited.get(value(items[0], "0020000E"));
+  }
+
+  function updateSeriesProgress(checked) {
+    for (const bar of seriesList.querySelectorAll(".pacs-series-progress")) {
+      const awaited = seriesAwaited.get(bar.dataset.uid) ?? 0;
+      if (bar.dataset.expected) {
+        bar.value = bar.dataset.listed - awaited;
+        if (bar.value >= bar.max) bar.remove();
+      }
+      const arrived = Math.max(seriesArrivals.get(bar.dataset.series) ?? -Infinity,
+        seriesArrivals.get(bar.dataset.uid) ?? -Infinity);
+      bar.hidden = checked - arrived >= 1000;
+    }
+  }
+
+  // Studies whose transfer failed after some images arrived. The gateway keeps those images.
+  const incompleteStudies = new Map();
+
+  function markIncompleteHeading(heading) {
+    heading.querySelector(".series-incomplete")?.remove();
+    if (!incompleteStudies.has(heading.dataset.study)) return;
+    const tag = document.createElement("small");
+    tag.className = "series-incomplete";
+    tag.textContent = "Incomplete";
+    heading.append(tag);
+  }
+
+  function showIncompleteStudies() {
+    const banner = byId("incomplete-studies");
+    banner.replaceChildren(...[...incompleteStudies].map(([study, details]) => {
+      const row = document.createElement("div");
+      const text = document.createElement("div");
+      const title = document.createElement("strong");
+      const reason = document.createElement("p");
+      const retry = document.createElement("button");
+      row.className = "incomplete-study";
+      const item = groups.find(items => value(items[0], "0020000D") === study)?.[0];
+      const label = incompleteStudies.size > 1 && item
+        ? [formatDate(value(item, "00080020")), value(item, "00081030")].filter(Boolean).join(" ") : "";
+      const amount = details.total > details.received
+        ? `${details.received} of ${details.total} images received` : "some images may be missing";
+      title.textContent = "Incomplete study" + (label ? " (" + label + ")" : "") + ": " + amount;
+      reason.textContent = details.retrying ? "Retrying the transfer…" : details.error;
+      retry.type = "button";
+      retry.textContent = "Retry";
+      // A second transfer would stop this window from following the first one.
+      retry.disabled = [...incompleteStudies.values()].some(other => other.retrying);
+      retry.onclick = () => retryIncompleteStudy(study);
+      text.append(title, reason);
+      row.append(text, retry);
+      return row;
+    }));
+    banner.hidden = !incompleteStudies.size;
+    seriesList.querySelectorAll(".series-study-heading").forEach(markIncompleteHeading);
+  }
+
+  async function retryIncompleteStudy(study) {
+    const details = incompleteStudies.get(study);
+    const item = groups.find(items => value(items[0], "0020000D") === study)?.[0];
+    if (!details || !item) return;
+    if (pacsTransfer) {
+      imageStatus.textContent = "Wait for the current transfer to finish, then retry.";
+      return;
+    }
+    details.retrying = true;
+    showIncompleteStudies();
+    try {
+      const response = await window.pacsmanDesktop.request("/api/retrieve", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ server: details.server, temporary: true, progressive: true,
+          studies: [{ study, patient: String(value(item, "00100020") || "") }] }),
       });
-      if (!response.ok) throw Error((await response.json()).error || "PACS download failed.");
+      if (!response.ok) throw new Error((await response.json()).error || "The PACS transfer could not be retried.");
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffered = "";
-      let finished = false;
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          const lines = (buffered + value).split("\n");
-          buffered = lines.pop();
-          for (const line of lines.filter(Boolean)) {
-            const event = JSON.parse(line);
-            if (event.finished) finished = true;
-            const pair = selected[event.index];
-            if (!pair) continue;
-            const [checkbox, entry] = pair;
-            const label = `Study ${event.index + 1} / ${selected.length}`;
-            if (event.started) {
-              mark(entry, "Contacting PACS…");
-              pacsTransfer(label + " · Contacting PACS…", "");
-            }
-            if (event.phase === "cached") mark(entry, "Found in local cache");
-            if (event.phase === "downloading") mark(entry, "Downloading…");
-            if (Number.isFinite(event.received_bytes)) {
-              const speed = Number.isFinite(event.bytes_per_second) ? formatTransferBytes(event.bytes_per_second) + "/s" : "—";
-              pacsTransfer(label + " · Downloading", formatTransferBytes(event.received_bytes) + " received · " + speed);
-            }
-            if (event.error) {
-              mark(entry, "Failed · " + event.error);
-              pending.delete(entry);
-            } else if (Number.isInteger(event.instances)) {
-              mark(entry, `Ready in local cache · ${event.instances} images`);
-              if (!open) checkbox.checked = false;
-              pending.delete(entry);
-              ready.push([checkbox, entry]);
-            }
+      let pending = "";
+      let following;
+      let failure;
+      for (;;) {
+        const { value: chunk, done } = await reader.read();
+        if (done) break;
+        const lines = (pending + chunk).split("\n");
+        pending = lines.pop();
+        for (const line of lines.filter(Boolean)) {
+          const event = JSON.parse(line);
+          if (event.error) failure = event.error;
+          if (event.preview && !following && !pacsTransfer && incompleteStudies.get(study) === details) {
+            following = browsePacsTransfer(event.preview, true, true);
+            following.catch(() => {}); // Reported below, once the transfer has ended.
           }
         }
-      } finally {
-        reader.releaseLock();
       }
-      if (!finished || pending.size) throw Error("The download connection ended before all studies reported a result.");
-      if (open) {
-        const images = [];
-        const opened = [];
-        pacsTransfer("Preparing selected studies…", "");
-        for (const [checkbox, entry] of ready) {
-          try {
-            const instances = await json(studyUrl(entry.study) + "/metadata");
-            if (!instances.some(isDisplayImage)) throw Error("No supported images.");
-            images.push(...instances);
-            opened.push(entry.study);
-            checkbox.checked = false;
-            mark(entry, "Opened");
-          } catch (error) {
-            mark(entry, "Could not open · " + error.message);
-          }
-        }
-        if (opened.length) {
-          clearViewer();
-          displaySeries(images, opened.length > 1 ? opened : []);
-          if (opened.length === selected.length) byId("pacs-menu").open = false;
-        }
-        const summary = opened.length + " of " + selected.length + " studies opened.";
-        status.textContent = summary;
-        pacsTransfer("PACS open complete", summary, true);
-        return;
+      await following;
+      if (incompleteStudies.get(study) === details) {
+        throw new Error(failure || "The retry did not finish. Try again.");
       }
-      const summary = `${ready.length} of ${selected.length} studies ready in local cache.`;
-      status.textContent = summary;
-      pacsTransfer("PACS downloads finished", summary, true);
     } catch (error) {
-      for (const entry of pending) mark(entry, "Download status unavailable");
-      status.textContent = error.message;
-      pacsTransfer("PACS download interrupted", error.message, true);
+      if (incompleteStudies.get(study) !== details) return;
+      details.error = error.message;
+      details.retrying = false;
+      showIncompleteStudies();
+    }
+  }
+
+  async function browsePacsTransfer(entries, append, retry = false) {
+    if (append && pacsTransfer) {
+      // Another study is still arriving. Follow both, or the first one would stay incomplete.
+      const known = new Set([...studiesOnScreen(), ...pacsTransfer.states.map(state => state.study)]);
+      for (const entry of entries) {
+        if (known.has(entry.study)) continue;
+        pacsTransfer.order.push(entry.study);
+        pacsTransfer.states.push({ ...entry, offset: 0, finished: false });
+        pacsLoadingStudies.add(entry.study);
+      }
+      return;
+    }
+    const transfer = { states: [],
+      order: [...new Set([...(append ? studiesOnScreen() : []), ...entries.map(entry => entry.study)])] };
+    pacsTransfer = transfer;
+    pacsLoadingStudies.clear();
+    seriesArrivals.clear();
+    seriesTotals.clear();
+    seriesAwaited.clear();
+    // A retry adds the missing images to the study already on screen.
+    const existing = append && !retry ? studiesOnScreen() : new Set();
+    const { order, states } = transfer;
+    states.push(...entries.filter(({ study }) => !existing.has(study))
+      .map(entry => ({ ...entry, offset: 0, finished: false })));
+    for (const { study } of states) pacsLoadingStudies.add(study);
+    let displayed = append && groups.length > 0;
+    let transferError;
+    if (!states.length) {
+      pacsTransfer = undefined;
+      return;
+    }
+    try {
+      while (pacsTransfer === transfer && states.some(state => !state.finished)) {
+        const pending = states.filter(state => !state.finished);
+        const snapshots = await Promise.all(pending.map(async state => {
+          const items = [];
+          let data;
+          // Catch up in one go. Each round below may wait for a pause in scrolling, and MPR starts after the last.
+          do {
+            data = await json(studyUrl(state.study, state.cache) + "/progress?offset=" + (state.offset + items.length));
+            items.push(...data.items);
+          } while (data.items.length >= 128 && !data.finished && pacsTransfer === transfer);
+          return { state, ...data, items };
+        }));
+        if (pacsTransfer !== transfer) return;
+        const checked = performance.now();
+        const additions = new Map();
+        let settled = false;
+        const outcomes = [];
+        for (const { state, items, finished, error, reverse, partial, received, total, server, series: totals, awaited = {} } of snapshots) {
+          for (const [uid, count] of Object.entries(totals ?? {})) seriesTotals.set(uid, count);
+          for (const uid of new Set([...(state.awaited ?? []), ...Object.keys(awaited)])) {
+            const count = finished ? 0 : awaited[uid] ?? 0;
+            if (seriesAwaited.get(uid) !== count) seriesArrivals.set(uid, checked);
+            seriesAwaited.set(uid, count);
+          }
+          state.awaited = Object.keys(awaited);
+          if (reverse) reversePacsStudies.add(state.study);
+          state.offset += items.length;
+          state.finished = finished;
+          if (finished) {
+            settled = true;
+            pacsLoadingStudies.delete(state.study);
+          }
+          if (finished) outcomes.push({ study: state.study, error, partial, received, total, server });
+          noteUnshownImages(items);
+          for (const item of items.filter(isDisplayImage)) {
+            cachedImageSources.set(item, state.cache);
+            additions.set(value(item, "00080018"), item);
+            seriesArrivals.set(displayedSeriesKey(item), checked);
+          }
+        }
+        const arrived = additions.size;
+        updateSeriesProgress(checked);
+        displayed ||= append && groups.length > 0;
+        // A study that is not listed yet appears at once.
+        const listed = studiesOnScreen();
+        const unlisted = [...additions.values()].some(item => !listed.has(value(item, "0020000D")));
+        // Adding images rebuilds the series list, so wait for a pause in scrolling, up to 3 seconds.
+        // Once everything has arrived MPR can start, so don't wait then.
+        const followed = states.length;
+        for (const held = performance.now(); displayed && !unlisted && additions.size &&
+             states.length === followed && states.some(state => !state.finished) && performance.now() - lastSliceRequest < 400 && performance.now() - held < 3000;) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          if (pacsTransfer !== transfer) return;
+        }
+        if (additions.size && !displayed) {
+          gridLayout = "";
+
+          openedLocalStudies.clear();
+          clearViewer(transfer);
+          updateLayoutChoice();
+          displaySeries([...additions.values()], order, { compare: false });
+          displayed = true;
+        } else if (additions.size && series.value === "" && !gridLayout && !stackItems.length) {
+          // A scout often arrives first, on its own. It is hidden, so nothing could be opened then.
+          const items = new Map([...additions, ...groups.flat().map(item => [value(item, "00080018"), item])]);
+          displaySeries([...items.values()], order, { compare: false });
+        } else if (displayed && (additions.size || settled)) {
+          const selected = series.value === "" ? -1 : Number(series.value);
+          const active = groups[selected];
+          const saved = !gridLayout && stackItems.length
+            ? { views: { axial: saveView(viewport, index, stackItems[index]) } } : undefined;
+          const all = groups.flat();
+          for (const item of all) additions.delete(value(item, "00080018"));
+          const thumbnails = new Map([...seriesList.querySelectorAll("button[data-series-group] canvas[data-ready]")].map(canvas => {
+            const group = groups[Number(canvas.closest("button").dataset.seriesGroup)];
+            return [displayedSeriesKey(group[0]), canvas];
+          }));
+          const paneSnapshots = gridLayout && !comparison ? [...gridPanes.values()]
+            .filter(state => state.group != null && state.view === "axial")
+            .map(state => ({ state, group: groups[state.group],
+              saved: { views: { axial: saveView(state.surface, state.index, state.items[state.index]) } } })) : [];
+          displaySeries([...all, ...additions.values()], order,
+            { append: true, reconcile: true, completedThumbnails: thumbnails });
+          for (const { state, group, saved } of paneSnapshots) {
+            if (groups[state.group] !== group) assignGridSeries(state, state.group, true, saved, true);
+          }
+          const stackChanged = saved && active !== groups[selected];
+          if (stackChanged && !extendReceivingStack(groups[selected])) {
+            const oldJob = mprJobs.get(active);
+            mprJobs.delete(active);
+            oldJob?.resume?.();
+            completedVolumes.delete(active);
+            selectSeries(saved, true);
+          } else if (settled) {
+            prepareMpr();
+          }
+        }
+        // The series on screen can be complete while others are still arriving.
+        if (!settled && pacsMprPlaceholder && !receivingMprSeries()) prepareMpr();
+        for (const { study, error, partial, received, total, server } of outcomes) {
+          const previous = incompleteStudies.get(study);
+          if (!error) incompleteStudies.delete(study);
+          else if ((partial || previous) && groups.some(items => value(items[0], "0020000D") === study)) {
+            incompleteStudies.set(study, { error, server, received: Math.max(received, previous?.received ?? 0),
+              total: total ?? previous?.total });
+          } else transferError = error;
+        }
+        if (outcomes.length) showIncompleteStudies();
+        imageStatus.textContent = transferError || "";
+        updateSeriesProgress(checked);
+        // Until something is on screen, look for the first images more often. Also do so while MPR waits for the end of
+        // its series, but not after new images: those rebuild the series list, which takes time.
+        const pause = !displayed ? 100 : pacsMprPlaceholder && !arrived ? 200 : 1000;
+        if (pacsLoadingStudies.size) await new Promise(resolve => setTimeout(resolve, pause));
+      }
+      if (!displayed && !transferError) imageStatus.textContent = "No supported images in the selected studies.";
     } finally {
-      setBusy(false);
+      if (pacsTransfer === transfer) {
+        pacsTransfer = undefined;
+        pacsLoadingStudies.clear();
+        if (pacsMprPlaceholder && !volumeLoading) {
+          setPacsMprPlaceholder(false);
+          if (!volume && !mprCuts) setMprLayout(false);
+        }
+        for (const bar of seriesList.querySelectorAll(".pacs-series-progress")) bar.remove();
+      }
+    }
+  }
+
+  const sidebarTransfers = byId("sidebar-transfers");
+  const sidebarTransferRows = [byId("sidebar-transfer")];
+  sidebarTransfers.onclick = event => {
+    if (event.target.closest(".sidebar-transfer")) openDesktopPanel(window.pacsmanDesktop.showDownloads);
+  };
+  let sidebarTransferTimer;
+  function showSidebarTransfers(transfers) {
+    clearTimeout(sidebarTransferTimer);
+    while (sidebarTransferRows.length < transfers.length) {
+      const row = sidebarTransferRows[0].cloneNode(true);
+      row.removeAttribute("id");
+      for (const field of row.querySelectorAll("[id]")) field.removeAttribute("id");
+      sidebarTransferRows.push(row);
+      sidebarTransfers.append(row);
+    }
+    sidebarTransferRows.forEach((row, index) => {
+      const transfer = transfers[index];
+      row.hidden = !transfer;
+      if (!transfer) return;
+      const { message, detail, completed, total, finished, patient = "", state = "" } = transfer;
+      const knownTotal = total > 0 && total >= (completed ?? 0);
+      const count = completed == null || finished ? "" : knownTotal ? `${completed}/${total}` : `${completed} received`;
+      for (const [field, value] of Object.entries({ message, detail, patient, state, count })) {
+        const element = row.querySelector(`.sidebar-transfer-${field}`);
+        if (element.textContent !== (value ?? "")) element.textContent = value ?? "";
+        if (field === "message" || field === "detail" || field === "patient") element.title = value ?? "";
+      }
+      const bar = row.querySelector("progress");
+      bar.hidden = Boolean(finished);
+      if (knownTotal && completed != null) {
+        bar.max = total;
+        bar.value = completed;
+      } else bar.removeAttribute("value");
+    });
+    sidebarTransfers.hidden = false;
+    if (transfers.every(transfer => transfer.finished)) {
+      sidebarTransferTimer = setTimeout(() => { sidebarTransfers.hidden = true; }, 3500);
+    }
+  }
+  function showSidebarTransfer(transfer) {
+    showSidebarTransfers([transfer]);
+  }
+  let monitoringDownloads = false;
+  async function monitorDownloads() {
+    if (monitoringDownloads) return;
+    monitoringDownloads = true;
+    try {
+      while (true) {
+        const jobs = await json("/api/download-jobs");
+        const active = jobs.filter(job => ["queued", "running", "pausing", "paused", "canceling"].includes(job.state));
+        const running = active.filter(job => job.state === "running");
+        const current = running[0] ?? active[0];
+        if (!current) {
+          const last = jobs.at(-1);
+          showSidebarTransfer({
+            message: last?.state === "failed" ? "PACS download failed" : "PACS download queue is idle",
+            detail: last?.error ?? last?.name ?? "", finished: true,
+          });
+          break;
+        }
+        showSidebarTransfers((running.length ? running.slice(0, 4) : [current]).map(job => ({
+          message: job.name,
+          patient: [job.patient_name, job.patient_id].filter(Boolean).join(" "),
+          state: job.state === "running" ? (job.retrying ? "Retrying" : job.activity || "Downloading") : job.state,
+          detail: job.date,
+          completed: job.completed, total: job.total, finished: false,
+        })));
+        await new Promise(resolve => setTimeout(resolve, 750));
+      }
+    } catch (error) {
+      showSidebarTransfer({message: "Download status unavailable", detail: error.message, finished: true});
+    } finally { monitoringDownloads = false; }
+  }
+  window.pacsmanDesktop?.onTransferProgress?.(progress => {
+    if (progress.managed) void monitorDownloads();
+    else if (!monitoringDownloads) showSidebarTransfer(progress);
+  })?.catch(console.error);
+
+  function showRisStatus(text) {
+    byId("ris-status-text").textContent = text;
+    byId("ris-status").hidden = !text;
+  }
+  byId("close-ris-status").onclick = () => showRisStatus("");
+  window.pacsmanDesktop?.onRisStatus?.(showRisStatus)?.catch(console.error);
+
+  window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
+    const session = append ? openingSession : ++openingSession;
+    if (append) {
+      // Let a study that is being indexed get on screen first. Closing the viewer cancels both.
+      while (cachedOpen) await cachedOpen.settled;
+      if (session !== openingSession) return;
+    } else {
+      cancelCachedOpen();
+      // This study replaces what is on screen, so nothing may be added to that anymore.
+      otherStudies?.show("", []);
+    }
+    try {
+      if (progressive) await browsePacsTransfer(entries, append);
+      else await openCached(entries, append);
+    } catch (error) {
+      imageStatus.textContent = error.message;
+    }
+    // If nothing could be opened, the previous study is still on screen.
+    if (!append && session === openingSession && studyMetadata) showPatientDetails(studyMetadata);
+  });
+
+  async function openCached(entries, append) {
+    const controller = new AbortController();
+    cachedOpen = controller;
+    let settle;
+    controller.settled = new Promise(resolve => { settle = resolve; });
+    setLoading("cached-study", entries.length === 1 ? "Opening downloaded study…" : `Opening ${entries.length} downloaded studies…`);
+    try {
+      // Adding a study leaves the ones that are still arriving alone.
+      if (!append) {
+        pacsTransfer = undefined;
+        pacsLoadingStudies.clear();
+      }
+      if (!await displayCachedStudies(entries, append, controller.signal) && !append && !controller.signal.aborted) {
+        imageStatus.textContent = "No supported images in the selected studies.";
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      if (cachedOpen === controller) cancelCachedOpen();
+      settle();
     }
   }
 
   byId("close-study").onclick = () => {
     if (importing) return;
+    openingSession++;
+    cancelCachedOpen();
     openedLocalStudies.clear();
     gridLayout = "";
 
@@ -1259,12 +1880,22 @@ function start() {
     importStatus.textContent = "";
     imageStatus.textContent = "";
     updateLayoutChoice();
+    window.pacsmanDesktop?.closeCachedStudies?.().catch(error => {
+      importStatus.textContent = error.message;
+    });
   };
 
-  function clearViewer() {
+  function clearViewer(activeTransfer) {
     seriesRangeAnchor = undefined;
     manualSingleLayout = undefined;
     preferMpr = false;
+    if (pacsTransfer !== activeTransfer || !activeTransfer) {
+      pacsTransfer = undefined;
+      pacsLoadingStudies.clear();
+      reversePacsStudies.clear();
+    }
+    incompleteStudies.clear();
+    showIncompleteStudies();
     clearMprCache();
     for (const surface of surfaces) setEnhancement(surface, 0);
     measurements.clear();
@@ -1272,21 +1903,27 @@ function start() {
     selectedMeasurement = undefined;
     thumbnailGeneration++;
     studyMetadata = null;
+    otherStudies?.show("", []);
     byId("study-empty").hidden = false;
     byId("patient-summary").hidden = true;
     byId("patient-name").textContent = "";
-    byId("study-caption").textContent = "";
     byId("patient-details").replaceChildren();
     generation++;
+    keptSlices = undefined;
     clearGrid();
     resetMpr();
     localUrls.forEach((url) => URL.revokeObjectURL(url));
     localUrls = [];
+    for (const url of desktopStackUrls.values()) URL.revokeObjectURL(url);
+    desktopStackUrls.clear();
+    if (desktopMemory) core.imageCache.purgeCache();
     clearWarmedSeries();
     stack = [];
     stackItems = [];
     groups = [];
     layoutHistory = [];
+    seriesPlaces.clear();
+    lastViewedItem = undefined;
     stopLiveComparison();
     inferredSurviews.clear();
     index = 0;
@@ -1297,76 +1934,7 @@ function start() {
     core.enable(viewport);
     viewport.classList.remove("has-image");
     updateControls(false);
-  }
-
-  async function openStudy(uid, patientId, server = byId("pacs-server").value) {
-    setBusy(true);
-    byId("pacs-menu").open = false;
-    clearViewer();
-    status.textContent = "Retrieving study from PACS…";
-    imageStatus.textContent = "";
-    pacsTransfer("Contacting PACS…", "");
-    let cached = false;
-    let receivedBytes;
-    try {
-      const response = await fetch("/api/retrieve", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" },
-        body: JSON.stringify({ study: uid, patient: patientId, server }),
-      });
-      let result;
-      if (!response.headers.get("Content-Type")?.startsWith("application/x-ndjson")) {
-        result = await response.json();
-        if (!response.ok) throw Error(result.error || "Retrieval failed.");
-      } else {
-        let buffered = "";
-        const decoder = new TextDecoderStream();
-        const reader = response.body.pipeThrough(decoder).getReader();
-        try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            const lines = (buffered + value).split("\n");
-            buffered = lines.pop();
-            for (const line of lines.filter(Boolean)) {
-              const event = JSON.parse(line);
-              if (event.error) throw Error(event.error);
-              if (event.phase === "downloading") pacsTransfer("Downloading images from PACS…", "0 B received · —");
-              if (event.phase === "cached") {
-                cached = true;
-                pacsTransfer("Opening cached study…", "");
-              }
-              if (Number.isFinite(event.received_bytes)) {
-                receivedBytes = event.received_bytes;
-                const speed = Number.isFinite(event.bytes_per_second) ? formatTransferBytes(event.bytes_per_second) + "/s" : "—";
-                pacsTransfer(undefined, formatTransferBytes(receivedBytes) + " received · " + speed);
-              }
-              if (Number.isInteger(event.instances)) result = event;
-              if (Number.isInteger(event.completed)) {
-                const label = event.total ? `Downloading · ${event.completed} / ${event.total} images`
-                  : `Downloading · ${event.completed} images`;
-                pacsTransfer(label);
-              }
-            }
-          }
-        } finally {
-          reader.releaseLock();
-        }
-        if (!result) throw Error("The PACS download ended before it was complete.");
-      }
-      const summary = receivedBytes === undefined ? "" : formatTransferBytes(receivedBytes) + " received";
-      pacsTransfer(cached ? "Opening cached study…" : "Preparing downloaded images…", summary);
-      const instances = await json(studyUrl(uid) + "/metadata");
-      status.textContent = result.instances + " DICOM objects available.";
-      displaySeries(instances);
-      pacsTransfer(cached ? "Opened from local cache" : "PACS study ready", summary, true);
-    } catch (error) {
-      status.textContent = error.message;
-      imageStatus.textContent = error.message;
-      byId("pacs-transfer").hidden = true;
-    } finally {
-      setBusy(false);
-    }
+    void reclaimMemory();
   }
 
   function ctGeometry(items) {
@@ -1381,8 +1949,10 @@ function start() {
   function isAlwaysHiddenSeries(items) {
     if (inferredSurviews.has(items)) return true;
     const item = items[0];
-    return [value(item, "0008103E"), value(item, "00181030")]
-      .some(text => /^(?:locator|tracker(?:[ _-]+graph)?|surview|dose[ _-]+info)$/i.test(String(text).trim()));
+    return (item["00080008"]?.Value ?? []).some(type => /^(?:localizer|scout)$/i.test(type)) ||
+      [value(item, "0008103E"), value(item, "00181030")].some(text =>
+        /^(?:(?:surview|survey|scout|topogram|localizer|locator)(?:$|[ _-])|(?:tracker(?:[ _-]+graph)?|dose[ _-]+info)$)/i
+          .test(String(text).trim()));
   }
 
   function visibleSeries(items) {
@@ -1404,7 +1974,19 @@ function start() {
     return value(item, "0020000D") + "/" + seriesKey;
   }
 
-  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, completedThumbnails } = {}) {
+  // Keyed by instance UID and counted only for studies still on screen.
+  const unshownImages = new Map();
+  function noteUnshownImages(instances) {
+    for (const item of instances) {
+      if (value(item, "00280010") && !isDisplayImage(item)) {
+        unshownImages.set(value(item, "00080018") || item, value(item, "0020000D"));
+      }
+    }
+  }
+
+  function displaySeries(instances, studyOrder = [], { compare = true, preferMultiImage = false, append = false, reconcile = false, completedThumbnails, pendingSeries } = {}) {
+    const previousSelection = series.value;
+    noteUnshownImages(instances);
     const bySeries = new Map();
     for (const item of instances.filter(isDisplayImage)) {
       const key = displayedSeriesKey(item);
@@ -1412,11 +1994,21 @@ function start() {
       bySeries.get(key).push(item);
     }
     const rank = item => studyOrder.indexOf(value(item, "0020000D"));
-    layoutHistory = [];
-    groups = [...bySeries.values()].sort((a, b) =>
-      rank(a[0]) - rank(b[0]) ||
+    if (!append) layoutHistory = [];
+    const compareSeriesOrder = (a, b) => rank(a[0]) - rank(b[0]) ||
       Number(value(a[0], "00200011")) - Number(value(b[0], "00200011")) ||
-      Number(value(a[0], "00200013")) - Number(value(b[0], "00200013")));
+      Number(value(a[0], "00200013")) - Number(value(b[0], "00200013"));
+    const newGroups = [...bySeries.values()].sort(compareSeriesOrder);
+    if (reconcile) {
+      const remaining = new Map(newGroups.map(items => [displayedSeriesKey(items[0]), items]));
+      groups = groups.map(items => {
+        const key = displayedSeriesKey(items[0]);
+        const updated = remaining.get(key);
+        remaining.delete(key);
+        return updated && (updated.length !== items.length || updated.some((item, i) => item !== items[i]))
+          ? updated : items;
+      }).concat([...remaining.values()]);
+    } else groups = append ? groups.concat(newGroups) : newGroups;
     inferredSurviews.clear();
     const studyGroups = new Map();
     for (const items of groups) {
@@ -1425,7 +2017,8 @@ function start() {
       entries.push(items);
       studyGroups.set(study, entries);
     }
-    for (const [first, ...rest] of studyGroups.values()) {
+    for (const entries of studyGroups.values()) {
+      const [first, ...rest] = entries.sort(compareSeriesOrder);
       if (first.length === 1 && value(first[0], "00080060") === "CT" &&
           rest.some(items => items.length > 1 && value(items[0], "00080060") === "CT" &&
             value(items[0], "0020000E") !== value(first[0], "0020000E")) &&
@@ -1441,7 +2034,9 @@ function start() {
     seriesList.replaceChildren();
     const previews = [];
     const patients = new Map();
-    groups.forEach((items, number) => {
+    const rowsInOrder = groups.map((items, number) => ({ items, number }))
+      .sort((a, b) => compareSeriesOrder(a.items, b.items));
+    rowsInOrder.forEach(({ items, number }) => {
       const item = items[0];
       const uid = value(item, "0020000D");
       const patientKey = patientIdentity(item);
@@ -1453,6 +2048,8 @@ function start() {
       option.textContent = value(items[0], "0008103E") || value(items[0], "00181030") || "Series " + (number + 1);
       series.append(option);
       const row = document.createElement("li");
+      row.classList.add("series-row");
+      if (pendingSeries?.has(displayedSeriesKey(item))) row.classList.add("series-import-duplicate");
       if (isAlwaysHiddenSeries(items)) row.hidden = true;
       else if (isExamSummary(items)) {
         row.dataset.examSummary = "";
@@ -1462,6 +2059,7 @@ function start() {
       const detail = document.createElement("span");
       button.type = "button";
       button.draggable = true;
+      button.dataset.seriesGroup = number;
       button.addEventListener("dragstart", event => {
         event.dataTransfer.setData(seriesDragType, String(number));
         event.dataTransfer.effectAllowed = "copy";
@@ -1482,51 +2080,37 @@ function start() {
         items.length + (items.length === 1 ? " image" : " images")].filter(Boolean).join(" · ");
       caption.append(title, detail);
       button.title = [title.textContent, detail.textContent].filter(Boolean).join(" · ");
-      button.append(thumb, caption);
+      const expected = Number(value(item, "00201209")) || seriesTotals.get(value(item, "0020000E"));
+      if (pacsLoadingStudies.has(uid) && !(expected > 0 && items.length >= expected && !seriesAwaited.get(value(item, "0020000E")))) {
+        const bar = document.createElement("progress");
+        bar.className = "pacs-series-progress";
+        bar.dataset.series = displayedSeriesKey(item);
+        bar.dataset.uid = value(item, "0020000E");
+        bar.dataset.listed = items.length;
+        bar.setAttribute("aria-label", "Receiving " + title.textContent);
+        if (expected > 0) {
+          bar.dataset.expected = expected;
+          bar.max = expected;
+          bar.value = items.length - (seriesAwaited.get(bar.dataset.uid) ?? 0);
+        }
+        caption.append(bar);
+      }
+      button.append(thumb, seriesTreeIcon("series"), caption);
       if (!isAlwaysHiddenSeries(items)) {
         const completed = completedThumbnails?.get(displayedSeriesKey(item));
-        if (completed) thumb.getContext("2d").drawImage(completed, 0, 0);
-        previews.push({ canvas: thumb, items, group: number, completed });
+        if (completed) {
+          thumb.getContext("2d").drawImage(completed, 0, 0);
+          thumb.dataset.ready = "";
+        }
+        if (!pacsLoadingStudies.has(uid)) previews.push({ canvas: thumb, items, group: number, completed });
       }
-      button.dataset.seriesGroup = number;
-      button.onclick = event => {
-        if (event.shiftKey) {
-          selectSeriesRange(number, event);
-          return;
-        }
-        seriesRangeAnchor = displayedSeriesKey(groups[number][0]);
-        if (event.ctrlKey || event.metaKey) {
-          const activeGroup = Number(series.value);
-          if (!liveComparison && !comparisonSelection.size && number !== activeGroup &&
-              series.value !== "" && visibleSeries(groups[activeGroup])) {
-            comparisonSelection.add(activeGroup);
-          }
-          if (comparisonSelection.has(number)) comparisonSelection.delete(number);
-          else if (comparisonSelection.size < gridSurfaces.length) comparisonSelection.add(number);
-          updateComparisonSelection();
-          if (liveComparison) applyComparisonSelection();
-          return;
-        }
-        if (comparison) {
-          const included = comparison.columns.find(column => column.states[0].group === number);
-          if (included) {
-            selectSurface(included.states[0].surface);
-            return;
-          }
-          stopLiveComparison();
-          showSingleSeries(number);
-          return;
-        }
-        if (liveComparison || comparisonSelection.size) stopLiveComparison();
-        series.value = option.value;
-        selectSeries();
-      };
+      button.onclick = event => pickSeries(number, event);
       row.append(button);
       studies.get(uid).rows.push(row);
     });
     const groupedPatients = patients.size > 1;
     seriesList.classList.toggle("has-patient-groups", groupedPatients);
-    showPatientDetails(instances.find(isGrayscaleImage) ?? instances[0]);
+    showPatientDetails((append && studyMetadata) || instances.find(isGrayscaleImage) || instances[0]);
     for (const patient of patients.values()) {
       if (groupedPatients) {
         const row = document.createElement("li");
@@ -1543,10 +2127,27 @@ function start() {
         const heading = document.createElement("li");
         fillSeriesStudyHeading(heading, item);
         seriesList.append(heading);
+        const shown = rows.filter(row => !row.hidden);
+        shown.forEach((row, index) => row.classList.toggle("is-last", index === shown.length - 1));
         seriesList.append(...rows);
       }
     }
+    const unshown = [...unshownImages.values()].filter(study => studyGroups.has(study)).length;
+    if (unshown) {
+      const note = document.createElement("li");
+      note.className = "series-unshown-note";
+      note.textContent = unshown + (unshown === 1 ? " image" : " images") +
+        " not shown (multiframe or unsupported format)";
+      seriesList.append(note);
+    }
     series.disabled = false;
+    if (append) {
+      series.value = previousSelection;
+      markSeries(previousSelection === "" ? null : Number(previousSelection));
+      updateComparisonSelection();
+      loadThumbnails(previews, ++thumbnailGeneration);
+      return;
+    }
     stopLiveComparison();
     const first = groups.findIndex(visibleSeries);
     const best = usesMprByDefault(groups[first]) ? groups.findIndex(items =>
@@ -1604,6 +2205,39 @@ function start() {
     if (liveComparison) applyComparisonSelection();
   }
 
+  function pickSeries(number, event) {
+    if (event.shiftKey) {
+      selectSeriesRange(number, event);
+      return;
+    }
+    seriesRangeAnchor = displayedSeriesKey(groups[number][0]);
+    if (event.ctrlKey || event.metaKey) {
+      const activeGroup = Number(series.value);
+      if (!liveComparison && !comparisonSelection.size && number !== activeGroup &&
+          series.value !== "" && visibleSeries(groups[activeGroup])) {
+        comparisonSelection.add(activeGroup);
+      }
+      if (comparisonSelection.has(number)) comparisonSelection.delete(number);
+      else if (comparisonSelection.size < gridSurfaces.length) comparisonSelection.add(number);
+      updateComparisonSelection();
+      if (liveComparison) applyComparisonSelection();
+      return;
+    }
+    if (comparison) {
+      const included = comparison.columns.find(column => column.states[0].group === number);
+      if (included) {
+        selectSurface(included.states[0].surface);
+        return;
+      }
+      stopLiveComparison();
+      showSingleSeries(number);
+      return;
+    }
+    if (liveComparison || comparisonSelection.size) stopLiveComparison();
+    series.value = String(number);
+    selectSeries();
+  }
+
   function patientIdentity(item) {
     const identity = [value(item, "00100020"), name(item), value(item, "00100030"), value(item, "00100040")]
       .map(part => String(part).trim().toUpperCase());
@@ -1613,6 +2247,11 @@ function start() {
 
   function showPatientDetails(item) {
     studyMetadata = item;
+    const study = value(item, "0020000D");
+    otherStudies?.show(String(value(item, "00100020") || ""),
+      [study, ...groups.map(items => value(items[0], "0020000D"))],
+      [value(item, "00080060"), ...groups.filter(items => value(items[0], "0020000D") === study)
+        .map(items => value(items[0], "00080060"))]);
     byId("study-empty").hidden = true;
     const summary = byId("patient-summary");
     summary.hidden = seriesList.classList.contains("has-patient-groups");
@@ -1630,8 +2269,6 @@ function start() {
       ["Study", value(item, "00081030")],
     ];
     summary.querySelector("h2").textContent = name(item) || "Patient name unavailable";
-    summary.querySelector(".study-caption").textContent = [formatDate(value(item, "00080020")), value(item, "00081030")]
-      .filter(Boolean).join(" · ");
     const list = summary.querySelector("dl");
     list.replaceChildren();
     for (const [label, text] of details) {
@@ -1646,22 +2283,104 @@ function start() {
     }
   }
 
+  const sourceImageRanksCache = new WeakMap();
+
+  function sourceImageRanks(items) {
+    if (sourceImageRanksCache.has(items)) return sourceImageRanksCache.get(items);
+    const instances = items.map(item => {
+      const raw = String(value(item, "00200013")).trim();
+      return /^[+-]?\d+$/.test(raw) ? Number(raw) : NaN;
+    });
+    let ranks;
+    if (instances.length && instances.every(Number.isSafeInteger) && new Set(instances).size === instances.length) {
+      const sorted = instances.map((instance, index) => ({ instance, index }))
+        .sort((a, b) => a.instance - b.instance);
+      ranks = [];
+      sorted.forEach(({ index }, rank) => { ranks[index] = rank + 1; });
+    }
+    sourceImageRanksCache.set(items, ranks);
+    return ranks;
+  }
+
+  function sourceSliceLabel(items, position) {
+    const item = items[position];
+    const study = value(item, "0020000D");
+    const seriesNumber = value(item, "00200011");
+    const instance = value(item, "00200013");
+    const reference = seriesNumber === "" ? [] : ["S" + seriesNumber];
+    if (pacsLoadingStudies.has(study) && !seriesListed(items)) {
+      if (instance !== "") reference.push("Instance " + instance);
+      reference.push(items.length - (seriesAwaited.get(value(item, "0020000E")) ?? 0) + " received");
+    } else {
+      const rank = sourceImageRanks(items)?.[position];
+      reference.push((rank ? "Slice " + rank : "Stack slice " + (position + 1)) + " / " + items.length);
+      if (instance !== "" && Number(instance) !== rank) reference.push("Instance " + instance);
+    }
+    return reference.join(" · ");
+  }
+
   function initialStackIndex(items, center = false) {
-    return center || value(items[0] ?? {}, "00080060") === "MR" ? Math.floor(items.length / 2) : 0;
+    const first = items[0] ?? {};
+    const study = value(first, "0020000D");
+    if (isJoinedSeries(items)) return 0;
+    if (reversePacsStudies.has(study)) return items.length - 1;
+    if (value(first, "00080060") === "CT" && isCranialSeries(first) && axialPositionOrder(items)) {
+      return items.length - 1;
+    }
+    if (pacsLoadingStudies.has(study)) return 0;
+    return center || value(first, "00080060") === "MR" ? Math.floor(items.length / 2) : 0;
+  }
+
+  function rememberPlace(item) {
+    const key = displayedSeriesKey(item);
+    seriesPlaces.set(key, { ...seriesPlaces.get(key), sop: value(item, "00080018") });
+    lastViewedItem = item;
+  }
+
+  function rememberedIndex(items) {
+    const place = seriesPlaces.get(displayedSeriesKey(items[0]));
+    return place ? items.findIndex(item => value(item, "00080018") === place.sop) : -1;
+  }
+
+  // A series opens where it was left. The first time, it opens at the level of the image it replaces.
+  function openingIndex(items, fallback, from = lastViewedItem) {
+    const left = rememberedIndex(items);
+    if (left >= 0) return left;
+    return (isJoinedSeries(items) ? undefined : matchingSliceIndex(items, from)) ?? fallback;
   }
 
   function usesMprByDefault(items) {
-    return preferences.layout === "auto" && value(items?.[0] ?? {}, "00080060") === "CT";
+    // Building the MPR volume costs hundreds of MB, so smaller PCs wait until it is chosen.
+    // An 8 GB PC reports a little under 8 GiB, so the line sits at 6.
+    const small = desktopMemory && (installedBytes ? installedBytes < 6 * 1024 * mib : (navigator.deviceMemory ?? 8) <= 4);
+    return !small && preferences.layout === "auto" && value(items?.[0] ?? {}, "00080060") === "CT";
   }
 
-  function selectSeries(saved) {
+  function extendReceivingStack(group) {
+    if (volume || volumeLoading || previewVolume || mprCuts) return false;
+    const { items, geometry } = orderSeries(group);
+    const position = items.indexOf(stackItems[index]);
+    if (position < 0) return false;
+    const imageIds = new Map(stackItems.map((item, i) => [item, stack[i]]));
+    stack.length = 0;
+    for (const item of items) stack.push(imageIds.get(item) ?? openImage(item).id);
+    index = position;
+    stackItems = items;
+    currentGeometry = geometry;
+    if (crosshair) crosshair.z = index;
+    updateControls(!!core.getImage(activeSurface));
+    if (desktopMemory) queueAdjacentPrefetch();
+    return true;
+  }
+
+  function selectSeries(saved, refreshingTransfer = false) {
     if (series.value === "" || !groups[Number(series.value)]) return;
     if (gridLayout) {
       const state = gridPanes.get(activeSurface.id) ?? gridPanes.get("grid1");
       assignGridSeries(state, Number(series.value));
       return;
     }
-    resetMpr();
+    const keepLoadingPanes = refreshingTransfer && pacsMprPlaceholder;
     const groupItems = groups[Number(series.value)];
     selectedSeriesWindow = seriesDicomWindow(groupItems);
     preferMpr = manualSingleLayout ?? usesMprByDefault(groupItems);
@@ -1670,29 +2389,62 @@ function start() {
     const { items, geometry } = retained
       ? { items: retained.geometry.items, geometry: retained.geometry }
       : orderSeries(groupItems);
+    resetMprState();
+    seriesLayoutPending = true;
     if (value(studyMetadata ?? {}, "0020000D") !== value(items[0], "0020000D")) showPatientDetails(items[0]);
     currentGeometry = geometry;
     markSeries(Number(series.value));
     localUrls.forEach((url) => URL.revokeObjectURL(url));
     localUrls = [];
     stackItems = items;
+    if (keptSlices && keptSlices.key !== displayedSeriesKey(items[0])) keptSlices = undefined;
+    if (pacsLoadingStudies.has(value(items[0], "0020000D")) && !saved) {
+      stackScrollDirection = reversePacsStudies.has(value(items[0], "0020000D")) || isCranialSeries(items[0]) ? -1 : 1;
+    }
     stack = items.map(item => {
+      if (desktopMemory) return desktopImageId(item);
       const warmed = warmedSeriesImages.get(item);
       if (warmed) return warmed.id;
       const resource = openImage(item);
       if (resource.url) localUrls.push(resource.url);
       return resource.id;
     });
-    restoredPlanes = saved?.views;
+    restoredPlanes = saved?.views ?? seriesPlaces.get(displayedSeriesKey(items[0]))?.planes;
     const firstImage = show(savedIndex(restoredPlanes?.axial, items, items.length,
-      initialStackIndex(items, preferMpr && currentGeometry)), false, restoredPlanes?.axial);
-    if (preferMpr) prepareMpr();
+      openingIndex(items, initialStackIndex(items, preferMpr && currentGeometry))), false, restoredPlanes?.axial);
+    const selection = generation;
+    void firstImage.then(async displayed => {
+      if (selection !== generation) return;
+      if (displayed) {
+        if (preferMpr) prepareMpr(keepLoadingPanes);
+      } else {
+        await recoverOriginalStack();
+      }
+    });
     return firstImage;
   }
 
+  async function recoverOriginalStack() {
+    const requested = index;
+    for (const position of [requested - 1, requested + 1, requested - 2, requested + 2]) {
+      if (position < 0 || position >= stack.length) continue;
+      const pending = show(position, false);
+      const ticket = generation;
+      const displayed = await pending;
+      if (ticket !== generation) return;
+      if (displayed) {
+        const instance = value(stackItems[position], "00200013");
+        imageStatus.textContent = instance ? `Could not decode the requested image. Showing DICOM instance ${instance}.`
+          : "Could not decode the requested image. Showing a nearby image.";
+        return;
+      }
+    }
+    imageStatus.textContent = "Could not decode the opening slice or its neighbors. Scroll to another slice or select another series.";
+  }
+
   function markSeries(group) {
-    [...seriesList.querySelectorAll("button")].forEach((button, i) => {
-      button.setAttribute("aria-pressed", i === group);
+    seriesSidebar.querySelectorAll("[data-series-group]").forEach(button => {
+      button.setAttribute("aria-pressed", Number(button.dataset.seriesGroup) === group);
     });
   }
 
@@ -1703,6 +2455,7 @@ function start() {
     else loadingPanes.delete(state);
     if (wasLoading !== Boolean(message)) updateLoadingPanel();
     if (!message) {
+      firstImagePanes.delete(state);
       indicator.hidden = true;
       return;
     }
@@ -1719,7 +2472,11 @@ function start() {
   function clearGrid() {
     setExpandedPane(null);
     closeGridViewMenu();
-    comparison?.columns.forEach(column => { column.revision++; clearTimeout(column.timer); });
+    comparison?.columns.forEach(column => {
+      column.revision++;
+      clearTimeout(column.timer);
+      cancelAnimationFrame(column.renderFrame);
+    });
     comparison = null;
     autoAlign.disabled = true;
     stopAutoAlignment();
@@ -1821,10 +2578,11 @@ function start() {
     return center;
   }
 
-  function assignComparisonSeries(column, group, retained, saved) {
+  function assignComparisonSeries(column, group, retained, saved, keepImage = false) {
     if (!groups[group]) return;
     column.revision++;
     clearTimeout(column.timer);
+    cancelAnimationFrame(column.renderFrame);
     column.volume = retained?.volume ?? null;
     column.reservedBytes = retained?.reservedBytes ?? 0;
     column.previewVolume = null;
@@ -1835,6 +2593,8 @@ function start() {
     const items = geometry?.items || orderSeries(groups[group]).items;
     column.axialWindow = seriesDicomWindow(items);
     column.frame = value(items[0], "00200052");
+    const [previous] = column.states;
+    const from = (previous.view === "axial" && previous.items[previous.index]) || lastViewedItem;
     for (const state of column.states) {
       state.revision++;
       cancelAnimationFrame(state.wheelFrame);
@@ -1852,12 +2612,15 @@ function start() {
       if (retained) state.view = retained.view;
       state.cutIndex = null;
       state.restoredView = saved?.views[state.view];
-      state.index = savedIndex(saved?.views[state.view], items, gridLength(state), retained?.index ?? comparisonStartIndex(state));
+      state.index = savedIndex(saved?.views[state.view], items, gridLength(state), retained?.index ??
+        (state.view === "axial" ? openingIndex(items, comparisonStartIndex(state), from) : comparisonStartIndex(state)));
       const surface = state.surface;
       surface.closest(".pane").hidden = state !== column.states[0] && !geometry;
-      core.disable(surface);
-      core.enable(surface);
-      surface.classList.remove("has-image");
+      if (!keepImage || state !== column.states[0]) {
+        core.disable(surface);
+        core.enable(surface);
+        surface.classList.remove("has-image");
+      }
       if (state.view === "axial" || geometry) updateGridLabel(state);
       else surface.closest(".pane").querySelector(".plane-label").textContent = "";
       if (surface === activeSurface) { series.value = group; markSeries(group); }
@@ -1882,24 +2645,31 @@ function start() {
   }
 
   async function prepareComparisonVolume(column) {
+    if (desktopMemory && !effectiveProfile) {
+      const revision = column.revision;
+      await refreshCacheBudget();
+      if (!comparison?.columns.includes(column) || revision !== column.revision) return;
+    }
     const axial = column.states[0];
     const geometry = axial.geometry;
     const axialOnly = comparison.columns.length >= 3;
     const poolMiB = (navigator.deviceMemory ?? 4) >= 8 ? 768 : 384;
-    const pool = poolMiB * 1024 * 1024;
+    const pool = comparisonBudget || poolMiB * mib;
     const reserved = comparison.columns.reduce((sum, entry) => sum + (entry.reservedBytes ?? 0), 0);
-    const budget = axialOnly ? Math.min(Math.floor(pool / comparison.columns.length), pool - reserved) : 384 * 1024 * 1024;
+    const budget = axialOnly || comparisonBudget
+      ? Math.max(0, Math.min(Math.floor(pool / comparison.columns.length), pool - reserved))
+      : 384 * mib;
     const bits = Number(value(axial.items[0], "00280100")) || 16;
-    const estimatedBytes = geometry.rows * geometry.cols * axial.items.length * Math.max(2, Math.ceil(bits / 8));
-    if (estimatedBytes > budget) {
+    const fullBytes = geometry.rows * geometry.cols * axial.items.length * Math.max(2, Math.ceil(bits / 8));
+    if (fullBytes > budget) {
       scheduleComparisonCuts(column, 0);
       return;
     }
     const revision = column.revision;
     const current = () => comparison?.columns.includes(column) && column.revision === revision;
     const loadingPanes = axialOnly ? column.states : column.states.slice(1);
-    const resources = axial.items.map(openImage);
-    column.reservedBytes = estimatedBytes;
+    const resources = axial.items.map(item => desktopMemory ? { id: desktopImageId(item) } : openImage(item));
+    column.reservedBytes = fullBytes;
     column.building = true;
     const progress = (count, total, preview) => {
       if (axialOnly && preview) column.previewVolume = preview;
@@ -1907,10 +2677,18 @@ function start() {
         axialOnly ? "Caching axial slices…" : "Preparing MPR…", count, total));
     };
     progress(0, resources.length);
+    const load = id => {
+      const cached = core.imageCache.getImageLoadObject(id);
+      return cached ? { promise: cached.promise } : loadSliceImage(id);
+    };
+    async function waitForScroll() {
+      while (current() && performance.now() - lastSliceRequest < 100) await new Promise(resolve => setTimeout(resolve, 40));
+    }
     try {
-      const ready = await readMprVolume(loader.wadouri.loadImage, geometry, resources.map(resource => resource.id),
-        current, progress, budget);
-      if (current()) column.volume = ready;
+      const ready = await readMprVolume(load, geometry, resources.map(resource => resource.id),
+        current, progress, budget, axialOnly ? 1 : Math.max(1, Math.floor((mprConcurrency - 1) / comparison.columns.length)),
+        desktopMemory ? waitForScroll : undefined);
+      if (current() && ready) column.volume = ready;
     } catch {
       // Large or unsupported stacks can still use the individual-cut renderer.
     } finally {
@@ -1933,6 +2711,7 @@ function start() {
   function scheduleComparisonCuts(column, delay = 100) {
     if (column.building) return;
     clearTimeout(column.timer);
+    cancelAnimationFrame(column.renderFrame);
     const revision = ++column.revision;
     const axial = column.states[0];
     let requested = column.states.filter(state => state.view !== "axial" &&
@@ -1942,7 +2721,7 @@ function start() {
     const displayCut = (state, index, image) => {
       const settings = comparisonSliceViewport(state.surface, image);
       state.cutIndex = index;
-      core.displayImage(state.surface, image, settings);
+      presentImage(state.surface, image, settings);
       if (!settings) core.reset(state.surface);
       restoreViewport(state.surface, state.restoredView);
       state.restoredView = undefined;
@@ -1952,18 +2731,25 @@ function start() {
       if (state.view !== "axial") setGridLoading(state);
     }
     if (!requested.length || !axial.geometry) return;
-    if (column.volume) {
-      column.timer = setTimeout(() => {
+    const resident = column.volume;
+    if (resident) {
+      column.renderFrame = requestAnimationFrame(() => {
         if (!current()) return;
-        for (const { state, plane, index } of requested) displayCut(state, index, mprImage(column.volume, plane, index));
+        for (const { state, plane, index } of requested) {
+          const mode = state.projectionMode ?? "slice";
+          const slab = comparisonSlab(state, column);
+          displayCut(state, index, slab ? mprSlabImage(resident, plane, index, mode, slab) : mprImage(resident, plane, index));
+        }
         refreshComparisonDisplay();
-      }, 0);
+      });
       return;
     }
     const key = ({ plane, index }) => plane + ":" + index;
     requested = requested.filter(cut => {
       const cached = column.cuts.get(key(cut));
       if (!cached) return true;
+      column.cuts.delete(key(cut));
+      column.cuts.set(key(cut), cached);
       displayCut(cut.state, cut.index, cached);
       refreshComparisonDisplay();
       return false;
@@ -1972,7 +2758,8 @@ function start() {
     // Extract nearby cuts in the same pass through the source stack.
     const batch = new Map();
     for (const cut of requested) {
-      for (let offset = -6; offset <= 6; offset++) {
+      const radius = Math.min(6, effectiveProfile?.lookahead ?? 6);
+      for (let offset = -radius; offset <= radius; offset++) {
         const index = cut.index + offset;
         if (index < 0 || index >= gridLength(cut.state)) continue;
         const neighbor = { plane: cut.plane, index };
@@ -1985,7 +2772,7 @@ function start() {
       if (!current()) return;
       const resources = axial.items.map(openImage);
       try {
-        const cuts = await readComparisonCuts(loader.wadouri.loadImage, axial.geometry, resources.map(item => item.id),
+        const cuts = await readComparisonCuts(loadSliceImage, axial.geometry, resources.map(item => item.id),
           [...batch.values()], current, (done, total) => waiting.forEach(({ state }) =>
             setGridLoading(state, "Preparing reformat…", done, total)));
         if (!cuts || !current()) return;
@@ -2026,11 +2813,19 @@ function start() {
     alignmentStatus.textContent = "";
   }
 
+  function regionDescription(item) {
+    return ["00180015", "00081030", "0008103E", "00181030"].map(tag => value(item, tag)).join(" ");
+  }
+
+  function isCranialSeries(item) {
+    return /\b(head|brain|cranial|cranium|skull)\b/i.test(regionDescription(item));
+  }
+
   function registrationRegions(state) {
     if (!state.geometry) return [];
     const item = state.items[0];
-    const description = ["00180015", "00081030", "0008103E", "00181030"].map(tag => value(item, tag)).join(" ");
-    if (/\b(head|brain|cranial|cranium|skull)\b/i.test(description)) return ["head"];
+    if (isCranialSeries(item)) return ["head"];
+    const description = regionDescription(item);
     return [
       ["chest", /\b(chest|thorax|thoracic|lung|chestabdomen|chestabdomenpelvis|cap)\b/i],
       ["abdomen", /\b(abd|abdomen|abdominal|lumbar|abdomenpelvis|chestabdomen|chestabdomenpelvis|cap)\b/i],
@@ -2066,7 +2861,7 @@ function start() {
     for (let z = 0; z < nz; z++) {
       if (!current()) return null;
       const resource = openImage(state.items[lower[2] + z * steps[2]]);
-      const load = loader.wadouri.loadImage(resource.id);
+      const load = loadSliceImage(resource.id);
       try {
         const image = await load.promise;
         if (!current()) return null;
@@ -2306,6 +3101,7 @@ function start() {
         target.index = next;
         scheduleComparisonCuts(column);
       }
+      refreshComparisonDisplay(column, target);
     }
   }
 
@@ -2323,7 +3119,7 @@ function start() {
       synced: syncScroll.getAttribute("aria-pressed") === "true" });
     if (column.oblique) {
       const spacing = Math.abs(planeCoordinate(state)[1]);
-      moveComparisonOblique(column, column.oblique.views[state.view].n.map(value => value * spacing * delta));
+      moveComparisonOblique(column, column.oblique.views[state.view].n.map(value => value * spacing * delta), false, true);
       return;
     }
     const previous = state.index;
@@ -2337,26 +3133,29 @@ function start() {
       scheduleComparisonCuts(column);
       syncComparison(state, position - previous);
     }
-    refreshComparisonDisplay(true);
+    refreshComparisonDisplay(column, state);
   }
 
   let comparisonDisplayFrame = 0;
-  let comparisonGuidesDirty = false;
+  const comparisonGuidesDirty = new Set();
 
-  function refreshComparisonDisplay(guides = false) {
-    comparisonGuidesDirty ||= guides;
+  function refreshComparisonDisplay(column, scrolled) {
+    if (column && crosshairEnabled) {
+      for (const state of column.states) {
+        if (state !== scrolled || state.view !== "axial") comparisonGuidesDirty.add(state);
+      }
+    }
     if (comparisonDisplayFrame) return;
     comparisonDisplayFrame = requestAnimationFrame(() => {
       comparisonDisplayFrame = 0;
-      const redraw = comparisonGuidesDirty;
-      comparisonGuidesDirty = false;
-      if (!comparison) return;
-      updateControls(!!core.getImage(activeSurface));
-      if (redraw && comparison.columns.length === 2) for (const group of comparison.columns) {
-        for (const state of group.states) {
-          if (state.surface.classList.contains("has-image")) drawMeasurements(state.surface);
+      if (comparison) {
+        updateControls(!!core.getImage(activeSurface));
+        if (comparison.columns.length === 2) for (const state of comparisonGuidesDirty) {
+          if (comparison.byPane.has(state) && !state.surface.closest(".pane").hidden &&
+              state.surface.classList.contains("has-image")) drawMeasurements(state.surface);
         }
       }
+      comparisonGuidesDirty.clear();
     });
   }
 
@@ -2391,18 +3190,31 @@ function start() {
       y: view.y + mprDot(axis, view.v) / view.sy }];
   }
 
-  function renderComparisonOblique(column, preview = false) {
+  function renderComparisonOblique(column, preview = false, changedPlanes) {
+    if (column.obliqueScroll) {
+      cancelAnimationFrame(column.obliqueScroll.id);
+      column.obliqueScroll = undefined;
+    }
     const revision = ++obliqueRevision;
     for (const state of column.states) {
       if (state.surface.closest(".pane").hidden) continue;
-      const image = obliqueMprImage(column.volume, column.oblique, state.view, revision, preview);
-      const settings = comparisonSliceViewport(state.surface, image);
-      if (settings) {
-        const ratio = (image.previewGeometry?.factor ?? 1) / (core.getImage(state.surface).previewGeometry?.factor ?? 1);
-        settings.translation.x /= ratio;
-        settings.translation.y /= ratio;
+      if (changedPlanes && !changedPlanes.has(state.view) && !core.getImage(state.surface)?.fromChip &&
+          !pendingDraws.has(state.surface)) {
+        drawMeasurements(state.surface);
+        continue;
       }
-      core.displayImage(state.surface, image, settings);
+      const { oblique: frame, volume: source } = column;
+      const view = state.view;
+      drawRotated(state.surface, {
+        plan: still => mprThreads.plan(source, frame, view, revision, preview && !still,
+          state.projectionMode ?? "slice", comparisonSlab(state, column)),
+        current: () => column.oblique === frame && column.volume === source && state.view === view &&
+          !!comparison?.columns.includes(column),
+        show: image => {
+          presentImage(state.surface, image, comparisonSliceViewport(state.surface, image));
+          drawMeasurements(state.surface);
+        },
+      });
       drawMeasurements(state.surface);
     }
     updateViewportOverlays();
@@ -2418,18 +3230,68 @@ function start() {
     scheduleComparisonCuts(column, 0);
   }
 
-  function moveComparisonOblique(column, delta, preview = false) {
+  function moveComparisonOblique(column, delta, preview = false, scrolling = false) {
     const frame = column.oblique;
     const { cols, rows, spacing, dz } = column.volume.geometry;
     const limits = [(cols - 1) * spacing[1], (rows - 1) * spacing[0], (column.volume.depth - 1) * dz];
     const next = frame.pivot.map((value, i) => Math.max(0, Math.min(limits[i], value + delta[i])));
     const shift = next.map((value, i) => value - frame.pivot[i]);
+    if (scrolling && Math.hypot(...shift) < .001) return;
     frame.pivot = next;
     for (const view of Object.values(frame.views)) {
       view.x += mprDot(shift, view.h) / view.sx;
       view.y += mprDot(shift, view.v) / view.sy;
     }
-    renderComparisonOblique(column, preview);
+    if (!scrolling) {
+      renderComparisonOblique(column, preview);
+      return;
+    }
+    if (!column.obliqueScroll) {
+      const planes = new Set();
+      const id = requestAnimationFrame(() => {
+        column.obliqueScroll = undefined;
+        if (column.oblique === frame && comparison?.columns.includes(column)) {
+          renderComparisonOblique(column, false, planes);
+        }
+      });
+      column.obliqueScroll = { id, planes };
+    }
+    for (const [plane, view] of Object.entries(frame.views)) {
+      if (Math.abs(mprDot(shift, view.n)) > 1e-6) column.obliqueScroll.planes.add(plane);
+    }
+  }
+
+  function paneSize(surface) {
+    return paneSizes.get(surface) ?? { width: surface.clientWidth, height: surface.clientHeight };
+  }
+
+  // Where short crosshair lines start and end, in screen pixels from the center.
+  function shortCrosshairSpan(surface) {
+    const { width, height } = paneSize(surface);
+    const end = Math.min(90, Math.min(width, height) * .36);
+    return { start: end * .45, end };
+  }
+
+  // What dragging a crosshair line does at this distance from the center. Short lines are only held where they show.
+  function crosshairLineAction(surface, distance, altKey) {
+    if (!preferences.shortCrosshair) return altKey || distance >= 59 ? "rotate" : "move";
+    const { start, end } = shortCrosshairSpan(surface);
+    if (distance < start - 4 || distance > end + 8) return null;
+    return altKey || distance >= end - 12 ? "rotate" : "move";
+  }
+
+  function drawShortCrosshairLine(context, surface, { x, y }, [dx, dy], handles) {
+    const { start, end } = shortCrosshairSpan(surface);
+    for (const sign of [-1, 1]) {
+      context.beginPath();
+      context.moveTo(x + sign * dx * start, y + sign * dy * start);
+      context.lineTo(x + sign * dx * end, y + sign * dy * end);
+      context.stroke();
+      if (!handles) continue;
+      context.beginPath();
+      context.arc(x + sign * dx * end, y + sign * dy * end, 2.5, 0, 2 * Math.PI);
+      context.fill();
+    }
   }
 
   function hitComparisonGuide(event, surface) {
@@ -2460,8 +3322,11 @@ function start() {
         nearest = guide;
       }
     }
-    if (nearest && column.volume && center &&
-        (event.altKey || Math.hypot(center.x - pointer.x, center.y - pointer.y) >= 59)) return "rotate";
+    if (nearest && center) {
+      const action = crosshairLineAction(surface, Math.hypot(center.x - pointer.x, center.y - pointer.y), event.altKey);
+      if (!action) return;
+      if (column.volume && action === "rotate") return "rotate";
+    }
     return nearest && [nearest];
   }
 
@@ -2532,6 +3397,10 @@ function start() {
       const scale = reach / (Math.hypot(next.x - first.x, next.y - first.y) || 1);
       const dx = (next.x - first.x) * scale, dy = (next.y - first.y) * scale;
       context.strokeStyle = context.fillStyle = colors[guide.peer.view];
+      if (preferences.shortCrosshair && center) {
+        drawShortCrosshairLine(context, surface, center, [dx / reach, dy / reach], column.volume);
+        continue;
+      }
       context.beginPath();
       context.moveTo(first.x - dx, first.y - dy);
       context.lineTo(first.x + dx, first.y + dy);
@@ -2544,7 +3413,7 @@ function start() {
         }
       }
     }
-    if (center) {
+    if (center && !preferences.shortCrosshair) {
       context.strokeStyle = "#f4c662";
       context.beginPath();
       context.arc(center.x, center.y, 4, 0, 2 * Math.PI);
@@ -2571,39 +3440,44 @@ function start() {
     }));
   }
 
-  function assignGridSeries(state, group, forceAxial = false, saved) {
+  function assignGridSeries(state, group, forceAxial = false, saved, refresh = false) {
     const column = comparison?.byPane.get(state);
     if (column) {
       assignComparisonSeries(column, group);
       return;
     }
-    if (!groups[group] || (state.group === group && (!forceAxial || state.view === "axial"))) return;
+    if (!groups[group] || (!refresh && state.group === group && (!forceAxial || state.view === "axial"))) return;
     state.revision++;
     for (const url of state.urls.values()) URL.revokeObjectURL(url);
     state.urls.clear();
+    const from = (state.view === "axial" && state.items[state.index]) || lastViewedItem;
     state.group = group;
     state.view = "axial";
     state.geometry = ctGeometry(groups[group]);
     state.items = state.geometry?.items || orderSeries(groups[group]).items;
-    if (saved && state.geometry) state.view = saved.primary;
+    if (saved?.primary && state.geometry) state.view = saved.primary;
     state.restoredView = saved?.views[state.view];
-    state.index = savedIndex(saved?.views[state.view], state.items, gridLength(state), initialStackIndex(state.items));
+    state.index = savedIndex(saved?.views[state.view], state.items, gridLength(state),
+      openingIndex(state.items, initialStackIndex(state.items), from));
     updateGridLabel(state);
     if (state.surface === activeSurface) {
       series.value = String(group);
       markSeries(group);
     }
-    showGridSlice(state, state.index, false);
+    showGridSlice(state, state.index, refresh && Boolean(core.getImage(state.surface)));
   }
 
   async function showGridSlice(state, position, preserve = true) {
+    lastSliceRequest = performance.now();
     if (!state.items.length) return;
+    if (position !== state.index) state.scrollDirection = Math.sign(position - state.index);
     state.index = position;
-    if (!preserve && !loadingPanes.has(state)) setGridLoading(state, "Preparing first image…");
+    if (state.view === "axial") rememberPlace(state.items[position]);
+    if (!preserve) firstImagePanes.add(state);
     const column = comparison?.byPane.get(state);
     const regularAxialScroll = !column && state.view === "axial" && preserve;
-    if (regularAxialScroll || (column && state.view === "axial" && (!column.volume || comparison.columns.length >= 3))) {
-      const paced = Boolean(column && comparison.columns.length >= 3);
+    if (regularAxialScroll || (column && state.view === "axial")) {
+      const paced = Boolean(column && preserve);
       if (performanceLogging && state.pendingAxial) recordPerformance("slice-queue-replaced", { pane: state.surface.id });
       state.pendingAxial = { position, preserve, revision: paced || regularAxialScroll ? state.revision : ++state.revision, paced };
       if (state.loadingAxial) return;
@@ -2614,6 +3488,8 @@ function start() {
           state.pendingAxial = null;
           await renderGridSlice(state, request.position, request.preserve, request.revision, request.paced);
           if (request.paced && state.pendingAxial) {
+            // A burst can replace the next request without forcing the first slice to
+            // wait an additional animation frame after the wheel handler.
             await new Promise(resolve => requestAnimationFrame(resolve));
           }
         }
@@ -2627,6 +3503,7 @@ function start() {
   }
 
   function gridAxialImageId(state, position) {
+    if (desktopMemory) return desktopImageId(state.items[position]);
     const url = state.urls.get(position);
     if (url) return "wadouri:" + url;
     const resource = openImage(state.items[position]);
@@ -2641,7 +3518,7 @@ function start() {
     Object.assign(job, { position, direction });
     state.axialWarmup = job;
     if (job.running) return;
-    const capacity = Math.min(24, Math.floor(12 * 1024 * 1024 /
+    const capacity = Math.min(effectiveProfile ? effectiveProfile.lookahead * 2 : 24, Math.floor(12 * 1024 * 1024 /
       (image.rows * image.columns * (image.color ? 4 : 2))));
     const total = Math.min(capacity, state.items.length - 1);
     if (!total) { job.done = true; return; }
@@ -2703,19 +3580,21 @@ function start() {
     if (!paced) await new Promise(resolve => requestAnimationFrame(resolve));
     if (revision !== state.revision) return;
     const column = comparison?.byPane.get(state);
-    if (!core.getImage(state.surface) && !(paced && column?.building)) setGridLoading(state, "Loading image…");
+    if (!core.getImage(state.surface) && !(paced && column?.building)) firstImagePanes.add(state);
     try {
       let image;
       let cacheLookup;
       const started = profile ? performance.now() : 0;
       const comparisonVolume = state.view === "axial" ? column?.volume ??
         (column?.previewVolume?.slices[position] ? column.previewVolume : null) : null;
+      const slab = column?.volume && comparisonSlab(state, column);
       if (comparisonVolume) {
-        image = mprAxialImage(comparisonVolume, position, "compare:" + state.group + ":axial:" + position);
+        image = slab ? mprSlabImage(comparisonVolume, "axial", position, state.projectionMode, slab)
+          : mprAxialImage(comparisonVolume, position, "compare:" + state.group + ":axial:" + position);
       } else if (state.view === "axial") {
         const imageId = gridAxialImageId(state, position);
         if (profile) cacheLookup = Boolean(core.imageCache.getImageLoadObject(imageId));
-        image = await core.loadAndCacheImage(imageId);
+        image = await measuredSliceLoad(imageId, "visible");
       } else {
         const ready = await getGridVolume(state, revision);
         if (!ready || revision !== state.revision) return;
@@ -2726,7 +3605,8 @@ function start() {
         source: comparisonVolume ? "volume" : cacheLookup === undefined ? "reformat" : cacheLookup ? "cache" : "decode",
         frameWaitMs: ms(started - scheduled), loadMs: ms(decoded - started), superseded: revision !== state.revision });
       if (revision !== state.revision) return;
-      if (column && state.view === "axial") {
+      if (paced && state.pendingAxial && performance.now() - (state.lastAxialPaint ?? -Infinity) < 32) return;
+      if (column && state.view === "axial" && !slab) {
         const item = state.items[position];
         image = applyCtRescale(image, item);
         if (missingCtRescale(item) && !image.modalityLUT) {
@@ -2752,7 +3632,11 @@ function start() {
         settings.voiLUT = initial.voiLUT;
         settings.modalityLUT = initial.modalityLUT;
       }
-      core.displayImage(state.surface, image, settings);
+      presentImage(state.surface, image, settings);
+      if (state.view === "axial") {
+        state.lastAxialPaint = performance.now();
+        if (state.surface === activeSurface && !comparisonVolume) queueAdjacentPrefetch();
+      }
       if (!settings) core.reset(state.surface);
       restoreViewport(state.surface, state.restoredView);
       state.restoredView = undefined;
@@ -2788,6 +3672,7 @@ function start() {
     const pane = state.surface.closest(".pane");
     pane.querySelector(".plane-label").textContent = title + " · " + plane;
     const button = pane.querySelector(".pane-view");
+    button.hidden = !hasViewChoices(state.surface);
     button.textContent = plane;
     button.setAttribute("aria-label", "View: " + plane);
   }
@@ -2818,13 +3703,13 @@ function start() {
     request.promise = (async () => {
       setGridLoading(state, "Preparing reformat…", 0, resources.length);
       try {
-        const data = await readMprVolume(loader.wadouri.loadImage, state.geometry, resources.map(resource => resource.id),
+        const data = await readMprVolume(loadSliceImage, state.geometry, resources.map(resource => resource.id),
           current, (count, total) => {
             request.count = count;
             for (const [pane, pending] of request.panes) {
               if (pane.revision === pending) setGridLoading(pane, "Preparing reformat…", count, total);
             }
-          });
+          }, desktopMemory ? comparisonBudget : Math.min(volumeBudget, 768 * mib), mprConcurrency);
         if (current() && data) gridVolume = { group, data };
         return current() ? data : null;
       } finally {
@@ -2905,10 +3790,20 @@ function start() {
     return state?.view ?? surface.closest(".pane").dataset.plane;
   }
 
+  // Planes and projections only make sense for CT and MR.
+  function hasViewChoices(surface) {
+    const items = gridPanes.get(surface.id)?.items ?? stackItems;
+    return ["CT", "MR"].includes(value(items[0] ?? {}, "00080060"));
+  }
+
   function updateOrientationChoices(menu, surface) {
     const state = gridPanes.get(surface.id);
+    const available = hasViewChoices(surface);
+    const separator = menu.querySelector("[data-view]").previousElementSibling;
+    if (separator) separator.hidden = !available;
     for (const button of menu.querySelectorAll("[data-view]")) {
-      button.disabled = button.dataset.view !== "axial" && !(state ? state.geometry : volume);
+      button.hidden = !available;
+      button.disabled = !available || button.dataset.view !== "axial" && !(state ? state.geometry : volume || mprCuts);
       button.setAttribute("aria-pressed", button.dataset.view === paneView(surface));
     }
   }
@@ -2979,12 +3874,214 @@ function start() {
   });
 
   function openImage(item) {
+    if (item.archiveRead) {
+      let id = archiveIds.get(item);
+      if (!id) {
+        id = "pacsman-zip:" + crypto.randomUUID();
+        archiveIds.set(item, id);
+        archivedItems.set(id, new WeakRef(item));
+        releaseArchiveId.register(item, id);
+      }
+      return { id };
+    }
     if (item.blob) {
       const url = URL.createObjectURL(item.blob);
       return { id: "wadouri:" + url, url };
     }
-    return { id: "wadouri:" + studyUrl(value(item, "0020000D"), cachedImageSources.get(item)) +
-      "/series/" + value(item, "0020000E") + "/instances/" + value(item, "00080018") + "/file" };
+    const url = studyUrl(value(item, "0020000D"), cachedImageSources.get(item)) +
+      "/series/" + value(item, "0020000E") + "/instances/" + value(item, "00080018") + "/file";
+    return { id: "wadouri:" + (window.pacsmanDesktop?.dicomUrl?.(url) || url) };
+  }
+
+  function desktopImageId(item) {
+    if (!item.blob) return openImage(item).id;
+    let url = desktopStackUrls.get(item);
+    if (!url) {
+      url = URL.createObjectURL(item.blob);
+      desktopStackUrls.set(item, url);
+    }
+    return "wadouri:" + url;
+  }
+
+  // Decode a slice at a time into the shared viewer cache. Foreground work can
+  // take over at the next slice without discarding the background cursor.
+  const seriesPreload = new WeakMap();
+  let preloadingSeries = false;
+  let backgroundDecode;
+  let preloadEpoch = 0;
+  let lastSliceRequest = 0;
+  let adjacentPrefetchTimer;
+  if (desktopMemory) setInterval(preloadSeries, 120);
+
+  function queueAdjacentPrefetch() {
+    if (!desktopMemory || !effectiveProfile) return;
+    clearTimeout(adjacentPrefetchTimer);
+    adjacentPrefetchTimer = setTimeout(preloadSeries, effectiveProfile.frameMs + 2);
+  }
+
+  async function preloadSeries() {
+    if (preloadingSeries || !appliedMemoryBudget || !groups.length || !effectiveProfile) return;
+    void keepReceivedSlices();
+    const activeGrid = gridPanes.get(activeSurface.id);
+    if (activeGrid && activeGrid.view !== "axial") return;
+    let activeItems = activeGrid?.items.length ? activeGrid.items : stackItems;
+    let activePosition = activeGrid?.index ?? index;
+    const activeNumber = activeGrid?.group ?? Number(series.value);
+    const activeGroup = groups[activeNumber];
+    const epoch = preloadEpoch;
+    const lastInput = lastSliceRequest;
+    const { lookahead, pressure } = effectiveProfile;
+    const mayWork = () => epoch === preloadEpoch && lastInput === lastSliceRequest && !document.hidden &&
+      !importing && !volumeRenderJob && !loadingPanes.size && !firstImagePending && !firstImagePanes.size &&
+      (mprReadPaused || (!runningMprJob && !mprCuts?.reading && !loading.size));
+    if (!mayWork() || performance.now() - lastInput < effectiveProfile.frameMs) return;
+    if (isJoinedSeries(activeGroup)) {
+      const slices = joinedSlices(activeNumber);
+      const current = slices.findIndex(slice => slice.group === activeNumber && slice.position === activePosition);
+      if (current >= 0) {
+        activeItems = slices.map(slice => slice.item);
+        activePosition = current;
+      }
+    }
+    preloadingSeries = true;
+    try {
+      const visible = activeGrid && comparison ? comparison.columns.flatMap(column =>
+        column.states.filter(state => state !== activeGrid && state.view === "axial" && state.items.length)
+          .map(state => ({ items: state.items, position: state.index, group: groups[state.group], direction: state.scrollDirection }))) : [];
+      const candidates = [{ items: comparison?.byPane.get(activeGrid)?.volume ? [] : activeItems, position: activePosition, group: activeGroup,
+        direction: activeGrid?.scrollDirection ?? stackScrollDirection, foreground: true }, ...visible];
+      if (!pressure && !pacsLoadingStudies.size && performance.now() - lastInput >= 300) {
+        const peer = groups.find(group => group !== activeGroup && group.length > 1 && visibleSeries(group) &&
+          !candidates.some(candidate => candidate.group === group) && !seriesPreload.get(group)?.warmed);
+        if (peer) {
+          const { items } = orderSeries(peer);
+          candidates.push({ items, position: openingIndex(items, initialStackIndex(items, usesMprByDefault(peer))), group: peer, inactive: true });
+        }
+      }
+      for (const { items, position, group, inactive, foreground, direction = -1 } of candidates) {
+        if (!group || items.length < 2 || completedVolumes.has(group)) continue;
+        const job = seriesPreload.get(group) ?? { cached: new Set() };
+        seriesPreload.set(group, job);
+        const window = foreground && pressure ? Math.min(2, lookahead) : inactive ? Math.min(3, lookahead) : lookahead;
+        for (let distance = 1; distance <= window; distance++) {
+          const ahead = position + distance * direction;
+          const targets = pressure && !inactive ? [ahead] : [ahead, position - distance * direction];
+          for (const target of targets) {
+            if (!mayWork()) return;
+            const item = items[target];
+            if (!item || keptSlices?.slices.has(item)) continue;
+            const { maximumSizeInBytes, cacheSizeInBytes } = core.imageCache.getCacheInfo();
+            const footprint = Number(value(item, "00280010")) * Number(value(item, "00280011")) * 4;
+            // The foreground window may cycle the LRU when it is full. Peer and
+            // inactive work still stops early so it cannot evict useful nearby slices.
+            if (!footprint || footprint > maximumSizeInBytes / 4 ||
+                (!foreground && cacheSizeInBytes + footprint > maximumSizeInBytes * (inactive ? .6 : .82))) break;
+            const id = desktopImageId(item);
+            if (core.imageCache.getImageLoadObject(id)) continue;
+            job.cached.add(id);
+            while (job.cached.size > 64) job.cached.delete(job.cached.values().next().value);
+            backgroundDecode = measuredSliceLoad(id, "prefetch");
+            try { await backgroundDecode; }
+            catch { job.cached.delete(id); }
+            finally { backgroundDecode = undefined; }
+          }
+        }
+        if (inactive) job.warmed = true;
+      }
+    } finally {
+      preloadingSeries = false;
+    }
+  }
+
+  // Slices of the series on screen, kept in memory while its study arrives from the PACS. Scrolling then
+  // does not read them from the gateway again, and MPR is built from them once the series is complete.
+  let keptSlices;
+  let keepingSlices = false;
+
+  function keptSliceImage(item, slice, imageId) {
+    const [row, column] = (item["00280030"]?.Value ?? []).map(Number);
+    return mprAxialImage({ slices: [slice], geometry: { rows: Number(value(item, "00280010")),
+      cols: Number(value(item, "00280011")), spacing: [row || 1, column || 1] } }, 0, imageId);
+  }
+
+  function receivingStack() {
+    return !gridLayout && stackItems.length > 1 && !isJoinedSeries(stackItems) && isGrayscaleImage(stackItems[0]) &&
+      pacsLoadingStudies.has(value(stackItems[0], "0020000D"));
+  }
+
+  // The missing slice that scrolling reaches first. The other direction counts as farther away.
+  function nextSliceToKeep() {
+    for (let distance = 0; distance < stackItems.length; distance++) {
+      for (const position of [index + distance * stackScrollDirection, index - Math.floor(distance / 3) * stackScrollDirection]) {
+        const item = stackItems[position];
+        if (item && !keptSlices.slices.has(item) && !keptSlices.failed.has(item)) return position;
+      }
+    }
+    return -1;
+  }
+
+  async function keepReceivedSlices() {
+    if (keepingSlices || !receivingStack()) return;
+    const key = displayedSeriesKey(stackItems[0]);
+    if (keptSlices?.key !== key) keptSlices = { key, slices: new Map(), failed: new Set(), bytes: 0 };
+    const kept = keptSlices;
+    keepingSlices = true;
+    try {
+      const mayWork = () => keptSlices === kept && receivingStack() && !document.hidden && !importing && !volumeRenderJob &&
+        !firstImagePending && !runningMprJob;
+      let lastYield = performance.now();
+      while (mayWork()) {
+        const position = nextSliceToKeep();
+        if (position < 0) return;
+        const item = stackItems[position];
+        const bytes = Number(value(item, "00280010")) * Number(value(item, "00280011")) * 2;
+        // The budget is what is still free, so it does not count the slices already kept.
+        if (bytes > comparisonBudget - 32 * mib || bytes > 32 * mib) return;
+        const id = stack[position];
+        const cached = core.imageCache.getImageLoadObject(id);
+        const load = cached ?? loadSliceImage(id);
+        try {
+          const slice = keepMprSlice(applyCtRescale(await load.promise, item), item);
+          if (keptSlices !== kept) return;
+          if (slice) {
+            kept.slices.set(item, slice);
+            kept.bytes += slice.pixels.byteLength;
+            comparisonBudget -= slice.pixels.byteLength;
+          } else kept.failed.add(item);
+        } catch {
+          kept.failed.add(item);
+        } finally {
+          if (!cached) load.decache?.();
+        }
+        if (performance.now() - lastYield >= 8) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          lastYield = performance.now();
+        }
+      }
+    } finally {
+      keepingSlices = false;
+    }
+  }
+
+  function releaseInactivePreloads(active) {
+    const displayed = new Set(core.getEnabledElements()
+      .filter(({ element }) => element.getClientRects().length)
+      .map(({ image }) => image?.imageId));
+    for (const group of groups) {
+      if (group === active) continue;
+      const preload = seriesPreload.get(group);
+      const ids = new Set(preload?.cached);
+      for (const item of group) {
+        const url = desktopStackUrls.get(item);
+        if (url) ids.add("wadouri:" + url);
+      }
+      for (const id of ids) {
+        if (!displayed.has(id) && core.imageCache.getImageLoadObject(id)) {
+          core.imageCache.removeImageLoadObject(id);
+        }
+      }
+      seriesPreload.delete(group);
+    }
   }
 
   function orderMrAxial(items) {
@@ -2997,9 +4094,34 @@ function start() {
       .sort((a, b) => a.z - b.z).map(({ item }) => item);
   }
 
+  // Patient-space Z increases toward the head. Axial navigation can use it
+  // even for stacks whose spacing or gantry tilt rules out regular MPR.
+  function axialPositionOrder(items) {
+    if (items.length < 2) return null;
+    const orientation = items[0]["00200037"]?.Value?.map(Number) ?? [];
+    if (orientation.length !== 6 || !orientation.every(Number.isFinite)) return null;
+    const [rx, ry, , cx, cy] = orientation;
+    if (Math.abs(rx * cy - ry * cx) < .5) return null;
+    const slices = [];
+    for (const item of items) {
+      const axes = item["00200037"]?.Value;
+      const position = item["00200032"]?.Value;
+      if (axes?.length !== 6 || !orientation.every((axis, i) => Math.abs(axis - Number(axes[i])) < .001) ||
+          position?.length !== 3 || !position.every(coordinate => coordinate != null &&
+            String(coordinate).trim() && Number.isFinite(Number(coordinate)))) {
+        return null;
+      }
+      slices.push({ item, z: Number(position[2]) });
+    }
+    slices.sort((a, b) => a.z - b.z);
+    return slices.every(({ z }, i) => i === 0 || z - slices[i - 1].z > .001)
+      ? slices.map(({ item }) => item) : null;
+  }
+
   function orderSeries(group) {
     const source = axialGeometry(group);
-    const items = source?.items ?? group.slice().sort((a, b) =>
+    const spatial = source?.items ?? (value(group[0], "00080060") === "CT" ? axialPositionOrder(group) : null);
+    const items = spatial ?? group.slice().sort((a, b) =>
       Number(value(a, "00200013")) - Number(value(b, "00200013")) ||
       value(a, "00080018").localeCompare(value(b, "00080018")));
     const geometry = source && group.every(item => value(item, "00080060") === "CT") ? source : null;
@@ -3017,7 +4139,7 @@ function start() {
   async function loadThumbnails(previews, ticket, activeGroup, firstImage) {
     // Reuse the existing thumbnail decode for a few starting slices. All retained
     // images still count toward Cornerstone's existing decoded-image cache limit.
-    const maxWarmSeries = 6;
+    const maxWarmSeries = desktopMemory ? 0 : 6;
     const warmGroups = new Set(activeGroup >= 0 ? previews.filter(({ items, group }) => {
       const pixels = Number(value(items[0], "00280010")) * Number(value(items[0], "00280011"));
       return group !== activeGroup && visibleSeries(items) && pixels > 0 && pixels <= 1024 * 1024;
@@ -3036,7 +4158,10 @@ function start() {
       if (warm) warmedSeriesImages.set(item, resource);
       try {
         const image = warm ? await core.loadAndCacheImage(resource.id) : await core.loadImage(resource.id);
-        if (ticket === thumbnailGeneration && !completed) paintThumbnail(canvas, image);
+        if (ticket === thumbnailGeneration && !completed) {
+          paintThumbnail(canvas, image);
+          canvas.dataset.ready = "";
+        }
       } catch {
         canvas.classList.add("thumbnail-unavailable");
       } finally {
@@ -3056,42 +4181,53 @@ function start() {
     updateWindowPresetLabel();
     const comparisonGuides = comparison?.columns.some(({ states }) =>
       states[0].geometry && states.some(state => state.view !== "axial"));
-    byId("crosshair").disabled = !displayed || (!volume && !comparisonGuides);
+    byId("crosshair").disabled = !displayed || (!volume && !mprCuts && !comparisonGuides);
     byId("delete-measurement").disabled = !measurements.size;
     updateViewportOverlays();
   }
 
   function updateViewportOverlays(onlyPlane) {
+    const setText = (element, text) => {
+      if (element.textContent !== text) element.textContent = text;
+    };
     const formatTime = (time) => /^\d{4}/.test(time) ? time.slice(0, 2) + ":" + time.slice(2, 4) : "";
     for (const { plane, patient, study, count } of overlay) {
       if (onlyPlane && plane !== onlyPlane) continue;
       const grid = gridPanes.get(plane);
       if (grid && grid.surface.closest(".pane").hidden) continue;
-      const position = grid ? grid.displayedAxial ?? grid.index : plane === "axial" ? index : positions[plane];
+      const imageId = !grid && plane === "axial" ? core.getImage(viewport)?.imageId : undefined;
+      const visibleAxial = imageId && (imageId === stack[index] ? index : stack.indexOf(imageId));
+      const position = grid ? grid.displayedAxial ?? grid.index
+        : plane === "axial" ? visibleAxial >= 0 ? visibleAxial : index : positions[plane];
       const length = grid ? gridLength(grid) : plane === "axial" ? stack.length : planeLength(plane);
-      const seriesItem = grid ? grid.items[grid.view === "axial" ? position : 0] : stackItems[index];
-      const metadata = grid ? seriesItem : studyMetadata;
+      const seriesItem = grid ? grid.items[grid.view === "axial" ? position : 0] : stackItems[plane === "axial" ? position : index];
+      const metadata = grid ? seriesItem ?? grid.items[0] : studyMetadata;
       const description = seriesItem && (value(seriesItem, "0008103E") || value(seriesItem, "00181030"));
-      count.textContent = (grid ? comparison?.byPane.get(grid)?.oblique : oblique) ? "Oblique"
-        : length ? "Slice " + (position + 1) + " / " + length : "";
-      if (grid && core.getImage(grid.surface)?.uncalibratedCt) count.textContent += " · Uncalibrated";
+      const comparisonColumn = comparison?.byPane.get(grid);
+      const originalAxial = (grid ? grid.view === "axial" : plane === "axial") &&
+        seriesItem && !(grid ? comparisonColumn?.volume && comparisonSlab(grid, comparisonColumn)
+          : thicknessFor(viewport).slab);
+      const sliceText = (grid ? comparisonColumn?.oblique : oblique) ? "Oblique"
+        : !length ? "" : originalAxial ? (grid || visibleAxial >= 0) ? sourceSliceLabel(grid?.items ?? stackItems, position) : ""
+        : "MPR slice " + (position + 1) + " / " + length;
+      setText(count, sliceText + (grid && core.getImage(grid.surface)?.uncalibratedCt ? " · Uncalibrated" : ""));
       if (!metadata) {
-        patient.textContent = "";
-        study.textContent = "";
+        setText(patient, "");
+        setText(study, "");
         continue;
       }
       const id = value(metadata, "00100020");
       const rawAge = String(value(metadata, "00101010"));
       const age = /^\d{3}Y$/i.test(rawAge) ? String(parseInt(rawAge, 10)) : rawAge;
       const demographics = [age, value(metadata, "00100040")].filter(Boolean).join("/");
-      patient.textContent = [name(metadata), id && "ID " + id, demographics].filter(Boolean).join("\n");
+      setText(patient, [name(metadata), id && "ID " + id, demographics].filter(Boolean).join("\n"));
       const dateTime = [formatDate(value(metadata, "00080020")), formatTime(value(metadata, "00080030"))].filter(Boolean).join(" ");
       const planeName = plane[0].toUpperCase() + plane.slice(1);
-      study.textContent = [
+      setText(study, [
         value(metadata, "00080080"), value(metadata, "00081030"), dateTime,
-        volume ? (oblique ? "Oblique MPR " : "MPR ") + planeName : description,
-        grid && canChangeComparisonView(grid) && grid.geometry && grid.view[0].toUpperCase() + grid.view.slice(1),
-      ].filter(Boolean).join("\n");
+        volume || mprCuts ? (oblique ? "Oblique MPR " : "MPR ") + planeName : description,
+        grid && comparison?.byPane.has(grid) && grid.geometry && grid.view[0].toUpperCase() + grid.view.slice(1),
+      ].filter(Boolean).join("\n"));
     }
   }
 
@@ -3099,16 +4235,30 @@ function start() {
     return plane === "axial" ? geometry.dz : geometry.spacing[plane === "coronal" ? 0 : 1];
   }
 
+  function comparisonSlab(state, column) {
+    if (!state.projectionMode || state.projectionMode === "slice") return undefined;
+    const geometry = column.volume.geometry;
+    const normal = column.oblique?.views[state.view].n;
+    const spacing = normal ? 1 / Math.hypot(normal[0] / geometry.spacing[1],
+      normal[1] / geometry.spacing[0], normal[2] / geometry.dz) : normalSpacing(geometry, state.view);
+    return spacing * 5;
+  }
+
   function thicknessFor(surface) {
     const { plane } = displayBySurface.get(surface);
     const grid = gridPanes.get(surface.id);
     const sourcePlane = grid?.view ?? plane;
     const item = grid?.items[grid.displayedAxial ?? grid.index] ?? stackItems[index];
-    const geometry = grid?.geometry ?? (!grid && !oblique ? currentGeometry : null);
-    const spacing = geometry ? normalSpacing(geometry, sourcePlane) : null;
+    const geometry = grid?.geometry ?? currentGeometry;
+    const spacing = !geometry ? null : !grid && oblique
+      ? 1 / Math.hypot(...oblique.views[plane].n.map((axis, i) =>
+        axis / [geometry.spacing[1], geometry.spacing[0], geometry.dz][i]))
+      : normalSpacing(geometry, sourcePlane);
     const nominal = sourcePlane === "axial" && (grid || !oblique) ? Number(value(item ?? {}, "00180050")) : 0;
     const native = nominal > 0 ? nominal : spacing;
-    if (!volume || oblique || grid || !spacing) return { value: native, editable: false };
+    const column = comparison?.byPane.get(grid);
+    if (column?.volume) return { value: comparisonSlab(grid, column) ?? native, editable: false };
+    if (!volume || grid || !spacing || (oblique && projectionMode === "slice")) return { value: native, editable: false };
     const maximum = spacing * Math.min(31, plane === "axial" ? volume.depth : planeLength(plane));
     const override = thicknessOverrides.get(plane);
     const slab = override ?? (projectionMode === "slice" ? null : Math.min(maximum, spacing * 5));
@@ -3124,7 +4274,8 @@ function start() {
     else thicknessOverrides.set(plane, next);
     thickness.value = Number(thicknessFor(surface).value.toFixed(2)).toString();
     selectSurface(surface);
-    if (plane === "axial") show(index);
+    if (oblique) renderOblique();
+    else if (plane === "axial") show(index);
     else showReformat(plane);
   }
 
@@ -3145,55 +4296,164 @@ function start() {
       const next = Number.isFinite(value) ? String(Math.round(value * 10) / 10) : "";
       if (fields[i].value !== next && document.activeElement !== fields[i]) fields[i].value = next;
     }
-    projection.disabled = !volume || !!oblique || !mprSurfaces.includes(surface);
-    projection.value = projection.disabled ? "slice" : projectionMode;
+    const grid = gridPanes.get(surface.id);
+    const column = comparison?.byPane.get(grid);
+    projection.hidden = !hasViewChoices(surface);
+    projection.disabled = grid ? !column?.volume : !volume || !mprSurfaces.includes(surface);
+    projection.title = column && !column.volume ? "Projection requires the full comparison volume"
+      : !grid && mprCuts ? "Projection needs more free memory for this series" : "Projection mode";
+    projection.value = projection.disabled ? "slice" : grid ? grid.projectionMode ?? "slice" : projectionMode;
   }
 
-  async function show(position, preserve = true, saved) {
+  let stackScrollDirection = -1;
+  async function show(position, preserve = true, saved, immediate = false) {
+    lastSliceRequest = performance.now();
+    if (preserve) lastAxialRequest = lastSliceRequest;
     if (!stack.length || position < 0 || position >= stack.length) return;
     const ticket = ++generation;
+    const item = stackItems[position];
+    const imageId = stack[position];
+    const slices = stack;
+    const stride = Math.max(1, Math.abs(position - index));
+    if (preserve && position !== index) stackScrollDirection = Math.sign(position - index);
     index = position;
-    if (!preserve || !core.getImage(viewport)) setLoading("first-image", "Preparing first image…");
+    rememberPlace(item);
+    if (!preserve || !core.getImage(viewport)) firstImagePending = true;
     if (!core.getImage(viewport)) {
       updateControls(false);
       imageStatus.textContent = "Loading slice…";
     }
     // Pointer moves can arrive faster than the browser paints. Only draw the newest request.
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    if (ticket !== generation) return;
     try {
-      const ready = volume || previewVolume;
+      if (!immediate) await new Promise(resolve => requestAnimationFrame(resolve));
+      if (ticket !== generation) return;
+      // A build that follows a transfer keeps its preview hidden, but its slices can be shown already.
+      const ready = volume || previewVolume || mprJobs.get(activeMprGroup())?.preview;
+      if (desktopMemory && preserve && !ready?.slices[index]) loadSlicesAhead(position, stride);
       const { slab } = thicknessFor(viewport);
+      const kept = !ready?.slices[index] && keptSlices?.slices.get(item);
       let image = slab
-        ? mprSlabImage(volume, "axial", position, projectionMode, slab)
-        : ready?.slices[position] ? mprAxialImage(ready, position, stack[position])
-        : await core.loadAndCacheImage(stack[position]);
-      if (!slab) image = applyCtRescale(image, stackItems[position]);
-      if (selectedSeriesWindow && !image.voiLUT && !missingCtRescale(stackItems[position])) {
+        ? mprSlabImage(volume, "axial", index, projectionMode, slab)
+        : ready?.slices[index] ? mprAxialImage(ready, index, imageId)
+        : kept ? keptSliceImage(item, kept, imageId)
+        : preserve ? await nextScrollSlice(imageId, ticket) : await visibleSliceLoad(imageId);
+      if (!image) return;
+      if (!slab) image = applyCtRescale(image, item);
+      if (selectedSeriesWindow && !image.voiLUT && !missingCtRescale(item)) {
         image = { ...image, ...selectedSeriesWindow };
       }
-      if (ticket !== generation) return;
+      // Resizing a pane clears it. Leave the current frame first, so the next one draws every pane before it is painted.
+      if (seriesLayoutPending) await new Promise(resolve => setTimeout(resolve));
+      if (ticket !== generation) {
+        // The scroll has moved on, but this slice is newer than the one on screen. Without it a flick shows nothing until it ends.
+        if (preserve && !slab && !seriesLayoutPending && ticket > paintedSlice && stack === slices && core.getImage(viewport)) {
+          paintedSlice = ticket;
+          presentImage(viewport, image, core.getViewport(viewport));
+        }
+        return;
+      }
+      paintedSlice = ticket;
+      applySeriesLayout();
       const settings = preserve && core.getImage(viewport) ? core.getViewport(viewport) : undefined;
-      core.displayImage(viewport, image, settings);
+      presentImage(viewport, image, settings);
       if (!settings) core.reset(viewport);
       restoreViewport(viewport, saved);
       viewport.classList.add("has-image");
       updateControls(!!core.getImage(activeSurface));
       reportTools();
-      if (!volume && !volumeLoading) {
-        schedulePrefetch(stack[position + 1] || stack[position - 1], () => ticket === generation);
-      }
-    } catch {
+      if (!desktopMemory && !volume && !volumeLoading) {
+        schedulePrefetch(stack[index + stackScrollDirection] || stack[index - stackScrollDirection], () => ticket === generation);
+      } else if (desktopMemory && !ready?.slices[index]) queueAdjacentPrefetch();
+      return true;
+    } catch (error) {
       if (ticket !== generation) return;
+      applySeriesLayout();
       core.disable(viewport);
       core.enable(viewport);
       viewport.classList.remove("has-image");
       updateControls(true);
       for (const key of ["level", "zoom", "pan", "measure", "invert", "reset"]) byId(key).disabled = true;
       imageStatus.textContent = "This slice could not be decoded. Try another slice or series.";
+      if (performanceLogging) recordPerformance("slice-error", { stage: "axial", ...imageErrorDetails(error) });
+      return false;
     } finally {
-      if (ticket === generation) setLoading("first-image");
+      if (ticket === generation) firstImagePending = false;
     }
+  }
+
+  // Start decoding the slices that the current scroll will reach next, so that they are
+  // ready or under way when needed. The idle preloader only runs between scroll steps.
+  let slicesAhead = 0;
+  function loadSlicesAhead(position, stride) {
+    // When loading falls behind the scroll, the slice to show next comes first.
+    if (!effectiveProfile || stride > 8 || scrollLoads.size) return;
+    for (let step = 1; step <= effectiveProfile.lookahead && slicesAhead < effectiveProfile.workers; step++) {
+      const ahead = position + step * stride * stackScrollDirection;
+      const id = stack[ahead];
+      if (!id || core.imageCache.getImageLoadObject(id) || keptSlices?.slices.has(stackItems[ahead])) continue;
+      slicesAhead++;
+      measuredSliceLoad(id, "ahead").catch(() => {}).finally(() => { slicesAhead--; });
+    }
+  }
+
+  // A fast flick asks for slices faster than they can be loaded. Two load at a time, and the next is always the
+  // newest one asked for, so the slices in between do not hold it up.
+  const scrollLoads = new Set();
+  let paintedSlice = 0;
+  async function nextScrollSlice(id, ticket) {
+    while (scrollLoads.size > 1 && !core.imageCache.getImageLoadObject(id)) {
+      await Promise.race(scrollLoads);
+      if (ticket !== generation) return;
+    }
+    const load = visibleSliceLoad(id);
+    const settled = load.then(() => {}, () => {});
+    scrollLoads.add(settled);
+    settled.then(() => scrollLoads.delete(settled));
+    return load;
+  }
+
+  async function visibleSliceLoad(id) {
+    axialLoads++;
+    try {
+      return await measuredSliceLoad(id, "visible");
+    } finally {
+      axialLoads--;
+    }
+  }
+
+  // MPR reads the whole series through the same decoders as the axial pane, so it waits
+  // while that pane is scrolling. The adjacent-slice preloader may run in the meantime.
+  async function yieldToAxialScroll(isCurrent) {
+    try {
+      while (isCurrent() && (axialLoads || performance.now() - lastAxialRequest < 300)) {
+        mprReadPaused = true;
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+    } finally {
+      mprReadPaused = false;
+    }
+  }
+
+  async function measuredSliceLoad(id, reason) {
+    const cached = Boolean(core.imageCache.getImageLoadObject(id));
+    const start = performanceLogging && !cached ? performance.now() : 0;
+    const image = await core.loadAndCacheImage(id);
+    if (start) recordPerformance("slice-decode", { reason, elapsedMs: ms(performance.now() - start), bytes: image.sizeInBytes });
+    return image;
+  }
+
+  function imageErrorDetails(error) {
+    const cause = error?.error ?? error;
+    const status = cause?.request?.status ?? cause?.xhr?.status ?? cause?.target?.status ?? cause?.status;
+    const message = typeof cause === "string" ? cause : cause?.message ?? "";
+    const syntax = error?.dataSet?.string("x00020010");
+    const kind = /transfer syntax|unsupported|codec/i.test(message) ? "codec"
+      : /worker/i.test(message) ? "worker"
+      : /memory|allocation/i.test(message) ? "memory"
+      : /dimension|pixel/i.test(message) ? "pixel-data"
+      : Number.isInteger(status) ? "image-request" : "unknown";
+    return { kind, ...(Number.isInteger(status) && { status }),
+      ...(/^1\.2\.840\.10008\.1\.2(?:\.\d+)*$/.test(syntax ?? "") && { transferSyntax: syntax }) };
   }
 
   function schedulePrefetch(imageId, isCurrent) {
@@ -3305,7 +4565,35 @@ function start() {
     for (const button of presetOptions.children) button.setAttribute("aria-pressed", String(button.dataset.preset === selected));
   }
 
+  let windowDrag;
+  let lastWindowDragAt = -Infinity;
   function dragWindowLevel(source, dx, dy) {
+    if (!dx && !dy) return;
+    if (windowDrag && windowDrag.source !== source) {
+      cancelAnimationFrame(windowDrag.frame);
+      if (core.getImage(windowDrag.source) === windowDrag.image) applyWindowDrag(windowDrag.source, windowDrag.dx, windowDrag.dy);
+      windowDrag = undefined;
+    }
+    if (windowDrag) {
+      windowDrag.dx += dx;
+      windowDrag.dy += dy;
+      return;
+    }
+    windowDrag = { source, dx, dy, image: core.getImage(source) };
+    function flush(timestamp) {
+      if (timestamp - lastWindowDragAt < (effectiveProfile?.frameMs ?? 16) - 1) {
+        windowDrag.frame = requestAnimationFrame(flush);
+        return;
+      }
+      const request = windowDrag;
+      windowDrag = undefined;
+      lastWindowDragAt = timestamp;
+      if (core.getImage(request.source) === request.image) applyWindowDrag(request.source, request.dx, request.dy);
+    }
+    windowDrag.frame = requestAnimationFrame(flush);
+  }
+
+  function applyWindowDrag(source, dx, dy) {
     if (!dx && !dy) return;
     const image = core.getImage(source);
     if (!image) return;
@@ -3317,6 +4605,8 @@ function start() {
       if (surface !== source && (image.color || surface.closest(".pane").hidden ||
           !surface.classList.contains("has-image") || core.getImage(surface)?.color ||
           Boolean(image.uncalibratedCt) !== Boolean(core.getImage(surface)?.uncalibratedCt))) continue;
+      const target = core.getViewport(surface);
+      if (target.voi.windowWidth === windowWidth && target.voi.windowCenter === windowCenter && !target.voiLUT) continue;
       changeViewport(settings => {
         settings.voi.windowWidth = windowWidth;
         settings.voi.windowCenter = windowCenter;
@@ -3331,7 +4621,7 @@ function start() {
     if (!preset || windowPresetMenu.disabled) return false;
     const image = core.getImage(activeSurface);
     if (!image || image.color) return false;
-    for (const surface of volume ? mprSurfaces : [activeSurface]) {
+    for (const surface of volume || mprCuts ? mprSurfaces.filter(core.getImage) : [activeSurface]) {
       changeViewport(settings => {
         if (key === "1") {
           const initial = core.getDefaultViewportForImage(surface, core.getImage(surface));
@@ -3429,15 +4719,37 @@ function start() {
   }
 
   function resetMpr() {
+    resetMprState();
+    resetMprLayout();
+  }
+
+  // The old image stays on screen until the next series' first image is ready. Changing the
+  // panes before then would stretch it, so the layout waits for that image.
+  let seriesLayoutPending = false;
+  function applySeriesLayout() {
+    if (!seriesLayoutPending) return;
+    resetMprLayout();
+    if (receivingMprSeries() || activeMprGroup()) setMprLayout(true);
+    core.resize(viewport);
+  }
+
+  function resetMprState() {
+    const place = stackItems.length && seriesPlaces.get(displayedSeriesKey(stackItems[0]));
+    if (place && (volume || previewVolume || mprCuts)) {
+      place.planes = { coronal: { index: positions.coronal }, sagittal: { index: positions.sagittal } };
+    }
     restoredPlanes = undefined;
     exitVolumeRendering();
     setLoading("mpr");
-    setLoading("first-image");
+    firstImagePending = false;
     alignmentStatus.textContent = "";
     volume = null;
+    mprThreads.release();
+    mprGpu.release();
     projectionMode = "slice";
     thicknessOverrides.clear();
     previewVolume = null;
+    stopMprCuts();
     currentGeometry = null;
     volumeLoading = false;
     mprMessage = "";
@@ -3446,6 +4758,14 @@ function start() {
     byId("reset-planes").disabled = true;
     if (dragging) dragging = undefined;
     activeSurface = viewport;
+  }
+
+  function resetMprLayout() {
+    seriesLayoutPending = false;
+    // The other planes stay usable until they are cleared here.
+    if (dragging) dragging = undefined;
+    activeSurface = viewport;
+    setPacsMprPlaceholder(false);
     mprSurfaces.map(surface => surface.closest(".pane")).forEach((pane, i) => {
       pane.classList.toggle("pane-main", i === 0);
       pane.style.order = "";
@@ -3473,7 +4793,7 @@ function start() {
   }
 
   function planeLength(plane) {
-    const ready = volume || previewVolume;
+    const ready = volume || previewVolume || mprCuts;
     return ready ? (plane === "coronal" ? ready.geometry.rows : ready.geometry.cols) : 0;
   }
 
@@ -3492,13 +4812,14 @@ function start() {
       }
       pane.querySelector(".plane-label").textContent = planeName(plane) + (incomplete ? " · Preview" : "");
       showReformat(plane, enabled);
-      if (!enabled) restoreViewport(surface, restoredPlanes?.[plane]);
+      if (!enabled && core.getImage(surface)) restoreViewport(surface, restoredPlanes?.[plane]);
     }
     updateControls(!!core.getImage(activeSurface));
   }
 
   function clearMprCache() {
     completedVolumes.clear();
+    for (const job of mprJobs.values()) job.resume?.();
     mprJobs.clear();
   }
 
@@ -3506,10 +4827,18 @@ function start() {
     return preferMpr && !gridLayout && currentGeometry && series.value !== "" ? groups[Number(series.value)] : null;
   }
 
+  function setPacsMprPlaceholder(visible) {
+    if (pacsMprPlaceholder === visible) return;
+    pacsMprPlaceholder = visible;
+    dropZone.classList.toggle("pacs-mpr-placeholder", visible);
+    updateLoadingPanel();
+  }
+
   function displayReadyMpr(ready) {
     volume = ready;
     previewVolume = null;
     mprMessage = "";
+    setPacsMprPlaceholder(false);
     drawMprPanes(false);
     if (crosshairEnabled) centerCrosshair();
     core.resize(viewport);
@@ -3520,17 +4849,35 @@ function start() {
   function showMprJobProgress(job) {
     mprMessage = runningMprJob === job
       ? "Building MPR · " + job.count + " / " + job.geometry.items.length : "MPR queued…";
-    setLoading("mpr", mprMessage, job.count, job.geometry.items.length);
-    if (job.preview && previewVolume !== job.preview) {
+    setLoading("mpr", mprMessage + (runningMprJob === job ? " · Scrolling paused" : ""), job.count, job.geometry.items.length);
+    if (!pacsMprPlaceholder && job.preview && previewVolume !== job.preview) {
       previewVolume = job.preview;
       drawMprPanes(true);
     }
     reportTools();
   }
 
-  function prepareMpr() {
+  function receivingMprSeries() {
+    const selected = series.value === "" ? null : groups[Number(series.value)];
+    return preferMpr && !gridLayout && selected && !isJoinedSeries(selected) &&
+      pacsLoadingStudies.has(value(selected[0], "0020000D")) && !seriesReceived(selected);
+  }
+
+  function prepareMpr(keepLoadingPanes = false) {
+    if (receivingMprSeries()) {
+      setMprLayout(true);
+      setPacsMprPlaceholder(true);
+      return;
+    }
     const group = activeMprGroup();
-    if (!group || volumeLoading || volume) return;
+    if (!group || volumeLoading || volume || mprCuts) {
+      if (pacsMprPlaceholder && !volumeLoading) {
+        setPacsMprPlaceholder(false);
+        if (!volume && !mprCuts) setMprLayout(false);
+      }
+      return;
+    }
+    if (keepLoadingPanes) setPacsMprPlaceholder(true);
     setMprLayout(true);
     const retained = completedVolumes.get(group);
     if (retained) {
@@ -3551,49 +4898,111 @@ function start() {
     if (runningMprJob || !mprJobs.size) return;
     const active = activeMprGroup();
     const job = mprJobs.get(active) ?? mprJobs.values().next().value;
-    const { group, geometry } = job;
-    const bits = Number(value(group[0], "00280100")) || 16;
-    const estimate = geometry.rows * geometry.cols * geometry.items.length * Math.ceil(bits / 8);
-    let retainedBytes = [...completedVolumes.values()].reduce((sum, entry) => sum + entry.bytes, 0);
-    for (const [key, retained] of completedVolumes) {
-      if (completedVolumes.size < 3 && retainedBytes + estimate <= volumeBudget) break;
-      if (retained.volume === volume) continue;
-      retainedBytes -= retained.bytes;
-      completedVolumes.delete(key);
+    if (job.resume) {
+      runningMprJob = job;
+      const resume = job.resume;
+      job.resume = null;
+      if (job.group === active) showMprJobProgress(job);
+      resume();
+      return;
     }
-    // Defer a background build that would displace the volume still on screen.
-    if (volume && group !== active && retainedBytes + estimate > volumeBudget) return;
-
-    const allowedBytes = Math.max(0, volumeBudget - retainedBytes);
+    const { group, geometry } = job;
+    const fullBytes = estimatedMprBytes(geometry);
     runningMprJob = job;
+    if (desktopMemory && group === active) {
+      // Finish the in-flight decode. The preloader sees runningMprJob and won't start another.
+      await backgroundDecode?.catch(() => {});
+      if (mprJobs.get(group) === job && activeMprGroup() === group) {
+        releaseInactivePreloads(group);
+        trimRetainedVolumes(fullBytes + reservedMprBytes());
+        await refreshCacheBudget();
+        if (fullBytes > comparisonBudget + (keptSlices?.bytes ?? 0)) await reclaimMemory();
+      }
+      if (mprJobs.get(group) !== job || activeMprGroup() !== group) {
+        if (runningMprJob === job) runningMprJob = null;
+        runNextMprJob();
+        return;
+      }
+    }
+    // Memory already holding this series' slices becomes part of the volume.
+    const kept = group === active && keptSlices?.key === displayedSeriesKey(group[0]) ? keptSlices : undefined;
+    const residentBudget = desktopMemory && group === active ? comparisonBudget + (kept?.bytes ?? 0) : volumeBudget;
+    const budget = residentBudget + (desktopMemory && group === active
+      ? Math.max(0, Math.min(fullBytes - residentBudget, decodedBudget - 16 * mib)) : 0);
+    const estimate = Math.min(budget, fullBytes);
+    const reserved = reservedMprBytes();
+    const retainedBytes = trimRetainedVolumes(estimate + reserved);
+    if (group !== active && retainedBytes + reserved + estimate > budget) {
+      runningMprJob = null;
+      return;
+    }
+
+    const allowedBytes = Math.max(0, budget - retainedBytes - reserved);
+    if (group === active && fullBytes > allowedBytes) {
+      mprJobs.delete(group);
+      runningMprJob = null;
+      startMprCuts(geometry, allowedBytes);
+      runNextMprJob();
+      return;
+    }
+    job.reservedBytes = Math.min(allowedBytes, estimate);
+    job.borrowedCache = budget - residentBudget;
+    if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget - job.borrowedCache);
+    async function waitForPriority() {
+      if (visible()) await yieldToAxialScroll(visible);
+      if (!current()) return;
+      const next = mprJobs.get(activeMprGroup());
+      if (!next || next === job) return;
+      const required = reservedMprBytes() + (next.reservedBytes ?? estimatedMprBytes(next.geometry));
+      if (required > volumeBudget || job.borrowedCache) {
+        // Resume from a fresh build if keeping both volumes would exceed the budget.
+        mprJobs.set(group, { group, geometry, count: 0, preview: null });
+        return;
+      }
+      await new Promise(resolve => {
+        job.resume = resolve;
+        runningMprJob = null;
+        runNextMprJob();
+      });
+    }
     const current = () => mprJobs.get(group) === job;
     const visible = () => current() && activeMprGroup() === group;
-    const resources = geometry.items.map(openImage);
+    const resources = geometry.items.map(item => desktopMemory ? { id: desktopImageId(item) } : openImage(item));
+    const loadSlice = id => {
+      const cached = desktopMemory && core.imageCache.getImageLoadObject(id);
+      if (!cached) return loadSliceImage(id);
+      // The volume keeps its own copy, so give the cached slice back as soon as it is copied.
+      return { promise: cached.promise, decache: () => {
+        if (core.imageCache.getImageLoadObject(id) === cached) core.imageCache.removeImageLoadObject(id);
+      } };
+    };
     try {
       if (visible()) showMprJobProgress(job);
-      const ready = await readMprVolume(loader.wadouri.loadImage, geometry, resources.map(item => item.id),
+      const ready = await readMprVolume(loadSlice, geometry, resources.map(item => item.id),
         current, (count, _, preview) => {
           job.count = count;
-          if (preview) {
+          // Redrawing the other planes would delay the axial pane while it is scrolling.
+          if (preview && (!job.preview || performance.now() - lastAxialRequest >= 1000)) {
             job.preview = preview;
             if (visible()) {
               previewVolume = null;
               showMprJobProgress(job);
             }
-          } else if (visible()) showMprJobProgress(job);
-        }, allowedBytes);
+          } else if (visible() && performance.now() - mprProgressAt >= 100) showMprJobProgress(job);
+        }, allowedBytes, mprConcurrency, waitForPriority, item => kept?.slices.get(item));
       if (!current() || !ready) return;
+      if (kept && keptSlices === kept) keptSlices = undefined;
       completedVolumes.set(group, {
         volume: ready,
         bytes: ready.slices.reduce((sum, slice) => sum + slice.pixels.byteLength, 0),
+        borrowedCache: job.borrowedCache,
       });
+      if (visible()) await yieldToAxialScroll(visible);
       if (visible()) displayReadyMpr(ready);
     } catch (error) {
       if (visible()) {
-        resetMpr();
-        currentGeometry = geometry;
-        mprMessage = (error.message || "MPR could not be built.") + " Showing the original stack.";
-        reportTools();
+        if (imageErrorDetails(error).kind === "memory") startMprCuts(geometry, allowedBytes / 2);
+        else showStackAfterMprError(geometry, error);
       }
     } finally {
       resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
@@ -3602,21 +5011,210 @@ function start() {
         setLoading("mpr");
       }
       if (current()) mprJobs.delete(group);
-      runningMprJob = null;
+      if (runningMprJob === job) runningMprJob = null;
+      if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(Math.max(16 * mib, decodedBudget - borrowedCacheBytes()));
       runNextMprJob();
     }
   }
 
+  function showStackAfterMprError(geometry, error) {
+    resetMpr();
+    currentGeometry = geometry;
+    if (performanceLogging) recordPerformance("slice-error", { stage: "mpr", ...imageErrorDetails(error) });
+    if (core.getImage(viewport) && viewport.classList.contains("has-image")) {
+      core.resize(viewport);
+      mprMessage = imageErrorDetails(error).kind === "memory"
+        ? "MPR reached the full-resolution memory limit. Showing the original stack."
+        : "MPR could not be built. Showing the original stack.";
+      reportTools();
+    } else {
+      void recoverOriginalStack();
+    }
+  }
+
+  // Decoded-cache memory lent to a volume stays lent for as long as that volume is kept.
+  function borrowedCacheBytes() {
+    return Math.max(runningMprJob?.borrowedCache || 0,
+      ...[...completedVolumes.values()].map(retained => retained.borrowedCache || 0));
+  }
+
+  let mprCutSerial = 0;
+
+  function startMprCuts(geometry, budget) {
+    stopMprCuts();
+    mprCuts = {
+      geometry, depth: geometry.items.length, cuts: new Map(), directions: {}, reading: null, timer: null,
+      budget: Math.max(64 * mib, Math.min(512 * mib, budget)),
+    };
+    if (performanceLogging) recordPerformance("mpr-on-demand", { images: mprCuts.depth, cutBudgetBytes: mprCuts.budget });
+    previewVolume = null;
+    volumeLoading = false;
+    mprMessage = "";
+    setPacsMprPlaceholder(false);
+    setLoading("mpr", "Preparing MPR… · Scrolling paused", 0, mprCuts.depth);
+    drawMprPanes(false);
+    labelMprCuts();
+    if (crosshairEnabled) centerCrosshair();
+    core.resize(viewport);
+    updateControls(!!core.getImage(activeSurface));
+    reportTools();
+  }
+
+  function labelMprCuts(percent) {
+    for (const surface of mprSurfaces.slice(1)) {
+      const pane = surface.closest(".pane");
+      pane.querySelector(".plane-label").textContent = planeName(pane.dataset.plane) +
+        (percent !== undefined && pendingDraws.has(surface) ? " · " + percent + "%" : " · On demand");
+    }
+  }
+
+  function stopMprCuts() {
+    if (!mprCuts) return;
+    clearTimeout(mprCuts.timer);
+    mprCuts = null;
+    mprSurfaces.slice(1).forEach(surface => setPendingDraw(surface));
+  }
+
+  function showMprCut(surface, plane) {
+    const cut = mprCuts.cuts.get(plane + ":" + positions[plane]);
+    if (cut) {
+      const settings = core.getImage(surface) ? core.getViewport(surface) : undefined;
+      presentImage(surface, cut, settings);
+      if (!settings) {
+        core.reset(surface);
+        restoreViewport(surface, restoredPlanes?.[plane]);
+      }
+      surface.classList.add("has-image");
+    } else {
+      // The pane still shows the previous cut, so mark it and block measuring until the new one arrives.
+      setPendingDraw(surface, { cut: true });
+    }
+    drawMeasurements(surface);
+  }
+
+  function planNextMprCuts(source) {
+    const { rows, cols } = source.geometry;
+    const views = ["coronal", "sagittal"].map(plane => ({
+      plane, position: positions[plane], length: plane === "coronal" ? rows : cols,
+      direction: source.directions[plane] ?? 0, cutBytes: (plane === "coronal" ? cols : rows) * source.depth * 2,
+    }));
+    return planMprCuts(views, source.cuts, source.budget / 2);
+  }
+
+  function scheduleMprCuts() {
+    const source = mprCuts;
+    const missing = ["coronal", "sagittal"].map(plane => plane + ":" + positions[plane])
+      .filter(key => !source.cuts.has(key));
+    if (source.reading) {
+      if (missing.every(key => source.reading.keys.has(key))) return;
+      source.reading.cancelled = true;
+    }
+    clearTimeout(source.timer);
+    source.timer = setTimeout(readMprCuts, source.cuts.size ? 120 : 0, source);
+  }
+
+  async function readMprCuts(source) {
+    // A cancelled pass schedules the next one when its last decode has finished.
+    if (mprCuts !== source || source.reading) return;
+    const batch = planNextMprCuts(source);
+    if (!batch.length) return;
+    const reading = source.reading = { keys: new Set(batch.map(({ plane, index }) => plane + ":" + index)), cancelled: false };
+    const { urgent } = batch[0];
+    const { rows, cols } = source.geometry;
+    let bytes = batch.reduce((sum, { plane }) => sum + (plane === "coronal" ? cols : rows) * source.depth * 2, 0);
+    // Free the cuts farthest from view first, so both sets together stay inside the budget.
+    const distance = key => {
+      const [plane, index] = key.split(":");
+      return Math.abs(index - positions[plane]);
+    };
+    const kept = [...source.cuts].sort(([a], [b]) => distance(a) - distance(b));
+    for (const [key, image] of kept) {
+      bytes += image.sizeInBytes;
+      if (bytes > source.budget && distance(key)) source.cuts.delete(key);
+    }
+    const current = () => mprCuts === source && !reading.cancelled;
+    const resources = source.geometry.items.map(item => desktopMemory ? { id: desktopImageId(item) } : openImage(item));
+    const itemsById = new Map(resources.map(({ id }, i) => [id, source.geometry.items[i]]));
+    const load = id => {
+      // Slices kept while the study arrived did not all fit, but those that did need no second read.
+      const item = itemsById.get(id);
+      const kept = keptSlices?.slices.get(item);
+      if (kept) return { promise: Promise.resolve(keptSliceImage(item, kept, id)) };
+      const cached = desktopMemory && core.imageCache.getImageLoadObject(id);
+      return cached ? { promise: cached.promise } : loadSliceImage(id);
+    };
+    let failure;
+    try {
+      const cuts = await readComparisonCuts(load, source.geometry, resources.map(item => item.id), batch, current, (done, total) => {
+        if (loading.has("mpr")) setLoading("mpr", "Preparing MPR… · Scrolling paused", done, total);
+        else if (urgent) labelMprCuts(Math.round(done / total * 100));
+      }, mprConcurrency, () => yieldToAxialScroll(current));
+      if (cuts && current()) {
+        const serial = ++mprCutSerial;
+        for (const { plane, index, image } of cuts) {
+          source.cuts.set(plane + ":" + index, { ...image, imageId: "mpr-cut:" + serial + ":" + plane + ":" + index });
+        }
+      }
+    } catch (error) {
+      failure = error;
+    } finally {
+      resources.forEach(resource => { if (resource.url) URL.revokeObjectURL(resource.url); });
+      source.reading = null;
+    }
+    if (mprCuts !== source) return;
+    if (failure && !reading.cancelled) {
+      showStackAfterMprError(source.geometry, failure);
+      return;
+    }
+    if (!reading.cancelled) {
+      setLoading("mpr");
+      for (const surface of mprSurfaces.slice(1)) {
+        const plane = surface.closest(".pane").dataset.plane;
+        if (pendingDraws.has(surface) && source.cuts.has(plane + ":" + positions[plane])) showMprCut(surface, plane);
+      }
+      labelMprCuts();
+      updateControls(!!core.getImage(activeSurface));
+      reportTools();
+    }
+    scheduleMprCuts();
+  }
+
+  function estimatedMprBytes(geometry) {
+    const bits = Number(value(geometry.items[0], "00280100")) || 16;
+    return geometry.rows * geometry.cols * geometry.items.length * Math.ceil(bits / 8);
+  }
+
+  function reservedMprBytes() {
+    return [...mprJobs.values()].reduce((sum, job) => sum + (job.reservedBytes ?? 0), 0);
+  }
+
+  function trimRetainedVolumes(incomingBytes = 0) {
+    let retainedBytes = [...completedVolumes.values()].reduce((sum, entry) => sum + entry.bytes, 0);
+    for (const [key, retained] of completedVolumes) {
+      if (completedVolumes.size + Number(incomingBytes > 0) <= maxRetainedVolumes &&
+          retainedBytes + incomingBytes <= volumeBudget) break;
+      if (retained.volume === volume) continue;
+      retainedBytes -= retained.bytes;
+      completedVolumes.delete(key);
+    }
+    return retainedBytes;
+  }
+
   function showReformat(plane, preserve = true) {
+    const surface = byId(plane);
+    if (mprCuts) {
+      showMprCut(surface, plane);
+      scheduleMprCuts();
+      return;
+    }
     const ready = volume || previewVolume;
     if (!ready) return;
-    const surface = byId(plane);
     const settings = preserve && core.getImage(surface) ? core.getViewport(surface) : undefined;
     const { slab } = thicknessFor(surface);
     const image = slab
       ? mprSlabImage(volume, plane, positions[plane], projectionMode, slab)
       : mprImage(ready, plane, positions[plane]);
-    core.displayImage(surface, image, settings);
+    presentImage(surface, image, settings);
     if (!settings) core.reset(surface);
     surface.classList.add("has-image");
     drawMeasurements(surface);
@@ -3630,7 +5228,22 @@ function start() {
     imageStatus.textContent = loading.has("mpr") && !volume ? "" : mprMessage;
   }
 
-  function step(surface, delta) {
+  // Scrolling would compete with the MPR build for the same images and memory, so it waits until the
+  // views are ready. If the build makes no progress for 3 seconds, scrolling works again.
+  function mprBlocksScrolling() {
+    return loading.has("mpr") && performance.now() - mprProgressAt < 3000;
+  }
+
+  function step(surface, delta, immediate = false) {
+    // Before a series' first image is up, a scroll step would replace it and leave MPR unbuilt.
+    if (!gridPanes.has(surface.id) && (mprBlocksScrolling() || (seriesLayoutPending && activeMprGroup()))) return;
+    lastSliceRequest = performance.now();
+    if (performanceLogging) {
+      const previous = core.getImage(surface);
+      const pending = scrollTrace.get(surface);
+      const current = pending && pending.previous === previous && lastSliceRequest - pending.at < 1000;
+      scrollTrace.set(surface, { at: lastSliceRequest, previous, count: current ? pending.count + 1 : 1 });
+    }
     const grid = gridPanes.get(surface.id);
     if (grid) {
       if (comparison) { stepComparison(grid, delta); return; }
@@ -3645,15 +5258,59 @@ function start() {
       return;
     }
     if (plane === "axial") {
-      if (stack.length) show(Math.max(0, Math.min(stack.length - 1, index + delta)));
+      if (stack.length) show(Math.max(0, Math.min(stack.length - 1, index + delta)), true, undefined, immediate);
       if (crosshair) crosshair.z = index;
-    } else if (volume || previewVolume) {
+    } else if (volume || previewVolume || mprCuts) {
+      if (mprCuts) mprCuts.directions[plane] = Math.sign(delta);
       positions[plane] = Math.max(0, Math.min(planeLength(plane) - 1, positions[plane] + delta));
       if (crosshair) crosshair[plane === "coronal" ? "y" : "x"] = positions[plane];
       showReformat(plane);
       updateControls(true);
     }
     if (crosshair) mprSurfaces.forEach(drawMeasurements);
+  }
+
+  function isJoinedSeries(items) {
+    return ["CR", "DX", "US"].includes(value(items?.[0] ?? {}, "00080060"));
+  }
+
+  // The wheel treats a study's CR, DX and US series as one stack, in the order of the series list.
+  function joinedSlices(group) {
+    if (!isJoinedSeries(groups[group])) return [];
+    const study = value(groups[group][0], "0020000D");
+    return [...series.options].map(option => Number(option.value))
+      .filter(number => value(groups[number][0], "0020000D") === study &&
+        isJoinedSeries(groups[number]) && visibleSeries(groups[number]))
+      .flatMap(number => orderSeries(groups[number]).items.map((item, position) => ({ group: number, position, item })));
+  }
+
+  // Returns false when the target slice is in the series already open.
+  function stepToJoinedSeries(surface, delta) {
+    // Linked panes keep their series, so that they stay matched.
+    if (comparison && [syncScroll, autoAlign].some(button => button.getAttribute("aria-pressed") === "true")) return false;
+    const grid = gridPanes.get(surface.id);
+    const group = grid ? grid.group : Number(series.value);
+    const slices = joinedSlices(group);
+    const current = slices.findIndex(slice => slice.group === group && slice.position === (grid ? grid.index : index));
+    if (current < 0) return false;
+    const target = slices[Math.max(0, Math.min(slices.length - 1, current + delta))];
+    if (target.group === group) return false;
+    const image = core.getImage(surface);
+    const carried = image && { width: image.width, height: image.height, viewport: core.getViewport(surface) };
+    const saved = { views: { axial: { index: target.position, carried } } };
+    seriesRangeAnchor = undefined;
+    if (grid) {
+      grid.scrollDirection = Math.sign(delta);
+      const column = comparison?.byPane.get(grid);
+      if (column) assignComparisonSeries(column, target.group, undefined, saved, true);
+      else assignGridSeries(grid, target.group, false, saved);
+    } else {
+      stackScrollDirection = Math.sign(delta);
+      series.value = String(target.group);
+      selectSeries(saved);
+    }
+    seriesList.querySelector(`[data-series-group="${target.group}"]`)?.scrollIntoView({ block: "nearest" });
+    return true;
   }
 
   function selectSurface(surface) {
@@ -3668,16 +5325,11 @@ function start() {
   }
 
   function imagePoint(event, surface) {
-    const point = core.pageToPixel(surface, event.pageX, event.pageY);
-    const preview = core.getImage(surface)?.previewGeometry;
-    return preview ? { x: point.x * preview.factor + preview.offsetX, y: point.y * preview.factor + preview.offsetY } : point;
+    return core.pageToPixel(surface, event.pageX, event.pageY);
   }
 
   function nativeToCanvas(surface, point) {
-    const preview = core.getImage(surface)?.previewGeometry;
-    return core.pixelToCanvas(surface, preview ? {
-      x: (point.x - preview.offsetX) / preview.factor, y: (point.y - preview.offsetY) / preview.factor,
-    } : point);
+    return core.pixelToCanvas(surface, point);
   }
 
   function centerCrosshair() {
@@ -3686,7 +5338,8 @@ function start() {
   }
 
   function locateCrosshair(event, surface, handle = "center") {
-    if (!volume) return;
+    const source = volume || mprCuts;
+    if (!source) return;
     const plane = surface.closest(".pane").dataset.plane;
     const image = core.getImage(surface);
     const point = imagePoint(event, surface);
@@ -3705,8 +5358,8 @@ function start() {
     if (handle !== "vertical" && (point.y < 0 || point.y >= image.rows)) return;
     const x = Math.min(image.columns - 1, Math.round(point.x));
     const y = Math.min(image.rows - 1, Math.round(point.y));
-    const { cols, rows, axes } = volume.geometry;
-    const z = volume.depth - 1 - y;
+    const { cols, rows, axes } = source.geometry;
+    const z = source.depth - 1 - y;
     const previous = crosshair;
     if (plane === "axial") crosshair = { x, y, z: index };
     if (plane === "coronal") crosshair = { x: axes[0] > 0 ? x : cols - 1 - x, y: positions.coronal, z };
@@ -3732,11 +5385,12 @@ function start() {
   }
 
   function crosshairImagePoint(surface) {
-    if (!crosshair || !volume || gridPanes.has(surface.id) || !core.getImage(surface)) return null;
+    const source = volume || mprCuts;
+    if (!crosshair || !source || gridPanes.has(surface.id) || !core.getImage(surface)) return null;
     const plane = surface.closest(".pane").dataset.plane;
     if (oblique) return oblique.views[plane];
-    const { cols, rows, axes } = volume.geometry;
-    const z = volume.depth - 1 - crosshair.z;
+    const { cols, rows, axes } = source.geometry;
+    const z = source.depth - 1 - crosshair.z;
     return plane === "axial" ? { x: crosshair.x, y: crosshair.y } :
       plane === "coronal" ? { x: axes[0] > 0 ? crosshair.x : cols - 1 - crosshair.x, y: z } :
         { x: axes[4] > 0 ? crosshair.y : rows - 1 - crosshair.y, y: z };
@@ -3782,57 +5436,64 @@ function start() {
     const distance = Math.hypot(dx, dy);
     if (distance <= 13) return "center";
     for (const { handle, direction: [x, y] } of crosshairLines(surface, center)) {
-      if (Math.abs(dx * y - dy * x) <= 6) return event.altKey || distance >= 59 ? "rotate" : handle;
+      if (Math.abs(dx * y - dy * x) > 6) continue;
+      const action = crosshairLineAction(surface, distance, event.altKey);
+      return action && (volume && action === "rotate" ? "rotate" : handle);
     }
     return null;
   }
 
-  function drawCrosshair(context, surface, width, height) {
-    const center = crosshairCanvasPoint(surface);
-    if (!center) return;
-    const { x, y } = center;
+  function drawCrosshair(context, surface, { x, y }, guides, width, height) {
     const radius = Math.hypot(width, height) * 2;
     const colors = { axial: "#df7586", coronal: "#71c993", sagittal: "#76ade7" };
     context.save();
     context.lineWidth = 1;
-    for (const { other, direction: [dx, dy] } of crosshairLines(surface, center)) {
+    for (const { other, direction: [dx, dy] } of guides) {
       context.fillStyle = context.strokeStyle = colors[other];
+      if (preferences.shortCrosshair) {
+        drawShortCrosshairLine(context, surface, { x, y }, [dx, dy], volume);
+        continue;
+      }
       context.beginPath();
       context.moveTo(x - dx * radius, y - dy * radius);
       context.lineTo(x - dx * 7, y - dy * 7);
       context.moveTo(x + dx * 7, y + dy * 7);
       context.lineTo(x + dx * radius, y + dy * radius);
       context.stroke();
-      for (const sign of [-1, 1]) {
+      // Rotated planes need the whole series in memory.
+      if (volume) for (const sign of [-1, 1]) {
         context.beginPath();
         context.arc(x + sign * dx * 65, y + sign * dy * 65, 3.2, 0, 2 * Math.PI);
         context.fill();
       }
     }
-    context.strokeStyle = "#f4c662";
-    context.beginPath();
-    context.arc(x, y, 4, 0, 2 * Math.PI);
-    context.stroke();
+    if (!preferences.shortCrosshair) {
+      context.strokeStyle = "#f4c662";
+      context.beginPath();
+      context.arc(x, y, 4, 0, 2 * Math.PI);
+      context.stroke();
+    }
     context.restore();
   }
 
   function displayOblique(surface, frame, plane, revision, preview) {
-    const view = core.getViewport(surface);
-    const oldFactor = core.getImage(surface)?.previewGeometry?.factor ?? 1;
-    const image = obliqueMprImage(volume, frame, plane, revision, preview);
-    const ratio = (image.previewGeometry?.factor ?? 1) / oldFactor;
-    view.scale *= ratio;
-    view.translation.x /= ratio;
-    view.translation.y /= ratio;
-    view.pixelReplication = false;
-    core.displayImage(surface, image, view);
+    const source = volume, mode = projectionMode;
+    drawRotated(surface, {
+      plan: still => mprThreads.plan(source, frame, plane, revision, preview && !still, mode, thicknessFor(surface).slab),
+      current: () => volume === source && oblique === frame && projectionMode === mode &&
+        surface.closest(".pane").dataset.plane === plane,
+      show: image => {
+        const view = core.getViewport(surface);
+        view.pixelReplication = false;
+        presentImage(surface, image, view);
+      },
+    });
   }
 
   function renderOblique(except = "", preview = false) {
     for (const [surface, job] of obliqueScrollJobs) {
       if (surface.closest(".pane").dataset.plane === except) continue;
       cancelAnimationFrame(job.frame);
-      clearTimeout(job.refine);
       obliqueScrollJobs.delete(surface);
     }
     obliqueRevision++;
@@ -3863,26 +5524,21 @@ function start() {
 
   function scheduleObliqueScroll(surface) {
     const old = obliqueScrollJobs.get(surface);
-    cancelAnimationFrame(old?.frame);
-    clearTimeout(old?.refine);
+    if (old) return;
     const frame = oblique;
     const plane = surface.closest(".pane").dataset.plane;
     const revision = ++obliqueRevision;
     const job = {};
     obliqueScrollJobs.set(surface, job);
     // Moving along this plane's normal only changes its cut. The other planes keep their pixels.
-    const draw = (preview, redrawReferences) => {
-      if (oblique !== frame || !volume || obliqueScrollJobs.get(surface) !== job) return;
-      const id = revision + (preview ? "-preview" : "-full");
-      displayOblique(surface, frame, plane, id, preview);
-      if (redrawReferences) mprSurfaces.forEach(drawMeasurements);
-      else drawMeasurements(surface);
-    };
-    job.frame = requestAnimationFrame(() => draw(true, true));
-    job.refine = setTimeout(() => {
-      draw(false, false);
-      if (obliqueScrollJobs.get(surface) === job) obliqueScrollJobs.delete(surface);
-    }, 100);
+    job.frame = requestAnimationFrame(() => {
+      if (obliqueScrollJobs.get(surface) !== job) return;
+      obliqueScrollJobs.delete(surface);
+      if (oblique !== frame || !volume) return;
+      // The chip can draw full-size images while this scroll lasts. Otherwise each one is drawn as a still image.
+      displayOblique(surface, frame, plane, revision, mprGpu.quick(volume));
+      mprSurfaces.forEach(drawMeasurements);
+    });
   }
 
   function rotationAngle(event, surface, view) {
@@ -3944,7 +5600,8 @@ function start() {
     if (grid) return grid.items[grid.displayedAxial ?? grid.index]?.["00280030"]?.Value?.map(Number);
     const plane = surface.closest(".pane").dataset.plane;
     if (plane === "axial") return stackItems[index]?.["00280030"]?.Value?.map(Number);
-    return volume ? [volume.geometry.dz, volume.geometry.spacing[plane === "coronal" ? 1 : 0]] : null;
+    const geometry = (volume || mprCuts)?.geometry;
+    return geometry ? [geometry.dz, geometry.spacing[plane === "coronal" ? 1 : 0]] : null;
   }
 
   function isCtSurface(surface) {
@@ -3979,6 +5636,7 @@ function start() {
   }
 
   function selectMeasurementAt(event, surface) {
+    if (pendingDraws.has(surface)) return;
     const label = measurementLabelAt(event, surface);
     if (label) {
       selectedMeasurement = label.line;
@@ -4019,6 +5677,7 @@ function start() {
     const { left, top } = surface.getBoundingClientRect();
     let nearest = 10;
     let handle;
+    if (pendingDraws.has(surface)) return handle;
     for (const line of measurements.get(measureKey(surface)) || []) {
       if (line.kind === "ellipse" || (selectedOnly && line !== selectedMeasurement)) continue;
       for (const end of ["start", "end"]) {
@@ -4041,11 +5700,7 @@ function start() {
   function ellipseHu(surface, ellipse) {
     const image = core.getImage(surface);
     if (!image || image.color || image.uncalibratedCt) return null;
-    const { factor = 1, offsetX = 0, offsetY = 0 } = image.previewGeometry || {};
-    const { x, y, rx, ry } = ellipseBounds({
-      start: { x: (ellipse.start.x - offsetX) / factor, y: (ellipse.start.y - offsetY) / factor },
-      end: { x: (ellipse.end.x - offsetX) / factor, y: (ellipse.end.y - offsetY) / factor },
-    });
+    const { x, y, rx, ry } = ellipseBounds(ellipse);
     if (!rx || !ry) return null;
     const pixels = image.getPixelData();
     let sum = 0, count = 0, min = Infinity, max = -Infinity;
@@ -4090,20 +5745,21 @@ function start() {
     updateControls(!!core.getImage(activeSurface));
   };
 
-  function drawViewportScale(context, surface, width, height) {
-    if (width < 100 || height < 115 || !surface.classList.contains("has-image")) return;
-    const image = core.getEnabledElements().find(entry => entry.element === surface)?.image;
+  function viewportScale(surface) {
+    if (!surface.classList.contains("has-image")) return;
+    const image = shownImage(surface);
     if (!image) return;
     const grid = gridPanes.get(surface.id);
     const resliced = grid ? comparison?.byPane.get(grid)?.oblique : oblique;
     const spacing = resliced ? [image.rowPixelSpacing, image.columnPixelSpacing] : spacingFor(surface);
     if (!spacing || spacing.length !== 2 || !spacing.every(value => Number.isFinite(value) && value > 0)) return;
-    const rect = surface.getBoundingClientRect();
-    const x = rect.left + window.scrollX, y = rect.top + window.scrollY;
-    const a = core.pageToPixel(surface, x, y);
-    const b = core.pageToPixel(surface, x, y + 100);
-    const mmPerPixel = Math.hypot((b.x - a.x) * spacing[1], (b.y - a.y) * spacing[0]) / 100;
-    if (!Number.isFinite(mmPerPixel) || mmPerPixel <= 0) return;
+    const a = core.canvasToPixel(surface, { x: 0, y: 0 });
+    const b = core.canvasToPixel(surface, { x: 0, y: 100 });
+    return Math.hypot((b.x - a.x) * spacing[1], (b.y - a.y) * spacing[0]) / 100;
+  }
+
+  function drawViewportScale(context, mmPerPixel, width, height) {
+    if (width < 100 || height < 115 || !Number.isFinite(mmPerPixel) || mmPerPixel <= 0) return;
     const maxLength = height * .48 * mmPerPixel;
     const cm = [.1, .2, .3, .5, 1, 2, 3, 5, 10, 15, 20, 30, 50, 100, 150, 200]
       .findLast(length => length * 10 <= maxLength);
@@ -4146,22 +5802,50 @@ function start() {
     context.restore();
   }
 
+  // What an overlay without measurements shows. Scrolling usually changes none of it, so it is not drawn again.
+  const overlayStates = new WeakMap();
+  const drawnScales = new WeakMap();
+  // Pane sizes from the last layout change. Measuring a pane makes the browser lay out the page again.
+  const paneSizes = new WeakMap();
+
   function drawMeasurements(surface) {
     const overlay = surface.closest(".pane").querySelector(".measurement");
-    const { clientWidth: width, clientHeight: height } = surface;
+    const { width, height } = paneSize(surface);
+    const pending = pendingDraws.has(surface);
+    const key = measureKey(surface);
+    const lines = measurements.get(key) || [];
+    const draft = dragging?.surface === surface && dragging.measure;
+    const labels = [];
+    if (pending) measurementLabels.delete(surface);
+    else measurementLabels.set(surface, { key, labels });
+    const center = crosshairCanvasPoint(surface);
+    const guides = center && crosshairLines(surface, center);
+    const mmPerPixel = viewportScale(surface);
+    const measured = !pending && (draft || lines.length);
+    const state = measured || comparison?.byPane.has(gridPanes.get(surface.id)) ? undefined
+      : JSON.stringify([width, height, mmPerPixel, center && [center.x, center.y], guides, !!volume, preferences.shortCrosshair]);
+    if (state && state === overlayStates.get(overlay)) return;
+    overlayStates.set(overlay, state);
     if (overlay.width !== width) overlay.width = width;
     if (overlay.height !== height) overlay.height = height;
     const context = overlay.getContext("2d");
     context.clearRect(0, 0, width, height);
-    drawCrosshair(context, surface, width, height);
+    if (center) drawCrosshair(context, surface, center, guides, width, height);
     drawComparisonReference(context, surface, width, height);
-    drawViewportScale(context, surface, width, height);
-    const key = measureKey(surface);
-    const lines = measurements.get(key) || [];
-    const labels = [];
-    measurementLabels.set(surface, { key, labels });
-    const draft = dragging?.surface === surface && dragging.measure;
-    if (!draft && !lines.length) return;
+    // The crosshair moves with every slice of another pane, but the scale stays, so it is kept as a picture.
+    const scaleKey = [width, height, mmPerPixel].join();
+    let scale = drawnScales.get(overlay);
+    if (scale?.key !== scaleKey) {
+      scale = { key: scaleKey, canvas: scale?.canvas ?? document.createElement("canvas") };
+      scale.canvas.width = Math.min(width, 120);
+      scale.canvas.height = height;
+      const picture = scale.canvas.getContext("2d");
+      picture.translate(scale.canvas.width - width, 0);
+      drawViewportScale(picture, mmPerPixel, width, height);
+      drawnScales.set(overlay, scale);
+    }
+    if (width && height) context.drawImage(scale.canvas, width - scale.canvas.width, 0);
+    if (!measured) return;
     const green = "#64d971";
     context.lineWidth = 2;
     context.font = "bold 13px system-ui";
@@ -4254,6 +5938,15 @@ function start() {
   }
 
   function restoreViewport(surface, saved) {
+    if (saved?.carried) {
+      // Joined series keep the zoom and position, but not the window, between images of the same size.
+      const image = core.getImage(surface);
+      const { width, height, viewport: { scale, translation, rotation, hflip, vflip } } = saved.carried;
+      if (image.width === width && image.height === height) {
+        core.setViewport(surface, { ...core.getViewport(surface), scale, translation: { ...translation }, rotation, hflip, vflip });
+      }
+      return;
+    }
     if (!saved?.settings) return;
     const fit = core.getDefaultViewportForImage(surface, core.getImage(surface)).scale;
     core.setViewport(surface, { ...saved.settings, scale: fit * saved.zoom });
@@ -4284,7 +5977,7 @@ function start() {
       }
     } else if (series.value !== "" && stackItems.length) {
       const views = { ...restoredPlanes, axial: saveView(viewport, index, stackItems[index]) };
-      if (volume || previewVolume) {
+      if (volume || previewVolume || mprCuts) {
         for (const plane of ["coronal", "sagittal"]) views[plane] = saveView(byId(plane), positions[plane]);
       }
       selected = { group: Number(series.value), primary: "axial", views };
@@ -4301,6 +5994,13 @@ function start() {
       const slot = layoutHistory.findIndex(saved => saved.group === entry.group);
       if (slot < 0) layoutHistory.unshift(entry);
       else layoutHistory[slot] = entry;
+    }
+    // Series no longer on screen may have been scrolled since they were saved here.
+    for (const saved of layoutHistory) {
+      if (entries.includes(saved) || !saved.views.axial) continue;
+      const items = orderSeries(groups[saved.group]).items;
+      const left = rememberedIndex(items);
+      if (left >= 0) saved.views.axial = { ...saved.views.axial, index: left, item: items[left] };
     }
     return selected ?? entries[0];
   }
@@ -4413,6 +6113,55 @@ function start() {
     }
   };
   const annotationToggle = byId("toggle-annotations");
+  async function snapshot(copy = false) {
+    const pane = dropZone.querySelector(".pane-main:not([hidden])");
+    const surface = pane?.contains(viewport) ? viewport
+      : mprSurfaces.find(surface => pane?.contains(surface)) ?? activeSurface;
+    if (!core.getImage(surface)) return;
+    if (pendingDraws.has(surface)) {
+      imageStatus.textContent = "Wait for the image to finish drawing before taking a snapshot.";
+      return;
+    }
+    const canvas = core.getEnabledElement(surface).canvas;
+    if (!canvas?.width || !canvas.height) return;
+    const png = new Promise((resolve, reject) => canvas.toBlob(blob => {
+      if (blob) resolve(blob);
+      else reject(Error("Could not capture the main pane."));
+    }, "image/png"));
+    try {
+      if (copy) {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+        imageStatus.textContent = "Snapshot copied.";
+      } else if (window.pacsmanDesktop?.saveSnapshot) {
+        const path = await window.pacsmanDesktop.saveSnapshot(new Uint8Array(await (await png).arrayBuffer()));
+        if (path) imageStatus.textContent = "Snapshot saved.";
+      } else if (window.showDirectoryPicker) {
+        const directory = await window.showDirectoryPicker({ mode: "readwrite" });
+        const file = await directory.getFileHandle("PACSman-snapshot-" + Date.now() + ".png", { create: true });
+        const output = await file.createWritable();
+        await output.write(await png);
+        await output.close();
+      } else {
+        const url = URL.createObjectURL(await png);
+        const link = Object.assign(document.createElement("a"), { href: url, download: "PACSman-snapshot.png" });
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (error) {
+      if (error.name !== "AbortError") imageStatus.textContent = error.message;
+    }
+  }
+  byId("snapshot").onclick = () => void snapshot();
+  document.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.repeat || !(event.ctrlKey || event.metaKey)
+        || event.altKey || event.shiftKey || document.querySelector("dialog[open]")
+        || event.target.closest?.("input, textarea, select, [contenteditable], #viewer-settings")) return;
+    const key = event.key.toLowerCase();
+    if (key !== "s" && (key !== "c" || window.getSelection()?.toString())) return;
+    if (!core.getImage(activeSurface)) return;
+    event.preventDefault();
+    void snapshot(key === "c");
+  });
   const crosshairToggle = byId("crosshair");
   annotationToggle.setAttribute("aria-pressed", preferences.annotations);
   crosshairToggle.setAttribute("aria-pressed", crosshairEnabled);
@@ -4424,7 +6173,7 @@ function start() {
   function setCrosshairEnabled(enabled) {
     crosshairEnabled = enabled;
     crosshairToggle.setAttribute("aria-pressed", enabled);
-    if (enabled && volume) centerCrosshair();
+    if (enabled && (volume || mprCuts)) centerCrosshair();
     else {
       crosshair = null;
       surfaces.forEach(drawMeasurements);
@@ -4434,65 +6183,258 @@ function start() {
 
   const settings = byId("viewer-settings");
   const settingsButton = byId("open-viewer-settings");
-  const settingsForm = settings.querySelector("form");
   const settingsError = settings.querySelector(".settings-error");
+  const version = document.querySelector('meta[name="pacsman-version"]')?.content;
+  const settingsNav = settings.querySelector(".settings-nav");
+  const preferenceFields = [...settings.querySelectorAll("[name]")].filter(field => field.name in preferences);
+  const settingsSection = name => settingsNav.querySelector(`[data-section="${name}"]`);
 
-  function positionSettings() {
-    const header = settingsButton.closest("header");
-    settings.style.setProperty("--settings-top", header.getBoundingClientRect().bottom + 4 + "px");
+  function showSettingsError(error) {
+    settingsError.textContent = error?.message ?? "";
+    settingsError.hidden = !error;
   }
 
-  function closeSettings(focus = false) {
-    settings.hidden = true;
-    settingsButton.setAttribute("aria-expanded", "false");
-    if (focus) settingsButton.focus();
+  function showSettingsSection(name) {
+    showSettingsError();
+    for (const button of settingsNav.querySelectorAll("button")) {
+      if (button.dataset.section === name) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    }
+    for (const section of settings.querySelectorAll(".settings-content > section")) {
+      section.hidden = section.dataset.section !== name;
+    }
+    if (name === "downloads") void updateDownloadLocation();
+    if (name === "pacs") void window.pacsSettings.show();
+  }
+
+  if (version) {
+    byId("settings-version").textContent = version;
+    settingsSection("updates").hidden = false;
+  }
+  if (window.pacsSettings) settingsSection("pacs").hidden = false;
+  if (window.pacsmanDesktop?.portableUpdate) {
+    settingsSection("updates").hidden = false;
+    byId("update-buttons").hidden = byId("full-download").hidden = false;
+    const status = byId("portable-update-status");
+    const notice = byId("update-notice");
+    const noticeStatus = byId("update-notice-status");
+    const noticeActions = notice.querySelector(".update-notice-actions");
+    const now = byId("settings-update-now");
+    const check = byId("check-update");
+    const noticeNow = byId("update-now");
+    let updating = false;
+    let ready = false;
+    function setReady(value) {
+      ready = value;
+      check.hidden = value;
+      now.textContent = noticeNow.textContent = value ? "Relaunch" : "Update now";
+      byId("update-later").textContent = value ? "Later" : "Update later";
+    }
+    async function applyUpdate() {
+      if (updating) return;
+      updating = now.disabled = check.disabled = noticeActions.hidden = true;
+      status.textContent = noticeStatus.textContent = ready ? "Relaunching..." : "Downloading update...";
+      try {
+        if (ready) {
+          // PACSman closes here, so keep the buttons off until it does.
+          await window.pacsmanDesktop.relaunchUpdate();
+          return;
+        }
+        await window.pacsmanDesktop.portableUpdate(false);
+        setReady(true);
+        status.textContent = noticeStatus.textContent = "Update ready. Relaunch PACSman to finish. Open studies will close.";
+        notice.hidden = settings.open;
+      } catch (error) {
+        // The verified download is kept, so updating again after a failed relaunch is quick.
+        setReady(false);
+        status.textContent = noticeStatus.textContent = error.message;
+        // Report the failure even if the notice was closed during the download.
+        notice.hidden = settings.open;
+      }
+      updating = now.disabled = check.disabled = noticeActions.hidden = false;
+    }
+    async function checkForUpdate(manual = false) {
+      if (check.disabled || updating || ready) return;
+      check.disabled = true;
+      if (manual) status.textContent = "Checking for updates…";
+      try {
+        const available = await window.pacsmanDesktop.checkUpdate();
+        if (updating) return;
+        if (available) {
+          noticeStatus.textContent = status.textContent = `PACSman ${available} is available.`;
+          for (const button of [settingsButton, settingsSection("updates")]) button.setAttribute("data-update-available", "");
+          settingsButton.setAttribute("aria-label", "Settings, update available");
+          now.hidden = false;
+          if (!manual) notice.hidden = false;
+        } else if (manual) {
+          status.textContent = "PACSman is up to date.";
+        }
+      } catch (error) {
+        if (manual) status.textContent = error.message;
+      } finally {
+        check.disabled = updating;
+      }
+    }
+    noticeNow.onclick = now.onclick = applyUpdate;
+    byId("update-later").onclick = byId("update-notice-close").onclick = () => { notice.hidden = true; };
+    check.onclick = () => checkForUpdate(true);
+    void checkForUpdate();
+    byId("download-full-exe").onclick = () => window.pacsmanDesktop.portableUpdate(true).catch(showSettingsError);
+  }
+  const downloadLocationPath = byId("download-location-path");
+  const chooseDownloadLocation = byId("choose-download-location");
+  const resetDownloadLocation = byId("reset-download-location");
+  let downloadLocationBusy = false;
+  let downloadLocationCustom = false;
+
+  async function updateDownloadLocation(change) {
+    if (downloadLocationBusy) return;
+    downloadLocationBusy = true;
+    chooseDownloadLocation.disabled = resetDownloadLocation.disabled = true;
+    showSettingsError();
+    try {
+      const location = change === undefined ? await json("/api/download-location")
+        : await window.pacsmanDesktop.setDownloadLocation(change === "reset");
+      if (location) {
+        downloadLocationPath.textContent = location.path;
+        downloadLocationCustom = location.custom;
+      }
+    } catch (error) {
+      showSettingsError(error);
+    } finally {
+      downloadLocationBusy = false;
+      chooseDownloadLocation.disabled = false;
+      resetDownloadLocation.disabled = !downloadLocationCustom;
+    }
+  }
+
+  if (window.pacsmanDesktop?.setDownloadLocation) {
+    settingsSection("downloads").hidden = false;
+    chooseDownloadLocation.onclick = () => updateDownloadLocation("choose");
+    resetDownloadLocation.onclick = () => updateDownloadLocation("reset");
+  }
+  window.pacsmanDesktop?.defaultApp?.().then(registered => {
+    byId("default-app").hidden = !registered;
+    byId("choose-default-app").onclick = () => window.pacsmanDesktop.defaultApp(true).catch(showSettingsError);
+  }).catch(console.error);
+  window.pacsmanDesktop?.risExtension?.().then(folder => {
+    if (!folder) return;
+    settingsSection("ris").hidden = false;
+    byId("ris-extension-path").textContent = folder;
+    const act = action => action().catch(showSettingsError);
+    byId("copy-ris-extension").onclick = event => act(async () => {
+      await navigator.clipboard.writeText(folder);
+      event.target.textContent = "Copied";
+    });
+    byId("show-ris-extension").onclick = () => act(() => window.pacsmanDesktop.risExtension(true));
+  }).catch(console.error);
+  const detectPerformance = byId("auto-detect-performance");
+  detectPerformance.onclick = async () => {
+    detectPerformance.disabled = true;
+    showSettingsError();
+    try {
+      await budgetRequest;
+      graphicsProbe = undefined;
+      const previous = preferences;
+      preferences = { ...preferences, performanceTier: "auto" };
+      try {
+        if (!await refreshCacheBudget()) throw new Error("Hardware detection is unavailable.");
+        viewerPreferences.save(preferences);
+        fillPreferences();
+      } catch (error) {
+        preferences = previous;
+        await refreshCacheBudget();
+        throw error;
+      }
+    } catch (error) {
+      showSettingsError(error);
+    } finally {
+      detectPerformance.disabled = false;
+    }
+  };
+
+  function fillPreferences() {
+    for (const field of preferenceFields) {
+      if (field.type === "checkbox") field.checked = preferences[field.name];
+      else field.value = preferences[field.name];
+    }
+  }
+
+  // Unsaved PACS changes keep the screen open. Every other setting applies as it is changed.
+  function closeSettings() {
+    if (window.pacsSettings?.unsaved()) {
+      showSettingsSection("pacs");
+      window.pacsSettings.remind();
+    } else settings.close();
   }
 
   settingsButton.onclick = () => {
-    if (!settings.hidden) { closeSettings(); return; }
-    for (const [name, value] of Object.entries(preferences)) {
-      const field = settingsForm.elements.namedItem(name);
-      if (typeof value === "boolean") field.checked = value;
-      else field.value = value;
-    }
-    settingsError.hidden = true;
-    positionSettings();
-    settings.hidden = false;
-    settingsButton.setAttribute("aria-expanded", "true");
-    settingsForm.querySelector("summary").focus({preventScroll: true});
+    fillPreferences();
+    showSettingsSection(settingsNav.querySelector("[aria-current]").dataset.section);
+    settings.showModal();
+    settingsNav.querySelector("[aria-current]").focus();
   };
-  settingsForm.querySelector("[data-cancel]").onclick = () => closeSettings(true);
-  settings.addEventListener("keydown", event => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeSettings(true);
+  settingsNav.onclick = event => {
+    const button = event.target.closest("button");
+    if (button) showSettingsSection(button.dataset.section);
+  };
+  byId("enable-performance-log").onclick = event => {
+    enablePerformanceLogging();
+    event.currentTarget.textContent = "Recording";
+    event.currentTarget.disabled = true;
+    void refreshCacheBudget();
+  };
+  byId("performance-console").addEventListener("toggle", event => {
+    if (event.currentTarget.open) byId("enable-performance-log").click();
+  });
+  byId("export-performance-log").onclick = () => {
+    enablePerformanceLogging();
+    byId("download-performance-log").click();
+  };
+  byId("copy-performance-log").onclick = async event => {
+    const button = event.currentTarget;
+    try {
+      await navigator.clipboard.writeText(performanceReport());
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Use Export log";
     }
-  });
-  document.addEventListener("pointerdown", event => {
-    if (!settings.hidden && !settings.contains(event.target) && !settingsButton.contains(event.target)) closeSettings();
-  });
-  window.addEventListener("resize", () => { if (!settings.hidden) positionSettings(); });
-  settingsForm.onsubmit = event => {
+    setTimeout(() => { button.textContent = "Copy log"; }, 2000);
+  };
+  byId("viewer-settings-close").onclick = closeSettings;
+  settings.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
     event.preventDefault();
-    const data = new FormData(settingsForm);
-    const next = {
-      layout: data.get("layout"),
-      crosshair: data.has("crosshair"), annotations: data.has("annotations"),
-    };
+    event.stopPropagation();
+    closeSettings();
+  });
+  settings.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeSettings();
+  });
+  settings.addEventListener("pointerdown", event => {
+    if (event.target === settings) closeSettings();
+  });
+  settings.addEventListener("change", event => {
+    const field = event.target;
+    if (!preferenceFields.includes(field)) return;
+    const next = { ...preferences, [field.name]: field.type === "checkbox" ? field.checked : field.value };
+    showSettingsError();
     try {
       viewerPreferences.save(next);
     } catch {
-      settingsError.textContent = "Could not save settings on this device.";
-      settingsError.hidden = false;
+      fillPreferences();
+      showSettingsError(new Error("Could not save settings on this device."));
       return;
     }
     preferences = next;
-    annotationToggle.setAttribute("aria-pressed", next.annotations);
-    if (crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
-    closeSettings(true);
-  };
+    if (field.name === "performanceTier") void refreshCacheBudget();
+    if (field.name === "annotations") annotationToggle.setAttribute("aria-pressed", next.annotations);
+    if (field.name === "crosshair" && crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
+    if (field.name === "shortCrosshair") surfaces.forEach(drawMeasurements);
+  });
   function setTool(tool) {
+    if (tool === "measure" && activeTool !== "measure") toolBeforeRuler = activeTool;
     activeTool = tool;
     byId("ruler-options").hidden = tool !== "measure";
     byId("measure").setAttribute("aria-expanded", tool === "measure");
@@ -4510,11 +6452,11 @@ function start() {
     }
     stopAutoAlignment();
     comparison?.columns.forEach(resetComparisonOblique);
-    const resetSurfaces = volume ? mprSurfaces : [activeSurface];
+    const resetSurfaces = volume || mprCuts ? mprSurfaces.filter(core.getImage) : [activeSurface];
     for (const surface of resetSurfaces) setEnhancement(surface, 0);
     if (oblique && volume) resetPlanes();
-    if (volume) {
-      for (const surface of mprSurfaces) core.reset(surface);
+    if (volume || mprCuts) {
+      for (const surface of resetSurfaces) core.reset(surface);
     } else core.reset(activeSurface);
     updateWindowPresetLabel();
   };
@@ -4524,7 +6466,7 @@ function start() {
     const key = event.key.toLowerCase();
     const orientation = { a: "axial", c: "coronal", s: "sagittal" }[key];
     const target = paneMenu?.surface ?? activeSurface;
-    if (!event.shiftKey && orientation && core.getImage(target) && (gridPanes.get(target.id)?.geometry || volume)) {
+    if (!event.shiftKey && orientation && core.getImage(target) && (gridPanes.get(target.id)?.geometry || volume || mprCuts)) {
       event.preventDefault();
       closeGridViewMenu(true);
       selectPaneOrientation(target, orientation);
@@ -4548,17 +6490,30 @@ function start() {
       if (event.button === 3 || event.button === 4) event.preventDefault();
     }, { capture: true, passive: false });
   }
+  window.addEventListener("keydown", event => {
+    if (event.key !== "BrowserForward" || byId("measure").disabled ||
+        document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    if (!event.repeat) setTool("measure");
+  }, { capture: true });
   window.addEventListener("mousedown", event => {
     if (event.button === 1 && event.target.closest?.(".imaging-surface")) event.preventDefault();
   }, { capture: true });
-  window.addEventListener("pointermove", event => dragging?.move(event));
+  window.addEventListener("pointermove", event => {
+    if (event.pointerType === "mouse" && event.buttons === 0) dragging?.cancel();
+    else dragging?.move(event);
+  });
+  window.addEventListener("pointercancel", event => {
+    if (dragging?.startEvent.pointerId === event.pointerId) dragging.cancel();
+  });
+  window.addEventListener("blur", () => dragging?.cancel());
   window.addEventListener("pointerup", event => dragging?.finish(event));
 
   function viewDropTarget(event, source) {
     const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".pane");
     if (!target || target === source || target.hidden) return null;
     if (gridLayout) return target.classList.contains("grid-pane") ? target : null;
-    return volume && mprSurfaces.some(surface => surface.closest(".pane") === target) ? target : null;
+    return (volume || mprCuts) && mprSurfaces.some(surface => surface.closest(".pane") === target) ? target : null;
   }
 
   function comparisonViewSlot(pane) {
@@ -4571,6 +6526,7 @@ function start() {
     const first = gridPanes.get(source.dataset.plane);
     const second = gridPanes.get(target.dataset.plane);
     const column = comparison?.byPane.get(first);
+    const otherColumn = comparison?.byPane.get(second);
     if (column?.states.length > 1 && column === comparison.byPane.get(second) &&
         comparisonViewSlot(source) >= 0 && comparisonViewSlot(target) >= 0) {
       swapComparisonViews(source, target);
@@ -4584,10 +6540,17 @@ function start() {
       return area !== "auto" ? area : (Math.floor(i / width) + 1) + " / " + (i % width + 1);
     });
     visible.forEach((pane, i) => { pane.style.gridArea = areas[i]; });
-    const area = source.style.gridArea;
-    source.style.gridArea = target.style.gridArea;
-    target.style.gridArea = area;
-    requestAnimationFrame(() => [first, second].forEach(({ surface }) => core.resize(surface, true)));
+    const pairs = column && otherColumn && column !== otherColumn &&
+      column.states.length === otherColumn.states.length
+      ? column.states.map((state, index) => [state.surface.closest(".pane"), otherColumn.states[index].surface.closest(".pane")])
+      : [[source, target]];
+    for (const [a, b] of pairs) {
+      if (a.hidden || b.hidden) continue;
+      [a.style.gridArea, b.style.gridArea] = [b.style.gridArea, a.style.gridArea];
+    }
+    requestAnimationFrame(() => pairs.flat().forEach(pane => {
+      if (!pane.hidden) core.resize(gridPanes.get(pane.dataset.plane).surface, true);
+    }));
   }
 
   function swapComparisonViews(source, target) {
@@ -4675,12 +6638,19 @@ function start() {
       else openGridViewMenu(surface, viewButton);
     };
     pane.append(viewButton);
-    surface.addEventListener("cornerstoneimagerendered", () => {
+    surface.addEventListener("cornerstoneimagerendered", event => {
+      traceScrollPaint(surface, event.detail.image);
       const profile = performanceLogging && comparison?.byPane.has(gridPanes.get(surface.id));
       const started = profile ? performance.now() : 0;
       drawMeasurements(surface);
       updateDisplayReadout(surface);
       if (profile) recordPerformance("render-callback", { pane: surface.id, durationMs: ms(performance.now() - started) });
+    });
+    // Windows can take a canvas back, for example after sleep. It returns empty.
+    pane.querySelector(".measurement").addEventListener("contextrestored", event => {
+      overlayStates.delete(event.target);
+      drawnScales.delete(event.target);
+      drawMeasurements(surface);
     });
     const grid = gridPanes.get(surface.id);
     pane.addEventListener("dragover", event => {
@@ -4723,9 +6693,12 @@ function start() {
     surface.addEventListener("auxclick", event => event.preventDefault());
     const wheel = grid ?? {};
     surface.addEventListener("wheel", event => {
-      if (!core.getImage(surface) || !event.deltaY) return;
+      const joined = isJoinedSeries(grid ? grid.items : surface === viewport ? stackItems : []);
+      // An image that failed to decode must not stop the scroll through joined series.
+      if ((!core.getImage(surface) && !joined) || !event.deltaY) return;
       event.preventDefault();
-      const direction = -Math.sign(event.deltaY);
+      // Joined series open on their first image, so wheel down moves forward, down the series list.
+      const direction = joined ? Math.sign(event.deltaY) : -Math.sign(event.deltaY);
       const paced = grid && comparison?.columns.length >= 3 && comparison.byPane.has(grid);
       wheel.wheelDelta = paced || !wheel.wheelFrame ? direction : wheel.wheelDelta + direction;
       if (wheel.wheelFrame) return;
@@ -4734,9 +6707,11 @@ function start() {
       wheel.wheelFrame = requestAnimationFrame(() => {
         wheel.wheelFrame = null;
         if (layout !== gridLayout || seriesAtInput !== (grid ? grid.items : stack) ||
-            !core.getImage(surface) || !wheel.wheelDelta) return;
+            (!core.getImage(surface) && !joined) || !wheel.wheelDelta) return;
         if (surface !== activeSurface) selectSurface(surface);
-        step(surface, wheel.wheelDelta);
+        if (joined && stepToJoinedSeries(surface, wheel.wheelDelta)) return;
+        // Already in an animation frame, so the image can be drawn in this one.
+        step(surface, wheel.wheelDelta, true);
       });
     }, { passive: false });
     surface.addEventListener("keydown", event => {
@@ -4756,19 +6731,26 @@ function start() {
         surface.focus({ preventScroll: true });
         selectSurface(surface);
       }
+      if (event.pointerType === "mouse" && dragging?.startEvent.pointerId === event.pointerId) {
+        dragging.cancel();
+      }
       if (!core.getImage(surface) || dragging) return;
       const label = event.button === 0 && measurementLabelAt(event, surface);
       const resize = !label && event.button === 0 ? rulerHandleAt(event, surface, activeTool !== "measure") : null;
       const handle = !label && !resize && event.button === 0 && activeTool === "scroll"
         ? (grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface)) : null;
-      const rightDrag = grid || volume ? "swap-view" : "none";
+      const rightDrag = grid || volume || mprCuts ? "swap-view" : "none";
       const mode = label ? "measurement-label" : resize ? "measure" : handle ? (grid ? "comparison-guide" : "crosshair") : [activeTool, "level", rightDrag, "pan", "measure"][event.button];
       if (!mode || (mode === "ellipse" && byId("ellipse").disabled)) return;
       event.preventDefault();
+      if ((mode === "measure" || mode === "ellipse") && pendingDraws.has(surface)) {
+        imageStatus.textContent = "Wait for the image to finish drawing before measuring.";
+        return;
+      }
       surface.focus({ preventScroll: true });
       selectSurface(surface);
       const point = { x: event.clientX, y: event.clientY };
-      dragging = { surface, mode, handle, startEvent: event, start: point, point, moved: false, remainder: 0, move, finish };
+      dragging = { surface, mode, handle, startEvent: event, start: point, point, moved: false, remainder: 0, move, finish, cancel: cancelDrag };
       if (mode === "rotate-image") startRollRotate(dragging);
       if (label) {
         dragging.label = label;
@@ -4878,6 +6860,7 @@ function start() {
           step(surface, slices);
         }
       } else if (dragging.measure) {
+        if (pendingDraws.has(surface)) return;
         dragging.measure[dragging.resizeEnd || "end"] = imagePoint(event, surface);
         drawMeasurements(surface);
       } else if (dragging.mode === "level") {
@@ -4927,8 +6910,14 @@ function start() {
         cancelAnimationFrame(dragging.frame);
         rollVolume(dragging, event.clientX, event.clientY, false);
       }
+      // A redraw that began during the gesture makes a new measurement meaningless.
+      if (dragging.measure && pendingDraws.has(surface)) {
+        if (!dragging.resizeEnd) imageStatus.textContent = "Measurement not added: the image was still drawing.";
+        dragging.measure = undefined;
+      }
       if (dragging.measure) {
         const { start, end, kind } = dragging.measure;
+        const volumeMeasurement = kind === "measure" && calculateVolume.checked;
         const sufficient = kind === "ellipse" ? Math.abs(start.x - end.x) >= 1 && Math.abs(start.y - end.y) >= 1
           : Math.hypot(start.x - end.x, start.y - end.y) >= .5;
         if (!dragging.resizeEnd && sufficient) {
@@ -4936,7 +6925,7 @@ function start() {
           const key = measureKey(surface);
           measurements.set(key, [...(measurements.get(key) || []), dragging.measure]);
           selectedMeasurement = dragging.measure;
-          if (kind === "measure" && calculateVolume.checked) {
+          if (volumeMeasurement) {
             const items = gridPanes.get(surface.id)?.items ?? stackItems;
             const study = value(items[0] ?? {}, "0020000D");
             if (volumeStudy !== study) volumeRulers = [];
@@ -4945,11 +6934,11 @@ function start() {
             if (volumeRulers.length === 3) {
               for (const ruler of volumeRulers) ruler.volumeGroup = volumeRulers;
               clearVolumeSession();
-              setTool("scroll");
             } else updateVolumeCount();
+            if (activeTool === "measure") setTool(toolBeforeRuler);
           }
         }
-        if (!calculateVolume.checked && (!dragging.resizeEnd || activeTool === "measure")) setTool("scroll");
+        if (!volumeMeasurement && !calculateVolume.checked && (!dragging.resizeEnd || activeTool === "measure")) setTool("scroll");
         if (dragging.resizeEnd && dragging.measure.volumeGroup) {
           surfaces.filter(item => item !== surface && !item.closest(".pane").hidden).forEach(drawMeasurements);
         }
@@ -4958,25 +6947,27 @@ function start() {
       dragging = undefined;
       drawMeasurements(surface);
     }
+    function cancelDrag() {
+      const gesture = dragging;
+      const roll = gesture.roll && gesture.moved;
+      const refine = oblique && gesture.mode === "crosshair";
+      const column = gesture.mode === "comparison-guide" && comparison?.byPane.get(grid);
+      cancelAnimationFrame(gesture.frame);
+      cancelAnimationFrame(gesture.zoomFrame);
+      gesture.swapTarget?.classList.remove("is-drop-target");
+      dragging = undefined;
+      if (roll) rollVolume(gesture, gesture.point.x, gesture.point.y, false);
+      else if (refine) renderOblique();
+      else if (column?.oblique) renderComparisonOblique(column);
+      else drawMeasurements(surface);
+    }
     surface.addEventListener("lostpointercapture", event => {
-      if (dragging?.surface === surface) {
-        if (dragging.chord && event.buttons) return;
-        const roll = dragging.roll && dragging.moved && dragging;
-        const refine = oblique && dragging.mode === "crosshair";
-        const column = dragging.mode === "comparison-guide" && comparison?.byPane.get(grid);
-        cancelAnimationFrame(dragging.frame);
-        cancelAnimationFrame(dragging.zoomFrame);
-        dragging.swapTarget?.classList.remove("is-drop-target");
-        dragging = undefined;
-        if (roll) rollVolume(roll, roll.point.x, roll.point.y, false);
-        else if (refine) renderOblique();
-        else if (column?.oblique) renderComparisonOblique(column);
-        else drawMeasurements(surface);
-      }
+      if (dragging?.surface === surface && !(dragging.chord && event.buttons)) cancelDrag();
     });
     surface.addEventListener("pointerleave", () => surface.classList.remove("crosshair-handle"));
     new ResizeObserver(() => {
       if (dropZone.hasAttribute("data-pane-expanded") && !surface.clientWidth) return;
+      paneSizes.set(surface, { width: surface.clientWidth, height: surface.clientHeight });
       if (core.getEnabledElements().some(entry => entry.element === surface)) core.resize(surface);
       drawMeasurements(surface);
     }).observe(surface);
