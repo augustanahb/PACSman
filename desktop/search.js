@@ -138,6 +138,33 @@ for (const input of modalityFilters) {
   input.onchange = () => { allModalities.checked = !modalityFilters.some(option => option.checked); };
 }
 
+// The study date and modality chosen last are there again the next time. "Show all studies of the patient" sets the
+// date by itself, so only changes made by hand are kept.
+const dateInputs = ["specific", "from", "to"].map(name => byId("study-date-" + name));
+function rememberFilters() {
+  try {
+    localStorage.setItem("pacs-search-filters", JSON.stringify({
+      date: dateMode.value, dates: dateInputs.map(input => input.value),
+      modalities: modalityFilters.filter(input => input.checked).map(input => input.value),
+    }));
+  } catch { /* The next search window starts with the usual choices. */ }
+}
+function recallFilters() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem("pacs-search-filters")); } catch { /* Start with the usual choices. */ }
+  if (Array.isArray(saved?.modalities)) {
+    for (const input of modalityFilters) input.checked = saved.modalities.includes(input.value);
+    allModalities.checked = !modalityFilters.some(input => input.checked);
+  }
+  if (Array.isArray(saved?.dates)) dateInputs.forEach((input, i) => { input.value = saved.dates[i] ?? ""; });
+  const [specific, from, to] = dateInputs.map(input => input.value);
+  const complete = { specific, range: from && to && from <= to }[saved?.date] ?? true;
+  if (complete && [...dateMode.options].some(option => option.value === saved?.date)) dateMode.value = saved.date;
+  dateMode.onchange();
+}
+recallFilters();
+for (const input of [dateMode, ...dateInputs, allModalities, ...modalityFilters]) input.addEventListener("change", rememberFilters);
+
 function dateQuery() {
   const compact = date => date.replaceAll("-", "");
   const day = offset => {
