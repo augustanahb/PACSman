@@ -604,19 +604,20 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #toggle-annotations[aria-pressed="true"] .annotation-slash { display: none; }
 
 /* Tools are icons; the active one is filled and also shows its name and key. One tool is active at a time.
-   Inside More tools every tool keeps its name. */
-.toolbar .tool-group .shortcut-tool:not([aria-label="Clear all annotations"], #toggle-volume-rendering)[aria-pressed="true"]:enabled { width: auto; padding: 0 11px 0 9px; border-radius: 16px; }
-.toolbar .tool-group .shortcut-tool:not(#toggle-volume-rendering, [aria-pressed="true"]:enabled) small { display: none; }
-.toolbar .shortcut-tool[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; }
-.toolbar .shortcut-tool[aria-pressed="true"]:enabled small { font-weight: 750; }
+   Inside More tools every tool keeps its name.
+   While 3D is open (volume-open) the tools are dimmed but keep their size, so nothing in the toolbar moves. */
+.toolbar .tool-group .shortcut-tool:not([aria-label="Clear all annotations"], #toggle-volume-rendering)[aria-pressed="true"]:is(:enabled, .volume-open *) { width: auto; padding: 0 11px 0 9px; border-radius: 16px; }
+.toolbar .tool-group .shortcut-tool:not(#toggle-volume-rendering, [aria-pressed="true"]:is(:enabled, .volume-open *)) small { display: none; }
+.toolbar .shortcut-tool[aria-pressed="true"]:is(:enabled, .volume-open *) { background: var(--active-tool); color: #fff; }
+.toolbar .shortcut-tool[aria-pressed="true"]:is(:enabled, .volume-open *) small { font-weight: 750; }
 .toolbar #toggle-volume-rendering small { font-size: 13px; font-weight: 700; }
-.toolbar .shortcut-tool[aria-pressed="true"]:enabled kbd { color: inherit; font-weight: 650; }
+.toolbar .shortcut-tool[aria-pressed="true"]:is(:enabled, .volume-open *) kbd { color: inherit; font-weight: 650; }
 /* On a narrow window the active tool can sit inside More tools. */
 .toolbar .more-tools:has(:is(#scroll, #level, #rotate-image, #zoom, #pan, #measure, #ellipse, #enhance)[aria-pressed="true"]) > summary { background: var(--active-tool); color: #fff; }
 /* On/off buttons that are on turn round and fill with a softer blue than the active tool, which also has a name. */
-.toolbar .tool-group :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { border-radius: 16px; background: var(--active-tool); color: #fff; }
+.toolbar .tool-group :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:is(:enabled, .volume-open *) { border-radius: 16px; background: var(--active-tool); color: #fff; }
 .toolbar .tool-group :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled:hover { background: #3f6184; }
-.toolbar .more-tools :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; }
+.toolbar .more-tools :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:is(:enabled, .volume-open *) { background: var(--active-tool); color: #fff; }
 .series-actions button[aria-pressed="true"]:enabled,
 .series-view-controls button[aria-pressed="true"]:enabled { border-radius: 14px; background: var(--active-tool); color: #fff; }
 #toggle-annotations .annotation-slash path:first-child { stroke: var(--panel); stroke-width: 4.5; }
