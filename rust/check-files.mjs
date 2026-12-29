@@ -64,6 +64,9 @@ async function expectImages(page, count) {
 try {
   open("slice 5.dcm");
   const page = await findViewer();
+  const broken = await evaluate(page, `Promise.all([...document.images].filter(image => image.hasAttribute("src"))
+    .map(image => image.decode().then(() => "", () => image.getAttribute("src")))).then(names => names.filter(Boolean).join(", "))`);
+  if (broken) throw Error("The app cannot show these pictures: " + broken);
   await expectImages(page, 9);
   open("IM0002", "Open in PACSman");
   await expectImages(page, 6);

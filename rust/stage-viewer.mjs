@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 
 const root = new URL("../", import.meta.url);
 const output = new URL("./viewer-assets/", import.meta.url);
@@ -10,11 +10,12 @@ const files = [
   "desktop/export-dialog.js", "desktop/export-dialog.css", "desktop/search.js", "desktop/study-table.js", "desktop/pacs-settings.js",
   "desktop/other-studies.js",
 ];
+await rm(output, { recursive: true, force: true });
 await mkdir(new URL("./desktop/icons/", output), { recursive: true });
 await Promise.all(files.map(file => copyFile(new URL(file, root), new URL(file, output))));
 await Promise.all(["desktop-bridge.js", "windows-titlebar.js", "windows-titlebar.css"].map(file =>
   copyFile(new URL(file, import.meta.url), new URL(file, output))));
-await Promise.all(["viewer/", "vendor/", "References/"].map(folder =>
+await Promise.all(["viewer/", "vendor/", "images/", "References/"].map(folder =>
   cp(new URL(folder, root), new URL(folder, output), { recursive: true })));
 for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html"]) {
   const html = await readFile(new URL(page, root), "utf8");
@@ -34,3 +35,17 @@ for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html
       .replace('aria-label="Downloaded studies"', 'aria-label="Worklist studies"'));
   }
 }
+
+// The app contains only what was copied above, so stop the build when a page or style sheet asks for a file that is not there.
+const missing = [];
+for (const file of await readdir(output, { recursive: true })) {
+  const pattern = { html: /\s(?:src|href)="([^"]+)"/g, css: /url\(["']?([^"')]+)/g }[file.split(".").pop()];
+  if (!pattern) continue;
+  const name = file.replaceAll("\\", "/");
+  for (const [, link] of (await readFile(new URL(name, output), "utf8")).matchAll(pattern)) {
+    if (/^(#|[a-z]+:)/i.test(link)) continue;
+    const target = new URL("." + new URL(link, "http://app/" + name).pathname, output);
+    await access(target).catch(() => missing.push(`${name} needs ${link}`));
+  }
+}
+if (missing.length) throw Error("Files are missing from the app:\n" + missing.join("\n"));
