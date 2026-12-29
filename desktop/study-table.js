@@ -240,7 +240,6 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
       if (dragSelection) {
         handle = document.createElement("span");
         handle.className = "study-row-grip";
-        handle.textContent = "⋮⋮";
         handle.title = "Drag to reorder this study";
         handle.setAttribute("aria-hidden", "true");
         row.cells[0].prepend(handle);
@@ -333,6 +332,7 @@ function connectStudyMenu(menu, onAction) {
   let sourceRow;
   function hide() {
     menu.hidden = true;
+    if (sourceRow?.hasAttribute("aria-expanded")) sourceRow.setAttribute("aria-expanded", "false");
   }
 
   menu.addEventListener("click", event => {
@@ -362,12 +362,14 @@ function connectStudyMenu(menu, onAction) {
 
   return {
     hide,
-    show(event, row) {
+    // Below a button, the menu lines up with `anchor`, the group that the button is in.
+    show(event, row, anchor = row) {
       sourceRow = row;
-      const bounds = row.getBoundingClientRect();
+      const bounds = anchor.getBoundingClientRect();
       menu.hidden = false;
+      if (row.hasAttribute("aria-expanded")) row.setAttribute("aria-expanded", "true");
       const x = event?.clientX ?? bounds.left;
-      const y = event?.clientY ?? bounds.bottom;
+      const y = event?.clientY ?? bounds.bottom + (anchor === row ? 0 : 4);
       menu.style.left = Math.max(0, Math.min(x, innerWidth - menu.offsetWidth - 5)) + "px";
       menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight - 5)) + "px";
       enabledButtons()[0]?.focus();

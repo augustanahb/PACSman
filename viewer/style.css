@@ -16,6 +16,8 @@
   --active-tool: #34526f;
   --selected: #3e4a59;
   --hover: #333537;
+  --tonal: #303a46;
+  --tonal-text: #d9e4f2;
   --warning: #e3b96b;
   --error: #ff9b8f;
   accent-color: var(--accent);
@@ -73,15 +75,13 @@ li span { display: block; font-size: .82rem; margin-top: .2rem; color: var(--mut
 #viewport.has-image.pan-active:active { cursor: grabbing; }
 .empty-viewport { position: absolute; inset: 0; display: grid; place-content: center; padding: 1rem; text-align: center; pointer-events: none; }
 .empty-viewport strong { font-size: 1.2rem; }
-.empty-viewport p { margin: .4rem 0 0; }
 #viewport.has-image + .empty-viewport { display: none; }
 header { position: relative; z-index: 5; }
 .study-menus { position: relative; display: grid; grid-template-columns: max-content minmax(0, 1fr) 30px 30px; gap: .2rem; align-items: center; align-self: stretch; padding: .25rem .45rem; }
 .app-brand { display: flex; align-items: center; gap: .35rem; font-weight: 700; white-space: nowrap; }
 .app-brand img { display: block; }
-.study-menus :is(#pacs-menu, #downloads-menu) svg { flex-basis: 15px; width: 15px; height: 15px; }
 .study-menus .open-trigger { display: flex; align-items: center; justify-content: center; gap: .18rem; padding: 0 .2rem; height: 30px; min-height: 30px; }
-.study-menus .open-trigger svg { flex: 0 0 13px; width: 13px; }
+.study-menus .open-trigger svg { flex: 0 0 16px; width: 16px; height: 16px; }
 .menu { position: relative; }
 .menu summary { list-style: none; cursor: pointer; padding: .4rem .65rem; border-radius: 16px; }
 .menu summary::-webkit-details-marker { display: none; }
@@ -90,7 +90,17 @@ header { position: relative; z-index: 5; }
 .menu .open-trigger:hover, .menu[open] .open-trigger { background: var(--hover); }
 .open-trigger svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
 .menu-panel { position: absolute; top: calc(100% + .35rem); left: 0; width: min(310px, 78vw); max-height: 70vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: .85rem; box-shadow: 0 .65rem 1.5rem #0008; }
-.file-menu { display: grid; gap: .4rem; }
+svg.symbol.symbol { fill: currentColor; stroke: none; }
+.menu[open] .symbol-closed, .menu:not([open]) .symbol-open { display: none; }
+.menu-panel.file-menu { display: grid; width: 196px; padding: 4px; border: 0; background: var(--control); }
+.file-menu button { display: flex; align-items: center; gap: 10px; height: 36px; min-height: 0; padding: 0 12px; border-radius: 4px; background: none; font-size: 12px; font-weight: 500; text-align: left; }
+.file-menu button:first-child { border-radius: 12px 12px 4px 4px; }
+.file-menu button:nth-last-child(1 of button:not([hidden])) { border-radius: 4px 4px 12px 12px; }
+.menu-panel.file-menu button:hover:enabled:not([hidden]) { border-radius: 12px; background: var(--selected); }
+.file-menu button[hidden] { display: none; }
+.file-menu svg { flex: none; width: 18px; height: 18px; color: var(--accent); }
+.file-menu #worklist-menu { position: relative; margin-top: 9px; }
+#worklist-menu::before { content: ""; position: absolute; inset: -5px 12px auto; border-top: 1px solid var(--line); }
 .study-menus :is(#pacs-menu, #downloads-menu) { width: 30px; }
 .worklist-drawer { left: 0; top: 100%; width: min(680px, 96vw); height: calc(100dvh - 43px); max-height: none; border-radius: 0 .45rem 0 0; }
 .view-menu dl { margin-bottom: 0; display: grid; grid-template-columns: max-content 1fr; gap: .35rem .65rem; }
@@ -100,7 +110,6 @@ header { position: relative; z-index: 5; }
 .worklist .patient-summary dl { display: grid; gap: .25rem; }
 .worklist .patient-summary dl div { display: grid; grid-template-columns: 5.4rem minmax(0, 1fr); }
 .worklist > h2 { margin: 1rem 0 .4rem; }
-.empty-viewport p { color: var(--muted); }
 .image-stage { display: grid; border: 0; gap: .4rem; background: none; overflow: visible; }
 .image-stage.mpr { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
 #volume-rendering { position: absolute; inset: 0; z-index: 3; overflow: hidden; border: 1px solid transparent; border-radius: 12px; background: #000; }
@@ -204,7 +213,18 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 #study-empty { margin: .45rem .2rem; }
 #image-status:empty { display: none; }
 .empty-viewport strong { font-size: 13px; }
-.empty-viewport p { font-size: 11px; }
+/* The start screen: the hand from the app icon and two buttons, only while no study is open and where there is room. */
+.startup-art, .startup-actions { display: none; }
+@container (width >= 360px) and (height >= 300px) {
+  body:has(#study-empty:not([hidden])) .empty-viewport { justify-items: center; }
+  body:has(#study-empty:not([hidden])) .empty-viewport strong { font-size: 15px; }
+  body:has(#study-empty:not([hidden])) .startup-art { display: block; width: min(720px, 100cqw - 2rem, (100cqh - 130px) * 1.6); height: auto; }
+  body:has(#study-empty:not([hidden])) .startup-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; margin-top: 16px; }
+}
+.startup-actions button { display: flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 20px; border-radius: 8px 20px 20px 8px; font-weight: 650; pointer-events: auto; }
+.startup-actions button:first-child { border-radius: 20px 8px 8px 20px; background: var(--active-tool); color: #fff; }
+.startup-actions button:first-child:hover { background: color-mix(in srgb, var(--active-tool), #fff 8%); }
+.startup-actions svg { width: 18px; height: 18px; }
 #dicom-loading { position: absolute; z-index: 4; right: .65rem; bottom: 1.65rem; width: min(260px, calc(100% - 1.3rem)); padding: .7rem .85rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); font-size: 11px; pointer-events: none; }
 #dicom-loading { box-shadow: 0 .3rem 1rem #0009; }
 /* viewer/progress-bar.js draws the progress bars. */
@@ -349,7 +369,6 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 #toggle-added-studies.is-showing .eye-slash { display: none; }
 #toggle-added-studies::after { content: ""; position: absolute; inset: -4px -6px; }
 #other-studies:not([open]) #toggle-added-studies { display: none; }
-#worklist-menu { background: var(--selected); }
 #other-studies ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; max-height: 124px; overflow-y: auto; scrollbar-width: thin; }
 #other-studies li button { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-content: center; row-gap: 1px; width: 100%; height: 40px; box-sizing: border-box; padding: 4px 10px 4px 19px; border-radius: 4px; text-align: left; line-height: 1.25; }
 #other-studies li:first-child button { border-top-left-radius: 10px; border-top-right-radius: 10px; }
@@ -372,7 +391,7 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 .series-actions button:last-child { border-radius: 8px 14px 14px 8px; }
 .series-actions small { font: inherit; }
 /* Button labels all look like the active tool's name in the toolbar. */
-#worklist-menu, .series-actions button, .toolbar #window-preset { font-size: 10px; font-weight: 750; }
+.series-actions button, .toolbar #window-preset { font-size: 10px; font-weight: 750; }
 .series-actions svg { flex: 0 0 11px; width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 #series-list { display: grid; gap: 3px; margin: 0; }
 #series-list button { position: relative; display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border-radius: 4px; }
@@ -414,14 +433,8 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 }
 
 /* PACS server picker and settings dialog */
-.worklist-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: .55rem; }
 /* The study stands out over its series: larger, white and bold, with its date in quieter text below. */
 .series-study-heading { grid-column: 1 / -1; padding: 3px 2px; color: #fff; font-size: 12.5px; font-weight: 650; }
-.worklist-heading h2 { margin: 0; }
-.worklist-heading button { display: grid; place-items: center; width: 30px; min-height: 28px; padding: 0; }
-.worklist-heading button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
-.modality-options { display: flex; gap: .75rem; flex-wrap: wrap; margin: 0; min-width: 0; }
-.modality-options legend { color: var(--muted); }
 #pacs-settings { width: min(640px, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 0; border: 0; border-radius: 28px; background: var(--surface); color: var(--text); box-shadow: 0 1rem 3rem #000b; }
 #pacs-settings::backdrop { background: #000a; }
 #pacs-settings > form { padding: 0 1.1rem; max-height: calc(100dvh - 2rem); overflow: auto; }
@@ -686,19 +699,6 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 :root:has(#toggle-annotations[aria-pressed="true"]) .image-stage[data-layout^="compare"] .grid-pane .imaging-surface.has-image ~ .pane-view { top: 4.8rem; }
 
 .search-results { overflow-x: auto; }
-#studies { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
-#studies :is(th, td) { padding: .3rem .4rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
-#studies th { color: var(--muted); font-weight: 600; }
-#studies td { max-width: 15rem; overflow: hidden; text-overflow: ellipsis; }
-#studies tbody tr { cursor: default; }
-#studies tbody tr:hover { background: var(--hover); }
-#studies tbody tr[aria-selected="true"] { background: var(--selected); color: #fff; }
-#studies tbody tr[aria-selected="true"] td:first-child { border-radius: 10px 0 0 10px; }
-#studies tbody tr[aria-selected="true"] td:last-child { border-radius: 0 10px 10px 0; }
-#studies tr:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-#search-study-menu { position: fixed; z-index: 12; display: grid; min-width: 150px; padding: .35rem; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 .5rem 1rem #0009; }
-#search-study-menu button { padding: .28rem .6rem; min-height: 24px; border-radius: 9px; text-align: left; border-color: transparent; background: transparent; }
-#search-study-menu button:hover, #search-study-menu button:focus-visible { background: var(--control); }
 
 .series-import-list { display: grid; gap: 3px; list-style: none; margin: 0; padding: 0; }
 .series-import-list:empty, .series-import-list [hidden] { display: none; }

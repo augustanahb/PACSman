@@ -1,39 +1,68 @@
-.search-window { display: block; background: var(--bg); min-height: 0; height: 100dvh; }
-.search-window .search-layout { display: grid; grid-template-columns: clamp(205px, 31%, 310px) minmax(0, 1fr); gap: .5rem; height: 100%; min-height: 0; padding: .5rem; }
-.search-filters, .search-list { min-width: 0; min-height: 0; background: var(--surface); border-radius: 16px; }
-.search-filters { align-self: start; max-height: 100%; overflow: auto; padding: 1rem; }
-.search-filters .worklist-heading h2 { font-size: 18px; }
-.search-window #search { display: grid; gap: .65rem; }
-.search-window #search label { display: grid; gap: .3rem; }
-.search-window .modality-options { gap: 4px; padding: 0; border: 0; }
-.search-window .modality-options legend { margin-bottom: .3rem; padding: 0; }
-/* Each modality is a chip: the checkbox covers it unseen, so clicking and the keyboard work as before. */
-.search-window #search .modality-options label { position: relative; display: flex; align-items: center; height: 30px; margin: 0; padding: 0 10px; border-radius: 8px; background: var(--control); }
-.search-window #search .modality-options label:hover { background: var(--hover); }
-.search-window #search .modality-options label:has(:checked) { border-radius: 15px; background: var(--selected); color: #fff; font-weight: 650; }
-.search-window #search .modality-options label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-.search-window #search .modality-options input { appearance: none; position: absolute; inset: 0; width: 100%; min-height: 0; padding: 0; border: 0; outline: 0; background: none; cursor: pointer; }
-.search-window #search button[type="submit"] { margin-top: .15rem; width: 100%; min-height: 40px; border-radius: 20px; font-size: 13px; }
-.search-window #status { margin: .55rem 0 0; }
-.search-window #status:empty { display: none; }
-.search-list { display: flex; flex-direction: column; overflow: hidden; }
-.search-results { flex: 1; min-height: 0; overflow: auto; }
-#ris-message { margin: 0; color: #fff; padding: .7rem .8rem; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
-.search-window #studies { width: 100%; table-layout: fixed; }
-.search-window #studies :is(th, td) { overflow: hidden; text-overflow: ellipsis; }
-.search-window #studies th:nth-child(1) { width: 21%; }
-.search-window #studies th:nth-child(2) { width: 20%; }
-.search-window #studies th:nth-child(3) { width: 13%; }
-.search-window #studies th:nth-child(5) { width: 10%; }
-.search-window #studies th:nth-child(6) { width: 8%; }
-.search-window #studies th { position: sticky; top: 0; background: var(--surface); }
-.search-window #studies th button { width: 100%; padding-inline: 0; text-align: left; border: 0; border-radius: 0; background: transparent; }
-.search-window #studies th[aria-sort="ascending"] button::after { content: " ▲"; }
-.search-window #studies th[aria-sort="descending"] button::after { content: " ▼"; }
-.search-window #pacs-transfer { position: static; width: auto; margin-top: .65rem; box-shadow: none; }
+.search-window { display: block; min-height: 0; height: 100dvh; }
+.search-window .search-layout { display: grid; grid-template-columns: clamp(226px, 24%, 290px) minmax(0, 1fr); gap: 8px; height: 100%; min-height: 0; padding: 8px; }
+.search-filters { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 12px; overflow: auto; background: var(--surface); border-radius: 20px; }
+.search-window #search { display: grid; gap: 14px; }
+.search-window #search svg { fill: currentColor; stroke: none; }
 
-.search-window #date-range-field:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .45rem; }
-.search-window #date-range-field input { min-width: 0; width: 100%; }
-.study-mark { display: inline-block; box-sizing: border-box; width: .5rem; height: .5rem; margin-inline-end: .5rem; border-radius: 50%; }
+.patient-field { display: flex; align-items: center; height: 44px; padding: 0 4px 0 14px; border-radius: 22px; background: var(--control); }
+.patient-field:has(input:focus) { background: var(--raised); outline: 2px solid var(--accent); }
+.patient-field > svg { color: var(--muted); }
+.patient-field input { flex: 1; min-width: 0; padding: 0 8px; border: 0; outline: 0; background: none; font-size: 13px; }
+.search-window .patient-field button { display: grid; place-items: center; width: 36px; min-height: 36px; padding: 0; background: none; color: var(--muted); }
+.search-window .patient-field button:hover { background: var(--hover); color: var(--text); }
+
+.search-window fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.search-window legend { margin: 0 0 6px 4px; padding: 0; color: var(--muted); font-weight: 550; }
+/* The input covers its choice unseen, so clicking and the keyboard work as usual. */
+.choices { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; border-radius: 17px; }
+.date-choices { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.choices label { position: relative; display: grid; place-items: center; height: 34px; border-radius: 6px; background: var(--control); color: var(--text); font-weight: 500; white-space: nowrap; }
+.choices:not(.date-choices) label:first-child { border-radius: 17px 6px 6px 17px; }
+.choices:not(.date-choices) label:last-child { border-radius: 6px 17px 17px 6px; }
+.date-choices label:nth-child(1) { border-top-left-radius: 17px; }
+.date-choices label:nth-child(3) { border-top-right-radius: 17px; }
+.date-choices label:nth-child(4) { border-bottom-left-radius: 17px; }
+.date-choices label:nth-child(6) { border-bottom-right-radius: 17px; }
+.choices label:hover { background: var(--hover); }
+.search-window .choices label:has(:checked) { border-radius: 17px; background: var(--active-tool); color: #fff; font-weight: 650; }
+.choices label:has(:focus-visible) { z-index: 1; outline: 2px solid var(--accent); outline-offset: 2px; }
+.choices input { appearance: none; position: absolute; inset: 0; width: 100%; min-height: 0; margin: 0; padding: 0; border: 0; outline: 0; background: none; cursor: pointer; }
+.date-field { display: grid; gap: 4px; margin-top: 8px; }
+.date-field[hidden] { display: none; }
+.date-field input { min-width: 0; padding: 0 8px; }
+.search-window #date-range-field:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.search-window #search button[type="submit"] { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; margin-top: 2px; border-radius: 22px; font-size: 14px; }
+.search-window #status { margin: 12px 4px; overflow-wrap: anywhere; }
+.search-window #status:empty { display: none; }
+.search-window #pacs-transfer { position: static; flex: none; width: auto; margin-top: auto; padding: 12px 14px; border: 0; border-radius: 16px; background: var(--tonal); color: var(--tonal-text); box-shadow: none; }
+#pacs-transfer-progress:not([hidden]) { width: 100%; margin-top: 8px; }
+
+.search-list { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+#ris-message { margin: 0 0 6px; padding: .7rem 1rem; border-radius: 16px; background: var(--tonal); color: #fff; font-size: 13px; overflow-wrap: anywhere; }
+.search-results { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; border-radius: 0 0 14px 14px; }
+#studies { flex: none; margin-top: -2px; }
+#studies th:nth-child(1) { width: 19%; }
+#studies th:nth-child(2) { width: 20%; }
+#studies th:nth-child(3) { width: 13%; }
+#studies th:nth-child(5) { width: 11%; }
+#studies th:nth-child(6) { width: 9%; }
+#studies td:nth-child(2) { font-weight: 600; }
+#studies tr:not([aria-selected="true"]) td:is(:nth-child(1), :nth-child(3), :nth-child(6)) { color: var(--muted); }
+.search-note { flex: 1; border-radius: 20px; background: var(--surface); }
+#search-progress progress-bar { width: auto; margin: 14px 16px; }
+#no-studies:not([hidden]) { display: grid; place-content: center; justify-items: center; gap: 6px; padding: 16px; text-align: center; font-size: 13px; }
+#no-studies strong { font-size: 17px; font-weight: 650; }
+#no-studies p { margin: 0; overflow-wrap: anywhere; }
+#no-studies button:not([hidden]) { margin-top: 10px; padding: 0 18px; background: var(--tonal); color: var(--tonal-text); font-weight: 600; }
+.note-shape { position: relative; display: grid; place-items: center; width: 84px; height: 84px; margin-bottom: 8px; color: var(--tonal-text); }
+.note-shape > svg:first-child { position: absolute; inset: 0; fill: var(--tonal); }
+.note-shape > .symbol { position: relative; width: 34px; height: 34px; }
+
+.study-mark { display: inline-block; box-sizing: border-box; width: .5rem; height: .5rem; margin-inline: -4px 8px; border-radius: 50%; }
 .study-mark.complete { background: var(--accent); }
 .study-mark.incomplete { border: 1.5px solid var(--warning); }
+@media (max-width: 900px) {
+  .search-window .study-table td { padding: 0 6px; }
+  .search-window .study-table th { padding-left: 6px; }
+  .choices label { font-size: 11px; }
+}

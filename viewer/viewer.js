@@ -1086,6 +1086,9 @@ function start() {
       if (files.length) importFiles(files);
     });
   }
+  for (const button of document.querySelectorAll("[data-choose]")) {
+    button.onclick = () => byId("choose-" + button.dataset.choose).click();
+  }
   const isFileDrop = (transfer) => transfer && (Array.from(transfer.types || []).includes("Files") ||
     transfer.files?.length || Array.from(transfer.items || []).some((item) => item.kind === "file"));
   window.addEventListener("dragover", (event) => {
@@ -1441,7 +1444,10 @@ function start() {
     if (window.pacsmanDesktop.showCompanionStudies) {
       const button = byId("worklist-menu");
       button.hidden = false;
-      button.onclick = () => openDesktopPanel(window.pacsmanDesktop.showCompanionStudies);
+      button.onclick = () => {
+        button.closest(".menu").open = false;
+        openDesktopPanel(window.pacsmanDesktop.showCompanionStudies);
+      };
     }
   } else {
     searchMenu.hidden = true;
@@ -4728,9 +4734,11 @@ function start() {
       }
     }
     byId("invert").setAttribute("aria-pressed", inverted);
-    if (selected === displayedPreset) return;
+    // Without an image the box already says what a study opens with.
+    const label = windowPresets.get(selected || (settings ? "" : "1"))?.name ?? "Custom";
+    if (label === windowPresetMenu.firstElementChild.textContent && selected === displayedPreset) return;
     displayedPreset = selected;
-    windowPresetMenu.firstElementChild.textContent = windowPresets.get(selected)?.name ?? "Window preset";
+    windowPresetMenu.firstElementChild.textContent = label;
     for (const button of presetOptions.children) button.setAttribute("aria-pressed", String(button.dataset.preset === selected));
   }
 

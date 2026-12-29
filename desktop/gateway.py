@@ -1882,11 +1882,12 @@ def run_download_job(job):
 
 def control_download(body):
     id, action = body.get("id"), body.get("action")
-    if action == "clear-queue":
+    if action in ("clear-failed", "remove"):
         with DOWNLOAD_LOCK:
-            removable = [key for key, job in DOWNLOAD_JOBS.items()
-                         if job["state"] in ("queued", "paused", "finished", "failed", "canceled")
-                         and "started" not in job]
+            # A download that still has "started" is on its way out, and can be removed a moment later.
+            removable = [key for key, job in DOWNLOAD_JOBS.items() if "started" not in job and (
+                job["state"] in ("failed", "canceled") if action == "clear-failed"
+                else key == id and job["state"] in ("queued", "paused", "failed", "canceled"))]
             stages = []
             for key in removable:
                 job = DOWNLOAD_JOBS.pop(key)
@@ -2857,11 +2858,11 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/javascript"
         elif name in {"index.html", "desktop/downloads.html", "desktop/search.html"}:
             kind = "text/html; charset=utf-8"
-        elif name in {"viewer/style.css", "viewer/motion.css", "desktop/downloads.css", "desktop/search.css", "desktop/export-dialog.css"}:
+        elif name in {"viewer/style.css", "viewer/motion.css", "desktop/downloads.css", "desktop/search.css", "desktop/study-table.css", "desktop/export-dialog.css"}:
             kind = "text/css"
         elif name == "vendor/google-sans-flex.woff2":
             kind = "font/woff2"
-        elif name == "images/pacsman-icon.svg":
+        elif name in {"images/pacsman-icon.svg", "images/startup-hand.svg"}:
             kind = "image/svg+xml"
         elif name == "desktop/icons/pacsman.png":
             kind = "image/png"
