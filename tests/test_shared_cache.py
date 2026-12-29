@@ -707,7 +707,10 @@ class SharedCacheTests(unittest.TestCase):
             service.start()
             self.addCleanup(stopping.set)
             wait(lambda: (data / companion.STATUS_FILE).exists() and status().startswith("Waiting"))
-            self.assertIsNone(shared(port))
+            # Neither at first nor after a change that it notices meanwhile, such as the new pairing code.
+            for _ in range(5):
+                self.assertIsNone(shared(port))
+                time.sleep(.1)
         wait(lambda: status().startswith("Idle · 1 studies"))
         self.assertEqual(shared(port), 1)
         self.assertEqual(len(prepared), 1)
