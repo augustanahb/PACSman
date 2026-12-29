@@ -167,6 +167,9 @@ function setupToolOverflow(header) {
   for (const tool of toolbar.querySelectorAll('[aria-label="Interaction tools"] .shortcut-tool')) {
     toolChanges.observe(tool, { attributeFilter: ["aria-pressed"] });
   }
+  for (const part of toolbar.querySelectorAll("#ruler-menu, #volume-count")) {
+    toolChanges.observe(part, { attributeFilter: ["hidden"] });
+  }
 }
 
 function setupSidebar() {
