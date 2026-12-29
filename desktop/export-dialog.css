@@ -13,7 +13,7 @@
 .export-dialog p { margin: .85rem 0; }
 .export-dialog fieldset { display: flex; gap: .85rem; border: 1px solid #555; padding: .55rem; }
 .export-dialog label { display: inline-flex; align-items: center; gap: .3rem; }
-.export-dialog label input { margin: 0; width: auto; min-height: 0; accent-color: #9bdccc; }
+.export-dialog label input { margin: 0; width: auto; min-height: 0; accent-color: #a9c4e0; }
 .export-dialog .export-zip { margin-top: .85rem; }
 .export-actions { display: flex; justify-content: flex-end; gap: .4rem; margin-top: 1rem; }
 .export-actions button {

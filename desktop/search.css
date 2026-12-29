@@ -5,7 +5,7 @@
 .search-window #search { display: grid; gap: .65rem; }
 .search-window #search label { display: grid; gap: .3rem; }
 .search-window .modality-options label { display: flex !important; align-items: center; }
-.search-window #search button[type="submit"] { margin-top: .15rem; width: 100%; background: var(--accent); color: #102622; }
+.search-window #search button[type="submit"] { margin-top: .15rem; width: 100%; background: var(--accent); color: var(--on-accent); }
 .search-window #status { margin: .55rem 0 0; }
 .search-window #status:empty { display: none; }
 .search-list { display: flex; flex-direction: column; }

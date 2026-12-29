@@ -6,9 +6,11 @@
   --line: #353535;
   --text: #ededed;
   --muted: #adadad;
-  --accent: #77e0ca;
-  --selected: #262b29;
-  --selected-line: #57726a;
+  --accent: #a9c4e0;
+  --on-accent: #12202e;
+  --active-tool: #4b6d92;
+  --selected: #252d36;
+  --selected-line: #4f6b88;
   --hover: #202020;
   --hover-line: #464646;
   --series-width: 232px;
@@ -47,7 +49,7 @@ button { cursor: pointer; }
 button:hover:enabled { border-color: var(--hover-line); }
 button:disabled, select:disabled { opacity: .48; cursor: default; }
 button[aria-pressed="true"]:enabled { color: var(--text); background: var(--selected); border-color: var(--selected-line); }
-form button { background: var(--accent); border-color: var(--accent); color: #102622; font-weight: 700; }
+form button { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 ul { margin: .65rem 0 0; padding: 0; list-style: none; display: grid; gap: .5rem; }
 li button { width: 100%; text-align: left; }
@@ -215,7 +217,7 @@ header { position: relative; z-index: 5; }
 .layout-choices { width: max-content; padding: .55rem; }
 .layout-cells { display: grid; grid-template-columns: repeat(var(--picker-columns), 22px); gap: 3px; }
 .toolbar .layout-cells button { width: 22px; height: 22px; border-radius: 2px; padding: 0; }
-.layout-cells button.is-highlighted { background: #303b38; border-color: #7bc7b6; }
+.layout-cells button.is-highlighted { background: var(--selected); border-color: var(--accent); }
 .image-stage[data-layout] { grid-template-columns: repeat(var(--grid-columns), minmax(0, 1fr)); grid-template-rows: repeat(var(--grid-rows), minmax(0, 1fr)); }
 .pane.is-drawing::before { content: "Drawing…"; position: absolute; z-index: 3; top: .5rem; left: 50%; transform: translateX(-50%); padding: .1rem .5rem; border-radius: .3rem; background: #111720; color: #f4c662; font-size: 11px; pointer-events: none; }
 .pane.is-drop-target { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -253,7 +255,6 @@ header { position: relative; z-index: 5; }
 .series-list-heading h2 { margin: 0; padding-left: 2px; font-size: 11px; font-weight: 650; }
 .series-view-controls { display: flex; gap: 3px; }
 .series-view-controls button { display: grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; color: var(--muted); }
-.series-view-controls button[aria-pressed="true"] { color: var(--text); border-color: var(--selected-line); background: var(--selected); }
 .series-view-controls svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 #series-disclosure[aria-expanded="true"] svg { transform: rotate(180deg); }
 #series-panel[data-series-view="list"] #series-list { grid-template-columns: minmax(0, 1fr); gap: 1px; }
@@ -267,7 +268,7 @@ header { position: relative; z-index: 5; }
 #series-panel[data-series-view="list"] :is(#series-list button, .series-import-row > button)::before {
   content: attr(data-series-number);
   align-self: start;
-  padding-top: 1px;
+  padding: 1px 0 0 4px;
   color: var(--muted);
   font-size: 10px;
 }
@@ -291,7 +292,7 @@ header { position: relative; z-index: 5; }
 .series-tree-icon { flex: 0 0 auto; width: 12px; height: 12px; align-self: center; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
 #other-studies { margin-bottom: 6px; }
 #other-studies summary { margin: 4px 0; font-size: 11px; font-weight: 600; cursor: pointer; }
-#worklist-menu { background: #202c29; border-color: #415a53; }
+#worklist-menu { background: var(--selected); border-color: var(--selected-line); }
 #other-studies ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; max-height: 124px; overflow-y: auto; scrollbar-width: thin; }
 #other-studies button { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; align-items: baseline; column-gap: 8px; row-gap: 2px; width: 100%; height: 40px; box-sizing: border-box; padding: 4px 8px; border: 1px solid transparent; background: transparent; text-align: left; font-size: 10px; line-height: 1.3; }
 #other-studies button:hover { background: var(--hover); border-color: var(--hover-line); }
@@ -310,17 +311,18 @@ header { position: relative; z-index: 5; }
 .other-studies-menu { position: fixed; z-index: 150; display: grid; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; }
 .other-studies-menu button { text-align: left; padding: 4px 7px; font-size: 11px; }
 .series-import-duplicate { display: none; }
-.series-import-row > button[aria-pressed="true"] { background: var(--selected); border-color: var(--selected-line); }
 .series-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .25rem; margin-bottom: .35rem; }
 .series-footer { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: .35rem 0 0; }
 .series-actions button { display: flex; align-items: center; justify-content: center; gap: .18rem; min-width: 0; min-height: 28px; padding: 0 .1rem; font-size: 11px; white-space: nowrap; }
 .series-actions small { font: inherit; }
 .series-actions svg { flex: 0 0 14px; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
-#series-list button.is-compare-selected:not(:disabled) { background: #20352e; border-color: var(--accent); }
 #series-list { display: grid; gap: 3px; margin: 0; }
 #series-list button { position: relative; display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border: 1px solid transparent; background: transparent; }
 #series-list button:hover { background: var(--hover); border-color: var(--hover-line); }
-#series-list button[aria-pressed="true"] { background: var(--selected); border-color: var(--selected-line); color: var(--text); }
+/* The open series, and every series being compared: a tinted row with a bright edge. */
+.series-import-row > button[aria-pressed="true"],
+#series-list button:is([aria-pressed="true"], .is-compare-selected:not(:disabled)) { background: var(--selected); border-color: transparent; box-shadow: inset 3px 0 0 var(--accent); color: var(--text); }
+#series-list button[aria-pressed="true"] :is(strong, .series-tree-icon) { color: var(--accent); }
 #series-list strong { display: block; overflow-wrap: anywhere; font-size: 11px; font-weight: 580; line-height: 1.2; }
 #series-list span { font-size: 10px; font-variant-numeric: tabular-nums; line-height: 1.2; }
 .series-thumb { width: 55px; height: 55px; border-radius: 3px; background: #050505; }
@@ -362,7 +364,7 @@ header { position: relative; z-index: 5; }
 #pacs-settings-form button { background: var(--control); border-color: #474747; color: var(--text); font-weight: 400; }
 #pacs-settings-form button:hover:enabled { border-color: var(--hover-line); }
 #pacs-settings-form #server-list button[aria-pressed="true"] { background: var(--selected); border-color: var(--selected-line); }
-#pacs-settings-form button.primary { background: var(--accent); border-color: var(--accent); color: #102622; font-weight: 700; }
+#pacs-settings-form button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
 .dialog-head { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; align-items: center; padding: 1rem 0 .4rem; background: var(--panel); }
 .dialog-head h2 { margin: 0; font-size: 14px; }
 #settings-close { width: 32px; min-height: 32px; padding: 0; font-size: 18px; line-height: 1; }
@@ -429,7 +431,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .settings-buttons { display: flex; flex: none; gap: 6px; }
 :is(.settings-row, .settings-buttons) > :is(button, select) { min-height: 30px; padding: 3px 9px; }
 .settings-row > button { flex: none; }
-.settings-content .primary { background: var(--accent); border-color: var(--accent); color: #102622; font-weight: 700; }
+.settings-content .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
 .settings-error { margin: 12px 0 0; color: #ff9b8f; }
 .settings-content .dialog-actions { bottom: -20px; margin-bottom: -20px; padding-bottom: 14px; }
 #settings-saved { color: var(--accent); }
@@ -520,6 +522,18 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #toggle-annotations { color: var(--muted); background: var(--control); border-color: #474747; }
 #toggle-annotations:hover { border-color: var(--hover-line); }
 #toggle-annotations[aria-pressed="true"] .annotation-slash { display: none; }
+
+/* One tool is active at a time, so only that button is filled. */
+.toolbar [aria-label="Interaction tools"] .shortcut-tool[aria-pressed="false"] { border-color: transparent; background: transparent; }
+.toolbar [aria-label="Interaction tools"] .shortcut-tool[aria-pressed="false"]:hover:enabled { background: var(--control); }
+.toolbar .shortcut-tool[aria-pressed="true"]:enabled { border-color: var(--active-tool); background: var(--active-tool); color: #fff; }
+.toolbar .shortcut-tool[aria-pressed="true"]:enabled kbd { color: inherit; }
+/* On a narrow window the active tool can sit inside More tools. */
+.toolbar .more-tools:has(:is(#scroll, #level, #rotate-image, #zoom, #pan, #measure, #ellipse, #enhance)[aria-pressed="true"]) > summary { border-color: var(--active-tool); background: var(--active-tool); color: #fff; }
+/* On/off buttons show their state with a colored icon, so they never look like the active tool. */
+.toolbar :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled,
+.series-actions button[aria-pressed="true"]:enabled,
+.series-view-controls button[aria-pressed="true"]:enabled { border-color: var(--line); background: var(--control); color: var(--accent); }
 #toggle-annotations .annotation-slash path:first-child { stroke: var(--control); stroke-width: 4.5; }
 
 @media (max-width: 850px) { .volume-toolbar, .volume-exclusions { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
@@ -593,6 +607,8 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #pane-tools-menu { gap: 0; padding: .2rem; }
 #pane-tools-menu button { display: grid; grid-template-columns: .9rem 1fr auto; align-items: center; gap: .4rem; min-width: 10rem; min-height: 0; padding: .12rem .3rem; border-color: transparent; background: transparent; font-size: 11px; line-height: 1.25; }
 #pane-tools-menu button:hover:not(:disabled), #pane-tools-menu button[aria-pressed="true"] { background: var(--selected); }
+#pane-tools-menu button[data-pane-tool][aria-pressed="true"] { background: var(--active-tool); color: #fff; }
+#pane-tools-menu button[data-pane-tool][aria-pressed="true"] kbd { color: inherit; }
 #pane-tools-menu hr { width: 100%; margin: .18rem 0; border: 0; border-top: 1px solid var(--line); }
 #pane-tools-menu svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 #pane-tools-menu kbd { color: var(--muted); }
