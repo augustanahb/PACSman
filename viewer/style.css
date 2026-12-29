@@ -318,7 +318,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .series-study-heading { display: flex; align-items: center; gap: 5px; }
 .series-study-heading > .series-tree-icon { width: 13px; height: 13px; }
 .series-unshown-note { grid-column: 1 / -1; padding: 6px 4px; font-size: 10px; color: var(--warning); }
-:is(#series-list, .series-import-list) .series-study-heading > span { font-size: inherit; line-height: 1.25; }
+:is(#series-list, .series-import-list) .series-study-heading > span:not(.series-incomplete) { display: -webkit-box; margin: 0; color: inherit; font-size: inherit; line-height: 1.25; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .series-study-heading > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .series-tree-icon { flex: 0 0 auto; width: 12px; height: 12px; align-self: center; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
 #other-studies { margin-bottom: 6px; }
@@ -359,7 +359,8 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 /* The open series, and every series being compared: a tinted row. */
 .series-import-row > button[aria-pressed="true"],
 #series-list button:is([aria-pressed="true"], .is-compare-selected:not(:disabled)) { border-radius: 10px; background: var(--selected); color: #fff; }
-#series-list strong { display: block; overflow-wrap: anywhere; font-size: 11px; font-weight: 580; line-height: 1.2; }
+#series-list strong { display: block; overflow-wrap: anywhere; font-size: 11px; font-weight: 420; line-height: 1.2; }
+#series-list button:not([aria-pressed="true"], .is-compare-selected) strong { color: var(--muted); }
 #series-list .copy-id > span { font-size: 11px; }
 #series-list span { font-size: 10px; font-variant-numeric: tabular-nums; line-height: 1.2; }
 .series-thumb { width: 55px; height: 55px; border-radius: 7px; background: #050505; }
@@ -388,7 +389,8 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 
 /* PACS server picker and settings dialog */
 .worklist-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: .55rem; }
-.series-study-heading { grid-column: 1 / -1; padding: 2px; font-size: 11px; font-weight: 600; }
+/* The study stands out over its series: larger, white and bold. A long title takes a second line before it is cut off. */
+.series-study-heading { grid-column: 1 / -1; padding: 3px 2px; color: #fff; font-size: 12.5px; font-weight: 650; }
 .worklist-heading h2 { margin: 0; }
 .worklist-heading button { display: grid; place-items: center; width: 30px; min-height: 28px; padding: 0; }
 .worklist-heading button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
@@ -683,7 +685,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .series-import-row > button { position: relative; width: 100%; text-align: left; display: grid; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border-radius: 4px; }
 .series-import-row > button:disabled { opacity: 1; background: transparent; }
 .series-import-row > button:enabled:hover { background: var(--hover); }
-.series-import-list strong { display: block; font-size: 11px; font-weight: 580; line-height: 1.2; overflow-wrap: anywhere; }
+.series-import-list strong { display: block; font-size: 11px; font-weight: 420; line-height: 1.2; overflow-wrap: anywhere; }
 .series-import-list span { font-size: 10px; }
 .series-import-list progress, .pacs-series-progress { position: absolute; left: 0; right: 0; bottom: 0; display: block; width: 100%; height: 2px; margin: 0; border: 0; border-radius: 0; appearance: none; -webkit-appearance: none; background: #ffffff12; color: var(--accent); pointer-events: none; }
 :is(.series-import-list progress, .pacs-series-progress)::-webkit-progress-bar { background: #ffffff12; }
