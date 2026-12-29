@@ -205,7 +205,7 @@ function drawOrientationCube(canvas, right, up, camera) {
   }
 }
 
-function createVolumeRenderer(panel, volume, log) {
+function createVolumeRenderer(panel, volume, log, textureBudget, hardwareTier = () => undefined) {
   const setupStarted = performance.now();
   // A fresh canvas releases the previous series' WebGL resources on mode exit.
   const canvas = document.createElement("canvas");
@@ -230,10 +230,16 @@ function createVolumeRenderer(panel, volume, log) {
     const native = quality.value === "native";
     const maxScale = Math.min(1, Math.min(native ? limit : 384, limit) / Math.max(cols, rows));
     let size, attempted;
-    for (const budget of native ? [256] : [96, 64]) {
+    const auxiliaryBytes = 512 * 512 * maxVolumeExclusions + 4096;
+    const capMiB = textureBudget == null ? Infinity : (textureBudget - auxiliaryBytes) / 1048576;
+    let uploadMs = 0;
+    const budgets = (native ? [256, 128, 64] : [96, 64, 32]).map(budget => Math.min(budget, capMiB));
+    for (const budget of [...new Set(budgets)]) {
+      if (budget <= 0) break;
       // Spend the texture budget on in-plane detail while preserving Z coverage.
       const scale = Math.min(maxScale, Math.sqrt(budget * 1024 * 1024 / (2 * cols * rows * depth)));
       const dimensions = [Math.max(1, Math.floor(cols * scale)), Math.max(1, Math.floor(rows * scale)), depth];
+      if (dimensions.reduce((count, dimension) => count * dimension, 2) > budget * 1048576) continue;
       if (attempted && dimensions.every((count, axis) => count === attempted[axis])) break;
       attempted = dimensions;
       texture = gl.createTexture();
@@ -285,14 +291,18 @@ function createVolumeRenderer(panel, volume, log) {
           if (hu > maxHu) maxHu = hu;
         }
       }
+      const startUpload = performance.now();
       gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, z, nx, ny, 1, gl.RED, half ? gl.HALF_FLOAT : gl.FLOAT, upload);
+      uploadMs += performance.now() - startUpload;
     }
     const uploadError = gl.getError();
     if (uploadError !== gl.NO_ERROR) {
       log("texture-upload-error", { code: uploadError });
       throw Error("The graphics device could not load this CT volume.");
     }
-    log("texture-ready", { allocatedMiB: Math.round(nx * ny * nz * 2 / 1048576), textureSize: size, sourceSlices: volume.depth, setupMs: Math.round(performance.now() - setupStarted) });
+    log("texture-ready", { textureBytes: nx * ny * nz * 2 + auxiliaryBytes,
+      textureBudgetBytes: textureBudget, uploadSubmitMs: Math.round(uploadMs),
+      textureSize: size, sourceSlices: volume.depth, setupMs: Math.round(performance.now() - setupStarted) });
     const maskSize = 512;
     const mask = document.createElement("canvas");
     mask.width = mask.height = maskSize;
@@ -385,7 +395,7 @@ function createVolumeRenderer(panel, volume, log) {
     const maskTrigger = maskMenu.querySelector("summary");
     const maskButtons = [...maskMenu.querySelectorAll("[data-mask]")];
     let maskTool = maskButtons[0];
-    const autoLevels = ["low", "balanced"];
+    const autoLevels = ["low", "balanced", "high"];
     let frameRequested = 0;
     let autoLevel = 1;
     let lastFrame = 0;
@@ -485,12 +495,51 @@ function createVolumeRenderer(panel, volume, log) {
     let previousFrameAt = 0;
     let lastSample = -Infinity;
     let previousQuality;
-    function render(now) {
+    // Auto quality stays coarse while the view moves. Once it rests, the same view is drawn once at the
+    // sharpest level this graphics chip can finish quickly, judged by how long it took on the last frame.
+    const refineLimitMs = 250;
+    let refineTimer = 0;
+    let remeasured = false;
+    function refineWhenStill(drawn) {
+      const drawnAt = performance.now();
+      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (events.signal.aborted || gl.isContextLost()) return;
+        const elapsed = performance.now() - drawnAt;
+        const state = gl.clientWaitSync(fence, 0, 0);
+        if (state === gl.TIMEOUT_EXPIRED && elapsed < refineLimitMs) {
+          refineTimer = setTimeout(poll, 4);
+          return;
+        }
+        gl.deleteSync(fence);
+        if (state !== gl.ALREADY_SIGNALED && state !== gl.CONDITION_SATISFIED) return;
+        const longest = Math.max(canvas.clientWidth, canvas.clientHeight);
+        const work = ({ pixels, step }) => Math.min(longest, pixels) ** 2 / step;
+        const best = ["high", "balanced"].find(name => work(qualityLevels[name]) > work(qualityLevels[drawn]) &&
+          elapsed * work(qualityLevels[name]) / work(qualityLevels[drawn]) <= refineLimitMs);
+        if (best) {
+          refineTimer = setTimeout(() => {
+            if (!pointer && !frame) render(performance.now(), best);
+          }, Math.max(0, 150 - elapsed));
+        } else if (!remeasured) {
+          // The first frame also waits for the volume upload, so measure once more.
+          remeasured = true;
+          schedule();
+        }
+      };
+      refineTimer = setTimeout(poll, 0);
+    }
+    function render(now, refined) {
       const started = performance.now();
+      clearTimeout(refineTimer);
       frame = 0;
       const width = canvas.clientWidth, height = canvas.clientHeight;
       if (!width || !height) return;
-      if (quality.value === "auto") {
+      const tier = hardwareTier();
+      const cap = tier === "low" ? 0 : tier === "high" ? 2 : 1;
+      if (quality.value === "auto" && !refined) {
+        autoLevel = Math.min(autoLevel, cap);
         const elapsed = now - lastFrame;
         const continuous = lastFrame > 0 && elapsed < 250;
         slowFrames = continuous && elapsed > 34 && performance.now() - frameRequested > 18 ? slowFrames + 1 : 0;
@@ -498,13 +547,13 @@ function createVolumeRenderer(panel, volume, log) {
         if (slowFrames >= 3 && autoLevel > 0) {
           autoLevel--;
           slowFrames = 0;
-        } else if (fastFrames >= 90 && autoLevel < 1) {
+        } else if (fastFrames >= 90 && autoLevel < cap) {
           autoLevel++;
           fastFrames = 0;
         }
         lastFrame = now;
       }
-      const effectiveQuality = quality.value === "auto" ? autoLevels[autoLevel] : quality.value;
+      const effectiveQuality = refined ?? (quality.value === "auto" ? autoLevels[autoLevel] : quality.value);
       const level = qualityLevels[effectiveQuality];
       const resolution = Math.min(1, level.pixels / Math.max(width, height));
       const targetWidth = Math.max(1, Math.round(width * resolution));
@@ -536,6 +585,7 @@ function createVolumeRenderer(panel, volume, log) {
       }
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       if (!gl.isContextLost()) canvas.classList.add("is-rendered");
+      if (quality.value === "auto" && !refined && !pointer && effectiveQuality !== "high") refineWhenStill(effectiveQuality);
       const qualityChanged = previousQuality !== effectiveQuality;
       if (qualityChanged || started - lastSample >= 1000) {
         const code = gl.getError();
@@ -556,6 +606,7 @@ function createVolumeRenderer(panel, volume, log) {
       drawOrientationCube(orientation, horizontal, upward, camera);
     }
     function schedule() {
+      clearTimeout(refineTimer);
       if (frame) return;
       frameRequested = performance.now();
       frame = requestAnimationFrame(render);
@@ -715,6 +766,7 @@ function createVolumeRenderer(panel, volume, log) {
       events.abort();
       observer.disconnect();
       cancelAnimationFrame(frame);
+      clearTimeout(refineTimer);
       gl.deleteTexture(texture);
       gl.deleteTexture(exclusionTexture);
       gl.deleteTexture(vascularTexture);
