@@ -15,7 +15,6 @@
   --accent: #a9c4e0;
   --active-tool: #34526f;
   --selected: #3e4a59;
-  --on: #4c5e74;
   --hover: #333537;
   --warning: #e3b96b;
   --error: #ff9b8f;
@@ -56,7 +55,7 @@ input::placeholder { color: #969ba3; }
 button { cursor: pointer; }
 button:hover:enabled { background: var(--hover); }
 button:disabled, select:disabled { opacity: .48; cursor: default; }
-button[aria-pressed="true"]:enabled { color: var(--text); background: var(--selected); }
+button[aria-pressed="true"]:enabled { color: #fff; background: var(--active-tool); }
 form button { background: var(--active-tool); color: #fff; font-weight: 650; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 ul { margin: .65rem 0 0; padding: 0; list-style: none; display: grid; gap: .5rem; }
@@ -130,7 +129,7 @@ header { position: relative; z-index: 5; }
 .volume-views { position: absolute; top: calc(100% + 4px); left: 0; z-index: 1; width: max-content; min-width: 100%; padding: .3rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 .35rem .9rem #0009; }
 .volume-views button { display: flex; align-items: center; gap: .4rem; min-height: 28px; width: 100%; padding: 0 .55rem; border: 0; border-radius: 9px; background: transparent; text-align: left; }
 .volume-views button:hover, .volume-views button:focus-visible { background: var(--control); }
-.volume-views button[aria-pressed="true"] { background: var(--selected); color: #fff; }
+.volume-views button[aria-pressed="true"] { background: var(--active-tool); color: #fff; }
 .volume-views svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
 .volume-orientation { position: absolute; right: .25rem; bottom: .25rem; width: 118px; height: 118px; pointer-events: none; }
 .volume-status { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0; padding: .5rem .9rem; border-radius: 12px; background: var(--panel); color: var(--text); }
@@ -150,7 +149,7 @@ header { position: relative; z-index: 5; }
 .imaging-surface.has-image ~ .viewport-count,
 .pane-main .imaging-surface.has-image ~ .viewport-caption { display: block; }
 .viewport-patient { top: .4rem; left: .45rem; max-width: 45%; }
-.viewport-upper-right { position: absolute; top: .4rem; right: .45rem; z-index: 2; max-width: 45%; text-align: right; pointer-events: none; }
+.viewport-upper-right { position: absolute; top: .4rem; right: .45rem; z-index: 2; display: flex; flex-direction: column; align-items: flex-end; max-width: 45%; text-align: right; pointer-events: none; }
 .viewport-upper-right .viewport-study { position: static; }
 .viewport-enhancement {
   display: none;
@@ -163,9 +162,14 @@ header { position: relative; z-index: 5; }
 
 .pane-main .imaging-surface.has-image ~ .viewport-upper-right .viewport-study,
 .image-stage[data-layout^="compare"] .grid-pane .imaging-surface.has-image ~ .viewport-upper-right .viewport-study { display: block; }
-.viewport-upper-right label { display: none; color: #9fd8e5; background: #080808db; font: 11px/1.2 ui-monospace, Consolas, monospace; border-radius: .3rem; padding: .12rem .25rem; }
+.viewport-upper-right label { display: none; margin-top: .25rem; padding: 6px 10px; border-radius: 14px; background: #1e2022e6; color: var(--muted); font: 13px/1.3 var(--font); pointer-events: auto; }
 .imaging-surface.has-image ~ .viewport-upper-right label { display: inline-flex; align-items: center; white-space: pre; }
-.viewport-upper-right input { pointer-events: auto; width: 5ch; text-align: right; min-height: 0; padding: .05rem .12rem; border: 0; border-bottom: 1px solid #547782; border-radius: 0; background: #101719; color: inherit; appearance: textfield; }
+/* The number fields on the images. A click anywhere on a row, its label included, selects the number. */
+:is(.viewport-upper-right, .viewport-display) :is(input, select) { min-height: 28px; padding: 2px 9px; border: 0; border-radius: 9px; background: var(--raised); color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
+:is(.viewport-upper-right, .viewport-display) input { width: 64px; text-align: right; appearance: textfield; cursor: text; }
+:is(.viewport-upper-right, .viewport-display) :is(input, select):enabled:not(:read-only):hover, .viewport-display select:enabled:hover { background: #42454a; }
+:is(.viewport-upper-right, .viewport-display) :is(input, select):focus { outline: 2px solid var(--accent); outline-offset: 0; }
+.viewport-upper-right input:read-only { background: none; cursor: default; }
 .viewport-upper-right input::-webkit-inner-spin-button { appearance: none; }
 .viewport-patient, .viewport-study {
   padding: 0;
@@ -173,12 +177,22 @@ header { position: relative; z-index: 5; }
   text-shadow: 0 1px 2px #000, 0 0 3px #000;
 }
 .viewport-count { bottom: .4rem; right: .45rem; }
-.viewport-display { position: absolute; bottom: .4rem; left: .45rem; z-index: 2; display: none; width: max-content; padding: .18rem .3rem; border-radius: .3rem; background: #080808db; color: #9fd8e5; font: 11px/1.2 ui-monospace, Consolas, monospace; }
-.imaging-surface.has-image ~ .viewport-display { display: grid; gap: .12rem; }
-.viewport-display select, .viewport-display input { min-height: 0; padding: .06rem .18rem; border: 0; border-bottom: 1px solid #547782; border-radius: 0; background: #101719; color: inherit; }
+.viewport-display { position: absolute; bottom: .4rem; left: .45rem; z-index: 2; display: none; width: max-content; padding: 8px; border-radius: 16px; background: #1e2022e6; color: var(--muted); font: 13px/1.3 var(--font); }
+.imaging-surface.has-image ~ .viewport-display { display: grid; gap: 5px; }
 .viewport-display select:disabled { opacity: .8; }
-.viewport-display label { display: flex; align-items: center; justify-content: space-between; gap: .35rem; }
-.viewport-display input { width: 5ch; text-align: right; appearance: textfield; }
+/* Small views get smaller fields, so that they hide less of the scan. */
+.image-stage > section { container-type: size; }
+@container (width < 330px) or (height < 300px) {
+  .viewport-display, .viewport-upper-right label { font-size: 11px; }
+  .viewport-display { padding: 5px; border-radius: 12px; }
+  .imaging-surface.has-image ~ .viewport-display { gap: 3px; }
+  .viewport-display label { gap: 4px; }
+  .viewport-upper-right label { padding: 3px 7px; border-radius: 12px; }
+  :is(.viewport-upper-right, .viewport-display) :is(input, select) { min-height: 22px; padding: 1px 6px; border-radius: 7px; }
+  :is(.viewport-upper-right, .viewport-display) input { width: 48px; }
+  .imaging-surface.has-image ~ .viewport-count { max-width: calc(100% - 112px); text-align: right; white-space: normal; }
+}
+.viewport-display label { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-left: 4px; cursor: text; }
 .viewport-display input::-webkit-inner-spin-button { appearance: none; }
 .pane-main .imaging-surface.has-image ~ .plane-label { display: none; }
 #study-empty { margin: .45rem .2rem; }
@@ -354,6 +368,8 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .series-actions button:first-child { border-radius: 14px 8px 8px 14px; }
 .series-actions button:last-child { border-radius: 8px 14px 14px 8px; }
 .series-actions small { font: inherit; }
+/* Button labels all look like the active tool's name in the toolbar. */
+#worklist-menu, .series-actions button, .toolbar #window-preset { font-size: 10px; font-weight: 750; }
 .series-actions svg { flex: 0 0 11px; width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 #series-list { display: grid; gap: 3px; margin: 0; }
 #series-list button { position: relative; display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border-radius: 4px; }
@@ -581,11 +597,11 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 /* On a narrow window the active tool can sit inside More tools. */
 .toolbar .more-tools:has(:is(#scroll, #level, #rotate-image, #zoom, #pan, #measure, #ellipse, #enhance)[aria-pressed="true"]) > summary { background: var(--active-tool); color: #fff; }
 /* On/off buttons that are on turn round and fill with a softer blue than the active tool, which also has a name. */
-.toolbar .tool-group :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { border-radius: 16px; background: var(--on); color: #fff; }
-.toolbar .tool-group :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled:hover { background: #586b82; }
-.toolbar .more-tools :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { background: var(--on); color: #fff; }
+.toolbar .tool-group :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { border-radius: 16px; background: var(--active-tool); color: #fff; }
+.toolbar .tool-group :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled:hover { background: #3f6184; }
+.toolbar .more-tools :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; }
 .series-actions button[aria-pressed="true"]:enabled,
-.series-view-controls button[aria-pressed="true"]:enabled { border-radius: 14px; background: var(--selected); color: #fff; }
+.series-view-controls button[aria-pressed="true"]:enabled { border-radius: 14px; background: var(--active-tool); color: #fff; }
 #toggle-annotations .annotation-slash path:first-child { stroke: var(--panel); stroke-width: 4.5; }
 
 @media (max-width: 850px) { .volume-toolbar, .volume-exclusions { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

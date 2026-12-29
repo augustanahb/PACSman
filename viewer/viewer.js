@@ -445,6 +445,24 @@ function start() {
   let paneMenu = null;
   let gridVolume = null;
   let gridVolumeRequest = null;
+  // The first click selects the whole number, so typing replaces it. A second click places the cursor. Enter applies.
+  function prepareNumberField(input) {
+    let entered = false;
+    input.addEventListener("focus", () => {
+      entered = true;
+      input.select();
+    });
+    input.addEventListener("click", () => {
+      if (entered) input.select();
+      entered = false;
+    });
+    input.addEventListener("keydown", event => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      input.blur();
+    });
+  }
+
   const overlay = panes.map((pane, i) => {
     const surface = surfaces[i];
     const patient = document.createElement("div");
@@ -469,12 +487,7 @@ function start() {
     enhancement.textContent = "IE 0.00";
     upperRight.append(study, enhancement, thicknessLabel);
     thickness.addEventListener("change", () => setThickness(surface, thickness.valueAsNumber));
-    thickness.addEventListener("keydown", event => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        thickness.blur();
-      }
-    });
+    prepareNumberField(thickness);
     thickness.addEventListener("wheel", event => {
       if (document.activeElement !== thickness || thickness.readOnly || !event.deltaY) return;
       event.preventDefault();
@@ -520,12 +533,7 @@ function start() {
       input.type = "number";
       input.step = "any";
       input.setAttribute("aria-label", plane + " " + label);
-      input.addEventListener("keydown", event => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          input.blur();
-        }
-      });
+      prepareNumberField(input);
       input.addEventListener("change", () => {
         if (input.value !== "" && Number.isFinite(input.valueAsNumber)) {
           selectSurface(surface);
