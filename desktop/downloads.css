@@ -14,6 +14,11 @@
   --active-tool: #34526f;
   --selected: #3e4a59;
   --hover: #333537;
+  --raised: #333537;
+  --warning: #e3b96b;
+  --error: #ff9b8f;
+  accent-color: var(--accent);
+  scrollbar-color: #5c6169 transparent;
   font: 13px var(--font);
   color: var(--text);
   background: var(--bg);
@@ -28,6 +33,7 @@ button { font: inherit; padding: .4rem .8rem; border: 0; border-radius: 16px; co
 [role="toolbar"] button { border-radius: 8px; }
 [role="toolbar"] button:nth-child(1 of :not([hidden])) { border-radius: 16px 8px 8px 16px; }
 [role="toolbar"] button:nth-last-child(1 of :not([hidden])) { border-radius: 8px 16px 16px 8px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button:enabled { cursor: pointer; }
 button:hover:enabled { background: var(--hover); }
 button:disabled { opacity: .45; }
@@ -35,13 +41,21 @@ main { overflow: auto; border-radius: 16px; background: var(--surface); }
 #transfers { margin-top: .5rem; padding: .8rem 1rem; border-radius: 16px; background: var(--surface); max-height: 40vh; overflow: auto; }
 .transfer-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 #transfer-table { width: 100%; border-collapse: collapse; text-align: left; margin-top: .45rem; }
-#transfer-table th, #transfer-table td { padding: .3rem .45rem; border-bottom: 1px solid #2b2d30; }
+#transfer-table th, #transfer-table td { padding: .3rem .45rem; border-bottom: 1px solid var(--control); }
 #transfer-table td { white-space: nowrap; }
 #transfer-table tr:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 #transfer-table td:nth-child(4) { max-width: 15rem; overflow: hidden; text-overflow: ellipsis; }
-#transfer-table progress:not([hidden]) { display: block; width: 100%; min-width: 5rem; height: .55rem; accent-color: var(--accent); }
+#transfer-table progress:not([hidden]) { display: block; width: 100%; min-width: 5rem; }
+progress { appearance: none; height: 5px; border: 0; border-radius: 3px; overflow: hidden; background: var(--raised); color: var(--accent); }
+progress::-webkit-progress-bar { background: transparent; }
+progress::-webkit-progress-value { border-radius: 3px; background: var(--accent); }
+progress::-moz-progress-bar { border-radius: 3px; background: var(--accent); }
+progress:indeterminate { background: linear-gradient(var(--accent), var(--accent)) -60% 0 / 36% 100% no-repeat, var(--raised); animation: series-import-progress 1.25s linear infinite; }
+progress:indeterminate::-moz-progress-bar { background: transparent; }
+@keyframes series-import-progress { to { background-position: 160% 0; } }
+@media (prefers-reduced-motion: reduce) { progress:indeterminate { animation: none; background-position: 50% 0; } }
 .transfer-progress-summary { display: flex; justify-content: space-between; gap: .65rem; font-variant-numeric: tabular-nums; }
-#transfer-error { color: #ffae9d; }
+#transfer-error { color: var(--error); }
 .study-table { width: 100%; border-collapse: collapse; white-space: nowrap; }
 .study-table th { position: sticky; top: 0; background: var(--surface); color: var(--muted); font-weight: 600; text-align: left; border-bottom: 1px solid var(--line); }
 .study-table th button { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; background: transparent; }
@@ -60,14 +74,14 @@ main { overflow: auto; border-radius: 16px; background: var(--surface); }
   border: 0;
   border-radius: 10px;
 }
-.study-table td { padding: .45rem .8rem; border-bottom: 1px solid #2b2d30; max-width: 18rem; overflow: hidden; text-overflow: ellipsis; }
+.study-table td { padding: .45rem .8rem; border-bottom: 1px solid var(--control); max-width: 18rem; overflow: hidden; text-overflow: ellipsis; }
 .study-table tbody tr { cursor: default; }
-.study-table tbody tr:hover { background: #232527; }
+.study-table tbody tr:hover { background: var(--panel); }
 .study-table tbody tr[aria-selected="true"] { background: var(--selected); color: #fff; }
 .study-table tbody tr[aria-selected="true"] td:first-child { border-radius: 10px 0 0 10px; }
 .study-table tbody tr[aria-selected="true"] td:last-child { border-radius: 0 10px 10px 0; }
 .study-drag-selection { user-select: none; }
-.study-row-grip { padding-inline-end: .4rem; color: #aaa; cursor: grab; }
+.study-row-grip { padding-inline-end: .4rem; color: var(--muted); cursor: grab; }
 .study-table tr:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 footer { padding: .55rem .7rem .1rem; color: var(--muted); min-height: 2.3rem; overflow-wrap: anywhere; }
 

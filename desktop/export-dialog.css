@@ -26,3 +26,4 @@
   cursor: pointer;
 }
 .export-actions button:hover { background: var(--hover); }
+.export-actions button:last-child { background: var(--active-tool); color: #fff; font-weight: 650; }

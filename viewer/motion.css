@@ -1,0 +1,64 @@
+/* Material 3 Expressive motion for the controls. Nothing here moves or covers up a scan image for longer than a menu does.
+   The springs are Google's expressive ones (damping 0.6 stiffness 800, and damping 0.8 stiffness 380) written as CSS easing.
+   When Windows has animation effects turned off, none of this applies. */
+:root {
+  --spring-fast: linear(0, 0.064, 0.216, 0.405, 0.595, 0.762, 0.895, 0.991, 1.052, 1.085, 1.095, 1.09, 1.076, 1.058, 1.04, 1.024, 1.011, 1.002, 0.995, 0.992, 0.991, 0.991, 0.993, 0.994, 1);
+  --spring-fast-time: 330ms;
+  --spring: linear(0, 0.042, 0.143, 0.27, 0.404, 0.531, 0.644, 0.74, 0.818, 0.879, 0.926, 0.959, 0.983, 0.998, 1.008, 1.013, 1.015, 1.015, 1.014, 1.012, 1.01, 1.008, 1.006, 1.005, 1);
+  --spring-time: 390ms;
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Buttons change shape while pressed and spring back. Only the icon changes size, so a click at the edge never misses. */
+  button, summary, select, .modality-options label {
+    transition: border-radius var(--spring-fast-time) var(--spring-fast), background-color .12s, border-color .12s, color .12s, opacity .12s;
+  }
+  :is(button, summary) > svg { transition: scale var(--spring-fast-time) var(--spring-fast), rotate var(--spring-time) var(--spring); }
+  :is(button:enabled, summary):active > svg { scale: .8; transition-duration: .08s; }
+  .toolbar .tool-group > button:enabled:active,
+  .toolbar .ruler-control > button:enabled:active,
+  .toolbar .menu > summary:active,
+  .toolbar .window-preset-control > button:enabled:active,
+  .study-menus .open-trigger:active,
+  #open-viewer-settings:active,
+  .reference-menu > summary:active,
+  .series-actions button:enabled:active,
+  .series-view-controls button:enabled:active,
+  .close-button:enabled:active,
+  :is(form, .settings-row, .settings-buttons, .dialog-actions, .export-actions, .update-notice-actions, .actions, [role="toolbar"]) > button:enabled:active {
+    border-radius: 5px;
+    transition-duration: .08s;
+  }
+
+  /* The active tool's name slides in; rust/windows-titlebar.js moves its neighbors aside. */
+  .toolbar .tool-group .shortcut-tool[aria-pressed="true"]:enabled > small { animation: tool-name-in var(--spring-fast-time) var(--spring-fast); }
+  @keyframes tool-name-in { from { opacity: 0; translate: -8px; } }
+
+  /* Menus grow out of the button that opened them. */
+  .menu[open] > :not(summary),
+  :is(#window-preset-options, #ruler-options, #grid-view-menu, #pane-tools-menu, #search-study-menu, .other-studies-menu, .downloads-context-menu):not([hidden]) {
+    transform-origin: 0 0;
+    animation: menu-in var(--spring-fast-time) var(--spring-fast);
+  }
+  :is(.reference-menu, .more-tools)[open] > .menu-panel { transform-origin: 100% 0; }
+  @keyframes menu-in { from { opacity: 0; scale: .85; } 40% { opacity: 1; } }
+
+  dialog[open] { animation: dialog-in var(--spring-time) var(--spring); }
+  dialog[open]::backdrop { animation: fade-in .2s; }
+  .settings-content > section:not([hidden]) { animation: section-in var(--spring-time) var(--spring); }
+  #update-notice:not([hidden]) { animation: notice-in var(--spring-time) var(--spring); }
+  #pacs-transfer:not([hidden]), #sidebar-transfers:not([hidden]) { animation: fade-in .2s; }
+  @keyframes dialog-in { from { opacity: 0; scale: .9; translate: 0 16px; } 40% { opacity: 1; } }
+  @keyframes section-in { from { opacity: 0; translate: 0 14px; } 60% { opacity: 1; } }
+  @keyframes notice-in { from { opacity: 0; translate: 0 32px; } 40% { opacity: 1; } }
+  @keyframes fade-in { from { opacity: 0; } }
+
+  .settings-row input[type="checkbox"] { transition: background-color .15s, border-color .15s; }
+  .settings-row input[type="checkbox"]::before { transition: all var(--spring-fast-time) var(--spring-fast), background-color .15s; }
+  .settings-row input[type="checkbox"]:checked::after { animation: fade-in .25s; }
+  .copy-id.is-copied svg { animation: pop var(--spring-fast-time) var(--spring-fast); }
+  @keyframes pop { from { scale: .3; } }
+
+  /* The unpinned sidebar slides over the edge. No bounce, so it never shows a gap at the window's side. */
+  .windows-titlebar .sidebar-unpinned .worklist { transition: transform .15s cubic-bezier(.3, 0, 1, 1), visibility .15s; }
+  .windows-titlebar .sidebar-revealed .worklist { transition: transform .25s cubic-bezier(.05, .7, .1, 1), visibility 0s; }
+}

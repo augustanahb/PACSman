@@ -145,6 +145,8 @@
 .windows-titlebar .worklist:has(#patient-summary[hidden]) .sidebar-pin {
   top: calc(.5rem + .45rem + (1lh - 1em) / 2);
 }
+/* With several patients open there is no name beside the pin, so the first row of buttons leaves room for it. */
+.windows-titlebar .worklist:has(#study-empty[hidden]):has(#patient-summary[hidden]) .series-actions:not(.series-footer) { margin-right: 28px; }
 .windows-titlebar .sidebar-pin::before { content: ""; position: absolute; inset: -5px; }
 .windows-titlebar .sidebar-pin svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
 .windows-titlebar .sidebar-pin[aria-pressed="false"] svg { transform: rotate(40deg); }
