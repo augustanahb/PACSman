@@ -293,6 +293,43 @@ function start() {
     exitVolumeRendering();
     openOrCloseVolumeRendering(series);
   });
+  // The Preset and Quality menus show the choices of the hidden select before them, which holds the value.
+  for (const menu of volumePanel.querySelectorAll(".volume-choice")) {
+    const select = byId(menu.dataset.choice);
+    const summary = menu.querySelector("summary");
+    const buttons = [...select.options].map(option => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = option.text;
+      button.title = option.title;
+      button.onclick = () => {
+        menu.open = false;
+        summary.focus();
+        if (option.selected) return;
+        select.value = option.value;
+        select.dispatchEvent(new Event("change"));
+      };
+      return button;
+    });
+    menu.lastElementChild.append(...buttons);
+    const showChoice = () => {
+      summary.querySelector("b").textContent = select.selectedOptions[0].text;
+      buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(i === select.selectedIndex)));
+    };
+    select.addEventListener("change", showChoice);
+    showChoice();
+  }
+  for (const menu of volumePanel.querySelectorAll(".menu")) {
+    menu.addEventListener("keydown", event => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      menu.open = true;
+      const buttons = [...menu.querySelectorAll("button:enabled")];
+      const current = buttons.indexOf(document.activeElement);
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      buttons.at(current < 0 ? (step > 0 ? 0 : -1) : (current + step) % buttons.length)?.focus();
+    });
+  }
   const performanceLog = [];
   const performanceLogLimit = 5000;
   let performanceEventCount = 0;

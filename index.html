@@ -420,30 +420,34 @@
     <canvas class="volume-canvas"></canvas>
     <canvas class="volume-outline" aria-hidden="true"></canvas>
     <div class="volume-controls">
-    <div class="volume-toolbar">
-      <label>Preset <select id="volume-preset"><option value="0">Default</option><option value="4">Bone</option><option value="3">Bone + Vessels</option><option value="5">Skin</option><option value="1">Soft tissue</option><option value="2">Lungs</option></select></label>
-      <details class="menu volume-view-menu">
-        <summary>Views <span aria-hidden="true">⌄</span></summary>
-        <div class="volume-views" role="group" aria-label="3D preset views">
-          <button type="button" data-volume-view="anterior" aria-label="Anterior view" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9c0-4 2-6 6-6s6 2 6 6v4c0 3-2 6-6 7-4-1-6-4-6-7zM10 20v2m4-2v2M8.5 11h1m5 0h1m-3 1-.6 2h1m-2 2h3"/></svg><span>Front</span></button>
-          <button type="button" data-volume-view="posterior" aria-label="Posterior view" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12V9c0-4 2-6 6-6s6 2 6 6v3c0 4-2 6-4 7v3m-4 0v-3c-2-1-4-3-4-7zm3 3c2 2 4 2 6 0"/></svg><span>Back</span></button>
-          <button type="button" data-volume-view="right" aria-label="Right view" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 22v-4c-3-2-4-5-4-8 0-4 3-7 7-7 3 0 6 2 6 5v3l3 3h-3v3c0 2-2 3-5 3v2m2-12h1"/></svg><span>Patient right</span></button>
-          <button type="button" data-volume-view="left" aria-label="Left view" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path transform="translate(24 0) scale(-1 1)" d="M9 22v-4c-3-2-4-5-4-8 0-4 3-7 7-7 3 0 6 2 6 5v3l3 3h-3v3c0 2-2 3-5 3v2m2-12h1"/></svg><span>Patient left</span></button>
-          <button type="button" data-volume-view="superior" aria-label="Superior view" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v6M9 5l3 3 3-3M5 17a7 6 0 1 1 14 0 7 6 0 1 1-14 0zm4-1c1-3 5-3 6 0"/></svg><span>From above</span></button>
-          <button type="button" data-volume-view="inferior" aria-label="Inferior view" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-6m-3 3 3-3 3 3M5 8a7 6 0 1 1 14 0A7 6 0 1 1 5 8zm4 1h6m-5-3h4"/></svg><span>From below</span></button>
-        </div>
-      </details>
-      <label>Opacity <input id="volume-opacity" type="range" min="0.1" max="3" step="0.05" value="1"></label>
-      <label>Quality <select id="volume-quality"><option value="auto" selected>Auto</option><option value="low">Low</option><option value="balanced">Balanced</option><option value="high">High</option><option value="native" title="Uses more GPU memory and rebuilds the 3D volume">Native</option></select></label>
-      <button id="exit-volume-rendering" type="button">Exit 3D View</button>
-    </div>
-    <div class="volume-exclusions" role="group" aria-label="3D cutouts">
-      <div class="volume-cutout-row">
-      <div class="volume-mask-tools">
-        <button id="volume-exclude" type="button" aria-pressed="false" aria-label="Exclude Freehand" title="Exclude Freehand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-5 2-10-1-10-5 0-3 2-4 4-5 4-1 1-6 6-7 4-1 8 2 8 6 0 2-1 3-3 4M15 17h7"/></svg></button>
+      <div class="volume-group">
+        <select hidden id="volume-preset"><option value="0">Default</option><option value="4">Bone</option><option value="3">Bone + Vessels</option><option value="5">Skin</option><option value="1">Soft tissue</option><option value="2">Lungs</option></select>
+        <details class="menu volume-choice" data-choice="volume-preset">
+          <summary><span>Preset</span><b></b><svg class="menu-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+          <div class="volume-menu" role="group" aria-label="Preset"></div>
+        </details>
+      </div>
+      <div class="volume-group volume-view-buttons" role="group" aria-label="3D preset views">
+        <button type="button" data-volume-view="anterior" aria-label="Anterior view" title="Front" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9c0-4 2-6 6-6s6 2 6 6v4c0 3-2 6-6 7-4-1-6-4-6-7zM10 20v2m4-2v2M8.5 11h1m5 0h1m-3 1-.6 2h1m-2 2h3"/></svg><span>Front</span></button>
+        <button type="button" data-volume-view="posterior" aria-label="Posterior view" title="Back" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12V9c0-4 2-6 6-6s6 2 6 6v3c0 4-2 6-4 7v3m-4 0v-3c-2-1-4-3-4-7zm3 3c2 2 4 2 6 0"/></svg><span>Back</span></button>
+        <button type="button" data-volume-view="right" aria-label="Right view" title="Patient right" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 22v-4c-3-2-4-5-4-8 0-4 3-7 7-7 3 0 6 2 6 5v3l3 3h-3v3c0 2-2 3-5 3v2m2-12h1"/></svg><span>Patient right</span></button>
+        <button type="button" data-volume-view="left" aria-label="Left view" title="Patient left" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path transform="translate(24 0) scale(-1 1)" d="M9 22v-4c-3-2-4-5-4-8 0-4 3-7 7-7 3 0 6 2 6 5v3l3 3h-3v3c0 2-2 3-5 3v2m2-12h1"/></svg><span>Patient left</span></button>
+        <button type="button" data-volume-view="superior" aria-label="Superior view" title="From above" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v6M9 5l3 3 3-3M5 17a7 6 0 1 1 14 0 7 6 0 1 1-14 0zm4-1c1-3 5-3 6 0"/></svg><span>From above</span></button>
+        <button type="button" data-volume-view="inferior" aria-label="Inferior view" title="From below" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-6m-3 3 3-3 3 3M5 8a7 6 0 1 1 14 0A7 6 0 1 1 5 8zm4 1h6m-5-3h4"/></svg><span>From below</span></button>
+      </div>
+      <div class="volume-group">
+        <label>Opacity <input id="volume-opacity" type="range" min="0.1" max="3" step="0.05" value="1"></label>
+        <select hidden id="volume-quality"><option value="auto" selected>Auto</option><option value="low">Low</option><option value="balanced">Balanced</option><option value="high">High</option><option value="native" title="Uses more GPU memory and rebuilds the 3D volume">Native</option></select>
+        <details class="menu volume-choice" data-choice="volume-quality">
+          <summary><span>Quality</span><b></b><svg class="menu-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+          <div class="volume-menu" role="group" aria-label="Quality"></div>
+        </details>
+      </div>
+      <div class="volume-group" role="group" aria-label="3D cutouts">
+        <button id="volume-exclude" type="button" aria-pressed="false" aria-label="Exclude Freehand" title="Exclude Freehand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-5 2-10-1-10-5 0-3 2-4 4-5 4-1 1-6 6-7 4-1 8 2 8 6 0 2-1 3-3 4M15 17h7"/></svg><span>Cut out</span></button>
         <details class="menu volume-mask-menu">
-          <summary aria-label="Cutout options" title="Cutout options"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary>
-          <div class="volume-views">
+          <summary aria-label="Cutout options" title="Cutout options"><svg class="menu-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+          <div class="volume-menu">
             <button type="button" data-mask="exclude-freehand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-5 2-10-1-10-5 0-3 2-4 4-5 4-1 1-6 6-7 4-1 8 2 8 6 0 2-1 3-3 4M15 17h7"/></svg>Exclude freehand</button>
             <button type="button" data-mask="include-freehand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-5 2-10-1-10-5 0-3 2-4 4-5 4-1 1-6 6-7 4-1 8 2 8 6 0 2-1 3-3 4M15 17h7m-3.5-3.5v7"/></svg>Include freehand</button>
             <button type="button" data-mask="exclude-circle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19a8 8 0 1 1 8-8M15 17h7"/></svg>Exclude circle</button>
@@ -452,13 +456,12 @@
             <button type="button" data-mask="include-rectangle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19H3V4h18v7M15 17h7m-3.5-3.5v7"/></svg>Include rectangle</button>
           </div>
         </details>
+        <button id="volume-undo-exclusion" type="button" aria-label="Undo" title="Undo the last 3D cutout" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-4"/></svg></button>
+        <button id="volume-clear-exclusions" type="button" aria-label="Reset" title="Reset all 3D cutouts" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 7M4 5v6h6"/></svg></button>
       </div>
-      <div class="volume-cutout-actions">
-      <button id="volume-undo-exclusion" type="button" aria-label="Undo" title="Undo the last 3D cutout" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-4"/></svg></button>
-      <button id="volume-clear-exclusions" type="button" aria-label="Reset" title="Reset all 3D cutouts" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 7M4 5v6h6"/></svg></button>
+      <div class="volume-group">
+        <button id="exit-volume-rendering" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>Exit 3D</button>
       </div>
-      </div>
-    </div>
     </div>
     <canvas class="volume-orientation" width="156" height="156" aria-label="Patient orientation"></canvas>
     <aside class="volume-control-guide" aria-label="3D controls">
