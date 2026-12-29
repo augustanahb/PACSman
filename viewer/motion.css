@@ -29,6 +29,9 @@
     transition-duration: .08s;
   }
 
+  /* Invert swaps its dark and light halves. */
+  #invert[aria-pressed="true"] > svg { rotate: 180deg; }
+
   /* The active tool's name slides in; rust/windows-titlebar.js moves its neighbors aside. */
   .toolbar .tool-group .shortcut-tool[aria-pressed="true"]:enabled > small { animation: tool-name-in var(--spring-fast-time) var(--spring-fast); }
   @keyframes tool-name-in { from { opacity: 0; translate: -8px; } }

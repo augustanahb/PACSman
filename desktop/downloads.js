@@ -315,7 +315,7 @@ if (!companion && window.pacsmanDesktop?.managedDownloads) {
       const summary = document.createElement("div");
       summary.className = "transfer-progress-summary";
       summary.append(label, received);
-      const progress = document.createElement("progress");
+      const progress = document.createElement("progress-bar");
       progress.setAttribute("aria-label", "Download progress");
       cells[4].append(progress, summary);
       element.tabIndex = 0;

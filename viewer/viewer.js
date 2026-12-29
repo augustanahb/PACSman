@@ -414,7 +414,7 @@ function start() {
     const measurement = document.createElement("canvas");
     const indicator = document.createElement("div");
     const loadingLabel = document.createElement("span");
-    const progress = document.createElement("progress");
+    const progress = document.createElement("progress-bar");
     pane.dataset.plane = "grid" + (i + 1);
     pane.className = "pane grid-pane";
     pane.hidden = true;
@@ -446,7 +446,8 @@ function start() {
   let gridVolume = null;
   let gridVolumeRequest = null;
   // The first click selects the whole number, so typing replaces it. A second click places the cursor. Enter applies.
-  function prepareNumberField(input) {
+  // The wheel changes it only after a click, so that scrolling through slices never does.
+  function prepareNumberField(input, step) {
     let entered = false;
     input.addEventListener("focus", () => {
       entered = true;
@@ -461,6 +462,14 @@ function start() {
       event.preventDefault();
       input.blur();
     });
+    input.addEventListener("wheel", event => {
+      if (document.activeElement !== input || input.readOnly || !event.deltaY) return;
+      event.preventDefault();
+      if (input.value === "") return;
+      const next = Number((input.valueAsNumber - Math.sign(event.deltaY) * step).toFixed(2));
+      input.value = input.min === "" ? next : Math.max(input.min, next);
+      input.dispatchEvent(new Event("change"));
+    }, { passive: false });
   }
 
   const overlay = panes.map((pane, i) => {
@@ -481,27 +490,25 @@ function start() {
     thickness.type = "number";
     thickness.step = "any";
     thickness.setAttribute("aria-label", plane + " thickness in millimeters");
-    thicknessLabel.className = "viewport-thickness";
+    thicknessLabel.className = "viewport-field viewport-thickness";
     thicknessLabel.append("Thickness ", thickness, " mm");
     const slabNote = document.createElement("div");
     slabNote.className = "viewport-enhancement viewport-slab";
+    const windowNote = document.createElement("div");
+    windowNote.className = "viewport-enhancement viewport-slab";
     const enhancement = document.createElement("div");
     enhancement.className = "viewport-enhancement";
     enhancement.textContent = "IE 0.00";
-    upperRight.append(study, enhancement, thicknessLabel, slabNote);
+    upperRight.append(study, enhancement, thicknessLabel, slabNote, windowNote);
     thickness.addEventListener("change", () => setThickness(surface, thickness.valueAsNumber));
-    prepareNumberField(thickness);
-    thickness.addEventListener("wheel", event => {
-      if (document.activeElement !== thickness || thickness.readOnly || !event.deltaY) return;
-      event.preventDefault();
-      setThickness(surface, Number(thickness.value) - Math.sign(event.deltaY) * .5);
-    }, { passive: false });
+    prepareNumberField(thickness, .5);
     const display = document.createElement("div");
     display.className = "viewport-display";
     display.hidden = true;
     const projection = document.createElement("select");
     projection.setAttribute("aria-label", plane + " projection mode");
     projection.title = "Projection mode";
+    projection.className = "viewport-field";
     for (const [value, text] of [["slice", "Average"], ["mip", "MIP"], ["minip", "MinIP"]]) {
       projection.add(new Option(text, value));
     }
@@ -532,11 +539,15 @@ function start() {
     });
     const fields = [["WL", "windowCenter", "Window level"], ["WW", "windowWidth", "Window width"]].map(([text, property, label]) => {
       const field = document.createElement("label");
+      field.className = "viewport-field";
       const input = document.createElement("input");
       input.type = "number";
       input.step = "any";
       input.setAttribute("aria-label", plane + " " + label);
-      prepareNumberField(input);
+      if (property === "windowWidth") input.min = 1;
+      prepareNumberField(input, 5);
+      // What the image really uses, once typing or turning the wheel is over.
+      input.addEventListener("blur", () => updateDisplayReadout(surface));
       input.addEventListener("change", () => {
         if (input.value !== "" && Number.isFinite(input.valueAsNumber)) {
           selectSurface(surface);
@@ -548,13 +559,13 @@ function start() {
         updateWindowPresetLabel();
         updateDisplayReadout(surface);
       });
-      field.append(text, input);
+      field.append(text + " ", input);
       display.append(field);
       return input;
     });
     display.prepend(projection);
     pane.append(patient, upperRight, count, display);
-    return { pane, plane, patient, study, count, display, projection, fields, thicknessLabel, thickness, slabNote, enhancement };
+    return { pane, plane, patient, study, count, display, projection, fields, thicknessLabel, thickness, slabNote, windowNote, enhancement };
   });
   const displayBySurface = new Map(surfaces.map((surface, i) => [surface, overlay[i]]));
   let studyMetadata = null;
@@ -947,7 +958,7 @@ function start() {
     indicator.hidden = true;
     const label = document.createElement("span");
     label.textContent = "Preparing MPR…";
-    const progress = document.createElement("progress");
+    const progress = document.createElement("progress-bar");
     progress.setAttribute("aria-label", "MPR loading progress");
     indicator.append(label, progress);
     surface.closest(".pane").append(indicator);
@@ -1099,11 +1110,14 @@ function start() {
     const dateLabel = Number.isFinite(date.getTime()) && date.toISOString().startsWith(isoDate + "T")
       ? seriesDateFormat.format(date) : "Unknown date";
     const title = value(item, "00081030") || "Untitled study";
-    const label = dateLabel + " - " + title;
-    const text = document.createElement("span");
-    text.textContent = label;
+    const text = document.createElement("div");
+    const name = document.createElement("strong");
+    const day = document.createElement("small");
+    name.textContent = title;
+    day.textContent = dateLabel;
+    text.append(name, day);
     heading.replaceChildren(seriesTreeIcon("folder"), text);
-    heading.title = label;
+    heading.title = title + "\n" + dateLabel;
     heading.dataset.study = value(item, "0020000D");
     markIncompleteHeading(heading);
   }
@@ -1209,10 +1223,11 @@ function start() {
         const row = document.createElement("li");
         const title = document.createElement("strong");
         const count = document.createElement("span");
-        const bar = document.createElement("progress");
+        const bar = document.createElement("progress-bar");
         const number = value(item, "00200011");
         title.textContent = value(item, "0008103E") || value(item, "00181030") ||
           "Series " + (number || loadingSeries.size + 1);
+        bar.toggleAttribute("flat", true);
         bar.setAttribute("aria-label", "Reading " + title.textContent);
         const preview = document.createElement("canvas");
         preview.width = preview.height = 112;
@@ -1777,7 +1792,7 @@ function start() {
         if (element.textContent !== (value ?? "")) element.textContent = value ?? "";
         if (field === "message" || field === "detail" || field === "patient") element.title = value ?? "";
       }
-      const bar = row.querySelector("progress");
+      const bar = row.querySelector("progress-bar");
       bar.hidden = Boolean(finished);
       if (knownTotal && completed != null) {
         bar.max = total;
@@ -2094,8 +2109,9 @@ function start() {
       button.title = [title.textContent, detail.textContent].filter(Boolean).join(" · ");
       const expected = Number(value(item, "00201209")) || seriesTotals.get(value(item, "0020000E"));
       if (pacsLoadingStudies.has(uid) && !(expected > 0 && items.length >= expected && !seriesAwaited.get(value(item, "0020000E")))) {
-        const bar = document.createElement("progress");
+        const bar = document.createElement("progress-bar");
         bar.className = "pacs-series-progress";
+        bar.toggleAttribute("flat", true);
         bar.dataset.series = displayedSeriesKey(item);
         bar.dataset.uid = value(item, "0020000E");
         bar.dataset.listed = items.length;
@@ -2507,7 +2523,7 @@ function start() {
     }
     const label = indicator.querySelector("span");
     if (label.textContent !== message) label.textContent = message;
-    const progress = indicator.querySelector("progress");
+    const progress = indicator.querySelector("progress-bar");
     if (total) {
       progress.max = total;
       progress.value = completed;
@@ -4382,6 +4398,29 @@ function start() {
     const note = projection.value !== "slice" || slab.slab ? projection.selectedOptions[0].text +
       (slab.value ? " " + Number(slab.value.toFixed(2)) + " mm" : "") : "";
     if (slabNote.textContent !== note) slabNote.textContent = note;
+    updateWindowNotes(surface);
+  }
+
+  // A side view says its window in text while that window differs from the main view's.
+  function updateWindowNotes(surface) {
+    const column = comparison?.byPane.get(gridPanes.get(surface.id));
+    const main = column ? column.states[0].surface : mprSurfaces.find(entry => entry.closest(".pane").classList.contains("pane-main"));
+    const views = column ? column.states.map(state => state.surface) : mprSurfaces;
+    if (!main || !views.includes(surface)) return;
+    const enabled = new Set(core.getEnabledElements().map(entry => entry.element));
+    const windowText = view => {
+      const image = enabled.has(view) && core.getImage(view);
+      if (!image || image.color) return "";
+      const { windowCenter, windowWidth } = core.getViewport(view).voi;
+      return "WL " + Math.round(windowCenter * 10) / 10 + " WW " + Math.round(windowWidth * 10) / 10;
+    };
+    const reference = windowText(main);
+    for (const view of surface === main ? views : [surface]) {
+      const text = windowText(view);
+      const note = view !== main && reference && text !== reference ? text : "";
+      const { windowNote } = displayBySurface.get(view);
+      if (windowNote.textContent !== note) windowNote.textContent = note;
+    }
   }
 
   let stackScrollDirection = -1;
@@ -4623,9 +4662,11 @@ function start() {
   function updateWindowPresetLabel() {
     const settings = windowPresetMenu.disabled ? null : core.getViewport(activeSurface);
     let selected = "";
+    let inverted = false;
     if (settings) {
       const image = core.getImage(activeSurface);
       const initial = core.getDefaultViewportForImage(activeSurface, image);
+      inverted = Boolean(settings.invert) !== Boolean(initial.invert);
       if (settings.voi.windowCenter === initial.voi.windowCenter &&
           settings.voi.windowWidth === initial.voi.windowWidth && settings.voiLUT === initial.voiLUT) {
         selected = "1";
@@ -4638,6 +4679,7 @@ function start() {
         }
       }
     }
+    byId("invert").setAttribute("aria-pressed", inverted);
     if (selected === displayedPreset) return;
     displayedPreset = selected;
     windowPresetMenu.firstElementChild.textContent = windowPresets.get(selected)?.name ?? "Window preset";
@@ -6314,6 +6356,7 @@ function start() {
     const now = byId("settings-update-now");
     const check = byId("check-update");
     const noticeNow = byId("update-now");
+    const updateBars = [notice, settings.querySelector('section[data-section="updates"]')].map(place => place.querySelector("progress-bar"));
     let updating = false;
     let ready = false;
     function setReady(value) {
@@ -6325,6 +6368,7 @@ function start() {
     async function applyUpdate() {
       if (updating) return;
       updating = now.disabled = check.disabled = noticeActions.hidden = true;
+      for (const bar of updateBars) bar.hidden = false;
       status.textContent = noticeStatus.textContent = ready ? "Relaunching..." : "Downloading update...";
       try {
         if (ready) {
@@ -6344,6 +6388,7 @@ function start() {
         notice.hidden = settings.open;
       }
       updating = now.disabled = check.disabled = noticeActions.hidden = false;
+      for (const bar of updateBars) bar.hidden = true;
     }
     async function checkForUpdate(manual = false) {
       if (check.disabled || updating || ready) return;
@@ -6536,7 +6581,10 @@ function start() {
   for (const tool of interactionTools) {
     byId(tool).onclick = () => setTool(activeTool === tool ? "scroll" : tool);
   }
-  byId("invert").onclick = () => changeViewport(v => { v.invert = !v.invert; });
+  byId("invert").onclick = () => {
+    changeViewport(v => { v.invert = !v.invert; });
+    updateWindowPresetLabel();
+  };
   byId("reset").onclick = () => {
     for (const surface of surfaces) {
       cancelAnimationFrame(zoomAnimations.get(surface)?.frame);

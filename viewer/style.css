@@ -163,33 +163,29 @@ header { position: relative; z-index: 5; }
 
 .pane-main .imaging-surface.has-image ~ .viewport-upper-right .viewport-study,
 .image-stage[data-layout^="compare"] .grid-pane .imaging-surface.has-image ~ .viewport-upper-right .viewport-study { display: block; }
-/* Thickness is a line of text like the ones above it, in blue where it can be changed. Pointing at it shows its box.
-   A click selects the number, to type a new one or to turn the wheel. */
-.imaging-surface.has-image ~ .viewport-upper-right .viewport-thickness { display: var(--fields, inline-flex); align-items: baseline; margin: 1px -6px 0 0; padding: 2px 6px; border-radius: 8px; color: var(--text); font: var(--annotation-size)/1.35 ui-monospace, Consolas, monospace; text-shadow: 0 1px 2px #000, 0 0 3px #000; white-space: pre; }
-.viewport-thickness input { width: 6ch; min-height: 0; padding: 0; border: 0; border-radius: 0; outline: 0; background: none; color: inherit; font: inherit; text-align: right; text-shadow: inherit; appearance: textfield; field-sizing: content; }
-@supports (field-sizing: content) { .viewport-thickness input { width: auto; min-width: 1ch; } }
-.viewport-thickness input::-webkit-inner-spin-button { appearance: none; }
-.imaging-surface.has-image ~ .viewport-upper-right .viewport-thickness:has(input:not(:read-only)) { color: #87ceeb; cursor: text; pointer-events: auto; }
-.viewport-thickness:has(input:not(:read-only)):is(:hover, :focus-within) { background: var(--raised); }
-.viewport-thickness:has(input:not(:read-only)):focus-within { outline: 2px solid var(--accent); }
-/* The number fields on the images. A click anywhere on a row, its label included, selects the number. */
-.viewport-display :is(input, select) { min-height: 2.15em; padding: .15em .7em; border: 0; border-radius: .7em; background: var(--raised); color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
-.viewport-display input { width: 4.9em; text-align: right; appearance: textfield; cursor: text; }
-.viewport-display :is(input, select):enabled:hover { background: #42454a; }
-.viewport-display :is(input, select):focus { outline: 2px solid var(--accent); outline-offset: 0; }
+/* Thickness, WL, WW and the projection mode are lines of text like the patient's, in blue where they can be changed.
+   Pointing at one shows its box. A click selects the number, to type a new one or to turn the wheel. */
+.viewport-field { align-items: baseline; padding: 2px 6px; border-radius: 8px; color: #87ceeb; font: var(--annotation-size)/1.35 ui-monospace, Consolas, monospace; text-shadow: 0 1px 2px #000, 0 0 3px #000; white-space: pre; cursor: text; pointer-events: auto; }
+.viewport-field input { width: 6ch; min-height: 0; padding: 0; border: 0; border-radius: 0; outline: 0; background: none; color: inherit; font: inherit; text-align: inherit; text-shadow: inherit; appearance: textfield; field-sizing: content; }
+@supports (field-sizing: content) { .viewport-field input { width: auto; min-width: 1ch; } }
+.viewport-field input::-webkit-inner-spin-button { appearance: none; }
+.viewport-field:is(:hover, :focus-within) { background: var(--raised); }
+.viewport-field:focus-within { outline: 2px solid var(--accent); }
+.viewport-field:is(:disabled, :has(input:read-only)) { background: none; color: var(--text); opacity: 1; outline: 0; pointer-events: none; }
+select.viewport-field { min-height: 0; border: 0; appearance: none; background: none; cursor: pointer; field-sizing: content; }
+select.viewport-field option { background: var(--panel); color: var(--text); }
+.imaging-surface.has-image ~ .viewport-upper-right .viewport-thickness { display: var(--fields, inline-flex); margin: 1px -6px 0 0; }
 .viewport-patient, .viewport-study {
   padding: 0;
   background: transparent;
   text-shadow: 0 1px 2px #000, 0 0 3px #000;
 }
 .viewport-count { bottom: .4rem; right: .45rem; }
-.viewport-display { position: absolute; bottom: .4rem; left: .45rem; z-index: 2; display: none; width: max-content; padding: .6em; border-radius: 1.25em; background: #1e2022e6; color: var(--muted); font: var(--field-size)/1.3 var(--font); }
-.imaging-surface.has-image ~ .viewport-display { display: var(--fields, grid); gap: .4em; }
-.viewport-display select:disabled { opacity: .8; }
-/* The fields scale with their view, from 10px text in a small one to 13px in a large one. */
+.viewport-display { position: absolute; bottom: .4rem; left: calc(.45rem - 6px); z-index: 2; display: none; justify-items: start; }
+.imaging-surface.has-image ~ .viewport-display { display: var(--fields, grid); }
+.viewport-display label { display: inline-flex; }
 .image-stage > section { container-type: size; }
 .image-stage > section > * { --annotation-size: clamp(12px, 10px + .8cqmin, 14px); }
-.viewport-display { --field-size: clamp(10px, 8px + .8cqmin, 13px); }
 /* The small views of a large grid have no room for the fields. */
 @container (width < 360px) or (height < 300px) {
   .grid-pane :is(.viewport-display, .viewport-thickness) { --fields: none; }
@@ -202,8 +198,6 @@ header { position: relative; z-index: 5; }
   .has-comparison-reformats[data-layout="compare2"] > :is([data-plane="grid3"], [data-plane="grid4"], [data-plane="grid5"], [data-plane="grid6"]),
   .has-comparison-reformats[data-layout="compare3"] > :is([data-plane="grid4"], [data-plane="grid5"], [data-plane="grid6"])
 ):not(.is-expanded-pane) { --fields: none; --slab-note: block; }
-.viewport-display label { display: flex; align-items: center; justify-content: space-between; gap: .75em; padding-left: .3em; cursor: text; }
-.viewport-display input::-webkit-inner-spin-button { appearance: none; }
 .pane-main .imaging-surface.has-image ~ .plane-label { display: none; }
 #study-empty { margin: .45rem .2rem; }
 #image-status:empty { display: none; }
@@ -211,20 +205,14 @@ header { position: relative; z-index: 5; }
 .empty-viewport p { font-size: 11px; }
 #dicom-loading { position: absolute; z-index: 4; right: .65rem; bottom: 1.65rem; width: min(260px, calc(100% - 1.3rem)); padding: .7rem .85rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); font-size: 11px; pointer-events: none; }
 #dicom-loading { box-shadow: 0 .3rem 1rem #0009; }
-/* Every progress bar: a rounded slate blue line. The thin bars in the series list have their own style below. */
-progress { appearance: none; height: 5px; border: 0; border-radius: 3px; overflow: hidden; background: var(--raised); color: var(--accent); }
-progress::-webkit-progress-bar { background: transparent; }
-progress::-webkit-progress-value { border-radius: 3px; background: var(--accent); }
-progress::-moz-progress-bar { border-radius: 3px; background: var(--accent); }
-progress:indeterminate { background: linear-gradient(var(--accent), var(--accent)) -60% 0 / 36% 100% no-repeat, var(--raised); animation: series-import-progress 1.25s linear infinite; }
-progress:indeterminate::-moz-progress-bar { background: transparent; }
-#loading-progress { display: block; width: 100%; margin-top: .45rem; }
+/* viewer/progress-bar.js draws the progress bars. */
+#loading-progress { margin-top: .45rem; }
 #pacs-transfer { position: fixed; z-index: 8; top: 3.5rem; right: .8rem; width: min(270px, calc(100vw - 1.6rem)); padding: .65rem .8rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); box-shadow: 0 .35rem 1rem #0008; pointer-events: none; }
 #pacs-transfer-details { margin: .35rem 0 0; font-variant-numeric: tabular-nums; }
 #pacs-transfer-details:empty { display: none; }
 .grid-loading { position: absolute; z-index: 3; left: .45rem; right: .45rem; bottom: 1.65rem; max-width: 180px; margin-left: auto; padding: .35rem .6rem; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font-size: 10px; pointer-events: none; }
 .grid-loading span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.grid-loading progress { display: block; width: 100%; margin-top: .3rem; }
+.grid-loading progress-bar { margin-top: .3rem; }
 .imaging-surface.crosshair-handle, #viewport.has-image.crosshair-handle { cursor: grab; }
 .imaging-surface.crosshair-handle:active, #viewport.has-image.crosshair-handle:active { cursor: grabbing; }
 .imaging-surface.crosshair-rotate, #viewport.has-image.crosshair-rotate,
@@ -346,8 +334,10 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .series-study-heading { display: flex; align-items: center; gap: 5px; }
 .series-study-heading > .series-tree-icon { width: 13px; height: 13px; }
 .series-unshown-note { grid-column: 1 / -1; padding: 6px 4px; font-size: 10px; color: var(--warning); }
-:is(#series-list, .series-import-list) .series-study-heading > span:not(.series-incomplete) { display: -webkit-box; margin: 0; color: inherit; font-size: inherit; line-height: 1.25; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.series-study-heading > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.series-study-heading > div { flex: 1; min-width: 0; line-height: 1.25; }
+.series-study-heading > div > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(#series-list, .series-import-list) .series-study-heading strong { color: inherit; font-size: inherit; font-weight: inherit; }
+.series-study-heading div small { margin-top: 1px; color: var(--muted); font-size: 10.5px; font-weight: 400; }
 .series-tree-icon { flex: 0 0 auto; width: 12px; height: 12px; align-self: center; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
 #other-studies { margin-bottom: 6px; }
 #other-studies summary { margin: 4px 0; font-size: 11px; font-weight: 600; cursor: pointer; }
@@ -419,7 +409,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 
 /* PACS server picker and settings dialog */
 .worklist-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: .55rem; }
-/* The study stands out over its series: larger, white and bold. A long title takes a second line before it is cut off. */
+/* The study stands out over its series: larger, white and bold, with its date in quieter text below. */
 .series-study-heading { grid-column: 1 / -1; padding: 3px 2px; color: #fff; font-size: 12.5px; font-weight: 650; }
 .worklist-heading h2 { margin: 0; }
 .worklist-heading button { display: grid; place-items: center; width: 30px; min-height: 28px; padding: 0; }
@@ -521,6 +511,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #update-notice { position: fixed; bottom: 16px; right: 16px; z-index: 100; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; max-width: min(272px, calc(100vw - 32px)); padding: 8px 8px 10px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 6px 22px #0006; }
 #update-notice[hidden] { display: none; }
 #update-notice-status { margin: 0; overflow-wrap: anywhere; }
+#update-notice progress-bar { grid-row: 2; grid-column: 1 / -1; width: 222px; max-width: 100%; margin-right: 8px; }
 #update-notice .close-button { align-self: start; width: 24px; min-height: 24px; font-size: 18px; }
 .update-notice-actions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; justify-content: flex-end; gap: 4px; padding-right: 2px; }
 .update-notice-actions[hidden] { display: none; }
@@ -586,7 +577,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
   font-size: 11px;
   pointer-events: none;
 }
-#reference-progress { display: block; width: 100%; margin-top: .4rem; }
+#reference-progress { margin-top: .4rem; }
 
 .enhance-filters { position: absolute; pointer-events: none; }
 .imaging-surface[data-enhance] .cornerstone-canvas { filter: var(--enhancement-filter); }
@@ -607,9 +598,9 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 /* On a narrow window the active tool can sit inside More tools. */
 .toolbar .more-tools:has(:is(#scroll, #level, #rotate-image, #zoom, #pan, #measure, #ellipse, #enhance)[aria-pressed="true"]) > summary { background: var(--active-tool); color: #fff; }
 /* On/off buttons that are on turn round and fill with a softer blue than the active tool, which also has a name. */
-.toolbar .tool-group :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { border-radius: 16px; background: var(--active-tool); color: #fff; }
-.toolbar .tool-group :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled:hover { background: #3f6184; }
-.toolbar .more-tools :is(#toggle-volume-rendering, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; }
+.toolbar .tool-group :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { border-radius: 16px; background: var(--active-tool); color: #fff; }
+.toolbar .tool-group :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled:hover { background: #3f6184; }
+.toolbar .more-tools :is(#toggle-volume-rendering, #invert, #crosshair, #toggle-annotations)[aria-pressed="true"]:enabled { background: var(--active-tool); color: #fff; }
 .series-actions button[aria-pressed="true"]:enabled,
 .series-view-controls button[aria-pressed="true"]:enabled { border-radius: 14px; background: var(--active-tool); color: #fff; }
 #toggle-annotations .annotation-slash path:first-child { stroke: var(--panel); stroke-width: 4.5; }
@@ -717,25 +708,8 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .series-import-row > button:enabled:hover { background: var(--hover); }
 .series-import-list strong { display: block; font-size: 11px; font-weight: 420; line-height: 1.2; overflow-wrap: anywhere; }
 .series-import-list span { font-size: 10px; }
-.series-import-list progress, .pacs-series-progress { position: absolute; left: 0; right: 0; bottom: 0; display: block; width: 100%; height: 2px; margin: 0; border: 0; border-radius: 0; appearance: none; -webkit-appearance: none; background: #ffffff12; color: var(--accent); pointer-events: none; }
-:is(.series-import-list progress, .pacs-series-progress)::-webkit-progress-bar { background: #ffffff12; }
-:is(.series-import-list progress, .pacs-series-progress)::-webkit-progress-value { background: color-mix(in srgb, var(--accent) 60%, transparent); }
-:is(.series-import-list progress, .pacs-series-progress)::-moz-progress-bar { background: color-mix(in srgb, var(--accent) 60%, transparent); }
-
-:is(.series-import-list progress, .pacs-series-progress):indeterminate {
-  appearance: none;
-  border: 0;
-  border-radius: 2px;
-  background: linear-gradient(color-mix(in srgb, var(--accent) 60%, transparent), color-mix(in srgb, var(--accent) 60%, transparent)) -60% 0 / 36% 100% no-repeat, #ffffff12;
-  animation: series-import-progress 1.25s linear infinite;
-}
-:is(.series-import-list progress, .pacs-series-progress):indeterminate::-webkit-progress-bar { background: transparent; }
-:is(.series-import-list progress, .pacs-series-progress):indeterminate::-webkit-progress-value { background: transparent; }
-:is(.series-import-list progress, .pacs-series-progress):indeterminate::-moz-progress-bar { background: transparent; }
-@keyframes series-import-progress { to { background-position: 160% 0; } }
-@media (prefers-reduced-motion: reduce) {
-  progress:indeterminate, :is(.series-import-list progress, .pacs-series-progress):indeterminate { animation: none; background-position: 50% 0; }
-}
+/* The bars in the series list are flat: there can be many at once, in little space. */
+:is(.series-import-list, #series-list) progress-bar { position: absolute; left: 0; right: 0; bottom: 0; pointer-events: none; }
 
 .image-stage[data-pane-expanded] { display: block; position: relative; }
 .image-stage[data-pane-expanded][data-layout]:has(#reference-pane:not([hidden])) { margin-right: 0; }
@@ -749,7 +723,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 
 #sidebar-transfers { min-width: 0; max-height: 45%; overflow-y: auto; }
 .sidebar-transfer { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; min-width: 0; max-width: 100%; overflow: hidden; gap: 3px; padding: .5rem .6rem; border-radius: 10px; font-size: 10px; text-align: left; }
-.sidebar-transfer progress { width: 100%; }
+.sidebar-transfer progress-bar { width: 100%; }
 .sidebar-transfer-detail { color: var(--muted); }
 
 .sidebar-transfer-patient, .sidebar-transfer-message, .sidebar-transfer-detail { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
