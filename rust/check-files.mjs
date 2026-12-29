@@ -45,14 +45,20 @@ function open(name, verb) {
   console.log(output.trim());
 }
 
+// The message with the number of imported images goes away after 2 seconds, so count the images of the listed series.
 async function expectImages(page, count) {
-  let status;
+  let shown;
   for (let attempt = 0; attempt < 30; attempt++) {
-    status = await evaluate(page, `document.querySelector("#import-status").textContent`);
-    if (status === `${count} local images imported.`) return console.log(status);
+    shown = await evaluate(page, `(() => {
+      const status = document.querySelector("#import-status").textContent;
+      const images = [...document.querySelectorAll("#series-list .series-row > button")]
+        .reduce((sum, series) => sum + Number(/(\\d+) images?$/.exec(series.title)?.[1] ?? NaN), 0);
+      return images + " images" + status.replace(/^\\d+ local images imported\\.$/, "");
+    })()`);
+    if (shown === `${count} images`) return console.log(shown);
     await wait(1000);
   }
-  throw Error(`Expected ${count} images. The viewer says: ${status}`);
+  throw Error(`Expected ${count} images. The viewer shows: ${shown}`);
 }
 
 try {
