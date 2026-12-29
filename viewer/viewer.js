@@ -592,6 +592,7 @@ function start() {
     volumeCount.hidden = !calculatingVolume;
     volumeCount.textContent = volumeRulers.length + "/3";
     volumeCount.setAttribute("aria-label", volumeRulers.length + " of 3 measurements");
+    updateRulerMenu();
   }
 
   function clearVolumeSession() {
@@ -608,6 +609,10 @@ function start() {
   function setRulerMenuOpen(open) {
     rulerOptions.hidden = !open;
     rulerMenu.setAttribute("aria-expanded", open);
+  }
+  function updateRulerMenu() {
+    rulerMenu.hidden = activeTool !== "measure" && !calculatingVolume;
+    if (rulerMenu.hidden) setRulerMenuOpen(false);
   }
   rulerMenu.onclick = () => setRulerMenuOpen(rulerOptions.hidden);
   calculateVolume.onclick = () => {
@@ -6609,6 +6614,7 @@ function start() {
     if (tool === "measure" && activeTool !== "measure") toolBeforeRuler = activeTool;
     activeTool = tool;
     for (const name of interactionTools) byId(name).setAttribute("aria-pressed", name === tool);
+    updateRulerMenu();
     reportTools();
   }
   for (const tool of interactionTools) {

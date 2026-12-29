@@ -542,8 +542,8 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 
 /* Material 3's split button: the tool on the left, its options behind the arrow. */
 .ruler-control { position: relative; display: flex; gap: 2px; }
-.toolbar .tool-group .ruler-control #measure#measure { border-start-end-radius: 4px; border-end-end-radius: 4px; }
-.toolbar #ruler-menu { display: flex; align-items: center; justify-content: center; gap: 2px; width: auto; min-width: 22px; padding: 0 4px; border-radius: 4px 8px 8px 4px; font-size: 10px; font-weight: 750; font-variant-numeric: tabular-nums; }
+.toolbar .tool-group .ruler-control #measure#measure:has(+ :not([hidden])) { border-start-end-radius: 4px; border-end-end-radius: 4px; }
+.toolbar #ruler-menu:not([hidden]) { display: flex; align-items: center; justify-content: center; gap: 2px; width: auto; min-width: 22px; padding: 0 4px; border-radius: 4px 8px 8px 4px; font-size: 10px; font-weight: 750; font-variant-numeric: tabular-nums; }
 .toolbar #ruler-menu svg { width: 13px; height: 13px; stroke-width: 2.2; }
 .toolbar #ruler-menu:has(> span:not([hidden])) { padding-left: 7px; }
 .toolbar #ruler-menu:enabled:is(:has(> span:not([hidden])), #measure[aria-pressed="true"] + *) { border-start-end-radius: 16px; border-end-end-radius: 16px; background: var(--active-tool); color: #fff; }
