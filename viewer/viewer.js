@@ -2204,19 +2204,16 @@ function start() {
       for (const { item, rows } of patient.studies.values()) {
         const heading = document.createElement("li");
         fillSeriesStudyHeading(heading, item);
+        const unshown = [...unshownImages.values()].filter(study => study === heading.dataset.study).length;
+        if (unshown) {
+          heading.title += "\n" + unshown + (unshown === 1 ? " image" : " images") +
+            " not shown (multiframe or unsupported format)";
+        }
         seriesList.append(heading);
         const shown = rows.filter(row => !row.hidden);
         shown.forEach((row, index) => row.classList.toggle("is-last", index === shown.length - 1));
         seriesList.append(...rows);
       }
-    }
-    const unshown = [...unshownImages.values()].filter(study => studyGroups.has(study)).length;
-    if (unshown) {
-      const note = document.createElement("li");
-      note.className = "series-unshown-note";
-      note.textContent = unshown + (unshown === 1 ? " image" : " images") +
-        " not shown (multiframe or unsupported format)";
-      seriesList.append(note);
     }
     series.disabled = false;
     if (append) {

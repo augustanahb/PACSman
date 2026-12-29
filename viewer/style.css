@@ -335,7 +335,6 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 #series-panel:not([data-series-view="list"]) .series-tree-icon-series { display: none; }
 .series-study-heading { display: flex; align-items: center; gap: 5px; }
 .series-study-heading > .series-tree-icon { width: 13px; height: 13px; }
-.series-unshown-note { grid-column: 1 / -1; padding: 6px 4px; font-size: 10px; color: var(--warning); }
 .series-study-heading > div { flex: 1; min-width: 0; line-height: 1.25; }
 .series-study-heading > div > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(#series-list, .series-import-list) .series-study-heading strong { color: inherit; font-size: inherit; font-weight: inherit; }
