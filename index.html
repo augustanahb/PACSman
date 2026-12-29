@@ -6,25 +6,26 @@
 <title>PACSman - DICOM Viewer</title>
 <link rel="icon" type="image/png" href="./images/favicon.png?v=hand-film">
 <link rel="icon" type="image/svg+xml" href="./images/pacsman-icon.svg?v=hand-film">
-<link rel="stylesheet" href="./viewer/style.css?v=windows-0.2.85">
-<link rel="stylesheet" href="./viewer/windows-titlebar.css?v=windows-0.2.85">
-<link rel="stylesheet" href="./viewer/web.css?v=windows-0.2.85">
+<link rel="stylesheet" href="./viewer/style.css?v=windows-0.2.87">
+<link rel="stylesheet" href="./viewer/windows-titlebar.css?v=windows-0.2.87">
+<link rel="stylesheet" href="./viewer/motion.css?v=windows-0.2.87">
+<link rel="stylesheet" href="./viewer/web.css?v=windows-0.2.87">
 <script defer src="./vendor/core.js"></script>
 <script defer src="./vendor/parser.js"></script>
 <script defer src="./vendor/loader.js"></script>
 <script defer src="./vendor/zip.js"></script>
-<script defer src="./viewer/local-import.js?v=windows-0.2.85"></script>
-<script defer src="./viewer/mpr.js?v=windows-0.2.85"></script>
-<script defer src="./viewer/mpr-gpu.js?v=windows-0.2.85"></script>
-<script defer src="./viewer/mpr-threads.js?v=windows-0.2.85"></script>
-<script defer src="./viewer/volume-renderer.js?v=windows-0.2.85"></script>
-<script defer src="./viewer/viewer-preferences.js?v=startup-layout"></script>
-<script defer src="./viewer/viewer-performance.js?v=windows-0.2.85"></script>
-<script defer src="./viewer/slice-renderer.js?v=windows-0.2.85"></script>
-<script defer src="./viewer/slice-reader.js?v=windows-0.2.85"></script>
-<script defer src="./viewer/viewer.js?v=startup-layout"></script>
-<script defer src="./viewer/reference.js?v=windows-0.2.85"></script>
-<script defer src="./viewer/windows-titlebar.js?v=windows-0.2.85"></script>
+<script defer src="./viewer/local-import.js?v=windows-0.2.87"></script>
+<script defer src="./viewer/mpr.js?v=windows-0.2.87"></script>
+<script defer src="./viewer/mpr-gpu.js?v=windows-0.2.87"></script>
+<script defer src="./viewer/mpr-threads.js?v=windows-0.2.87"></script>
+<script defer src="./viewer/volume-renderer.js?v=windows-0.2.87"></script>
+<script defer src="./viewer/viewer-preferences.js?v=windows-0.2.87"></script>
+<script defer src="./viewer/viewer-performance.js?v=windows-0.2.87"></script>
+<script defer src="./viewer/slice-renderer.js?v=windows-0.2.87"></script>
+<script defer src="./viewer/slice-reader.js?v=windows-0.2.87"></script>
+<script defer src="./viewer/viewer.js?v=windows-0.2.87"></script>
+<script defer src="./viewer/reference.js?v=windows-0.2.87"></script>
+<script defer src="./viewer/windows-titlebar.js?v=windows-0.2.87"></script>
 </head>
 <body>
 <svg id="enhance-filters" class="enhance-filters" width="0" height="0" aria-hidden="true"></svg>
@@ -72,7 +73,7 @@
 </div>
 </details>
 <details class="menu layout-menu" id="layout-menu">
-  <summary title="Choose viewport layout"><span class="layout-icon" aria-hidden="true" style="--layout-rows:2;--layout-cols:2"><i></i><i></i><i></i><i></i></span>Layout</summary>
+  <summary title="Choose viewport layout" aria-label="Layout"><span class="layout-icon" aria-hidden="true" style="--layout-rows:2;--layout-cols:2"><i></i><i></i><i></i><i></i></span></summary>
   <div class="menu-panel layout-choices" aria-label="Choose viewport grid">
     <div id="layout-cells" class="layout-cells" role="group" aria-label="Grid size"></div>
   </div>
@@ -318,7 +319,13 @@
 <p id="study-empty">No studies open</p>
 <section id="patient-summary" class="patient-summary" aria-label="Patient and study details" hidden>
   <h2 id="patient-name"></h2>
-  <p id="patient-id" class="patient-id" title="Patient ID" hidden></p>
+  <p id="patient-id" class="patient-id" hidden>Patient ID:
+    <span class="copy-id" role="button" tabindex="0" title="Copy Patient ID">
+      <span></span>
+      <svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+      <svg class="copied-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+    </span>
+  </p>
   <details class="study-details">
     <summary>Study details</summary>
     <dl id="patient-details"></dl>

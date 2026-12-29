@@ -60,11 +60,6 @@ if (window.pacsmanWindowsTitlebar || document.documentElement.classList.contains
 
 function setupToolOverflow(header) {
   const toolbar = header.querySelector(".toolbar");
-  const layout = toolbar.querySelector(".layout-menu summary");
-  const layoutLabel = document.createElement("span");
-  layoutLabel.textContent = "Layout";
-  layout.lastChild.replaceWith(layoutLabel);
-  layout.setAttribute("aria-label", "Layout");
 
   const more = document.createElement("details");
   more.className = "menu more-tools";
@@ -95,7 +90,36 @@ function setupToolOverflow(header) {
     }
   }
 
+  // When the active tool changes, its button opens up and the others glide to their new places.
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const spring = getComputedStyle(document.documentElement);
+  let places = new Map();
+  let motions = [];
+  function measureTools() {
+    const items = [...toolbar.children].flatMap(child => child.matches(".tool-group") ? [...child.children] : child);
+    return new Map(items.map(item => [item, item.getBoundingClientRect()]));
+  }
+  function animateTools() {
+    const before = places;
+    fit();
+    if (reducedMotion.matches) return;
+    const timing = { duration: parseFloat(spring.getPropertyValue("--spring-fast-time")) || 0,
+      easing: spring.getPropertyValue("--spring-fast").trim() || "ease-out" };
+    for (const [item, now] of places) {
+      const old = before.get(item);
+      if (!old?.width || !now.width) continue;
+      const moved = old.left - now.left;
+      const grown = now.width - old.width;
+      if (Math.abs(moved) > 0.5) motions.push(item.animate({ translate: [moved + "px", "0px"] }, timing));
+      if (grown > 0.5) {
+        motions.push(item.animate({ clipPath: ["inset(0 " + grown + "px 0 0 round 16px)", "inset(0 0 0 0 round 16px)"] }, timing));
+      }
+    }
+  }
+
   function fit() {
+    for (const motion of motions) motion.cancel();
+    motions = [];
     const focused = document.activeElement;
     const open = more.open;
     for (const {tool, slot} of tools) {
@@ -125,6 +149,7 @@ function setupToolOverflow(header) {
       if (!more.open && panel.contains(focused)) more.querySelector("summary").focus();
       else focused.focus({preventScroll: true});
     }
+    places = measureTools();
   }
 
   document.addEventListener("pointerdown", event => {
@@ -137,6 +162,11 @@ function setupToolOverflow(header) {
     }
   });
   new ResizeObserver(fit).observe(toolbar);
+  // The active tool shows its name, so choosing another one changes the toolbar's width.
+  const toolChanges = new MutationObserver(animateTools);
+  for (const tool of toolbar.querySelectorAll('[aria-label="Interaction tools"] .shortcut-tool')) {
+    toolChanges.observe(tool, { attributeFilter: ["aria-pressed"] });
+  }
 }
 
 function setupSidebar() {

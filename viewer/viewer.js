@@ -1461,7 +1461,6 @@ function start() {
 
   let pacsTransfer;
   const pacsLoadingStudies = new Set();
-  const reversePacsStudies = new Set();
   // When each series last received an image, so its bar can stop once images stop arriving.
   const seriesArrivals = new Map();
   // Image count of each series according to the PACS, when it tells.
@@ -1629,7 +1628,7 @@ function start() {
         const additions = new Map();
         let settled = false;
         const outcomes = [];
-        for (const { state, items, finished, error, reverse, partial, received, total, server, series: totals, awaited = {} } of snapshots) {
+        for (const { state, items, finished, error, partial, received, total, server, series: totals, awaited = {} } of snapshots) {
           for (const [uid, count] of Object.entries(totals ?? {})) seriesTotals.set(uid, count);
           for (const uid of new Set([...(state.awaited ?? []), ...Object.keys(awaited)])) {
             const count = finished ? 0 : awaited[uid] ?? 0;
@@ -1637,7 +1636,6 @@ function start() {
             seriesAwaited.set(uid, count);
           }
           state.awaited = Object.keys(awaited);
-          if (reverse) reversePacsStudies.add(state.study);
           state.offset += items.length;
           state.finished = finished;
           if (finished) {
@@ -1894,7 +1892,6 @@ function start() {
     if (pacsTransfer !== activeTransfer || !activeTransfer) {
       pacsTransfer = undefined;
       pacsLoadingStudies.clear();
-      reversePacsStudies.clear();
     }
     incompleteStudies.clear();
     showIncompleteStudies();
@@ -1909,7 +1906,8 @@ function start() {
     byId("study-empty").hidden = false;
     byId("patient-summary").hidden = true;
     byId("patient-name").textContent = "";
-    byId("patient-id").textContent = "";
+    byId("patient-id").hidden = true;
+    byId("patient-id").querySelector(".copy-id > span").textContent = "";
     byId("patient-details").replaceChildren();
     generation++;
     keptSlices = undefined;
@@ -2261,6 +2259,33 @@ function start() {
     if (!summary.hidden) fillPatientSummary(summary, item);
   }
 
+  // Each open patient has a summary of its own, so one listener on the sidebar serves them all.
+  async function copyPatientId(event) {
+    const target = event.target.closest(".copy-id");
+    if (!target || (event.type === "keydown" && event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    const label = target.firstElementChild;
+    const id = target.dataset.copy;
+    clearTimeout(target.copiedTimer);
+    try {
+      await navigator.clipboard.writeText(id);
+      if (target.dataset.copy !== id) return;
+      target.classList.add("is-copied");
+      label.textContent = "Copied";
+    } catch {
+      label.textContent = "Could not copy";
+    }
+    target.copiedTimer = setTimeout(() => {
+      target.classList.remove("is-copied");
+      label.textContent = target.dataset.copy;
+    }, 1400);
+  }
+  const studySidebar = byId("patient-summary").parentElement;
+  studySidebar.addEventListener("click", copyPatientId);
+  studySidebar.addEventListener("keydown", copyPatientId);
+
   function fillPatientSummary(summary, item) {
     const details = [
       ["Birth date", formatDate(value(item, "00100030"))],
@@ -2272,8 +2297,11 @@ function start() {
     ];
     summary.querySelector("h2").textContent = name(item) || "Patient name unavailable";
     const patientId = summary.querySelector(".patient-id");
-    patientId.textContent = String(value(item, "00100020") || "").trim();
-    patientId.hidden = !patientId.textContent;
+    const id = String(value(item, "00100020") || "").trim();
+    const copy = patientId.querySelector(".copy-id");
+    copy.classList.remove("is-copied");
+    copy.dataset.copy = copy.firstElementChild.textContent = id;
+    patientId.hidden = !id;
     const list = summary.querySelector("dl");
     list.replaceChildren();
     for (const [label, text] of details) {
@@ -2328,7 +2356,6 @@ function start() {
     const first = items[0] ?? {};
     const study = value(first, "0020000D");
     if (isJoinedSeries(items)) return 0;
-    if (reversePacsStudies.has(study)) return items.length - 1;
     if (value(first, "00080060") === "CT" && isCranialSeries(first) && axialPositionOrder(items)) {
       return items.length - 1;
     }
@@ -2409,7 +2436,7 @@ function start() {
     stackItems = items;
     if (keptSlices && keptSlices.key !== displayedSeriesKey(items[0])) keptSlices = undefined;
     if (pacsLoadingStudies.has(value(items[0], "0020000D")) && !saved) {
-      stackScrollDirection = reversePacsStudies.has(value(items[0], "0020000D")) || isCranialSeries(items[0]) ? -1 : 1;
+      stackScrollDirection = isCranialSeries(items[0]) ? -1 : 1;
     }
     stack = items.map(item => {
       if (desktopMemory) return desktopImageId(item);
@@ -3301,8 +3328,19 @@ function start() {
     return canRotate && lines.some(nearEnd) ? "rotate" : null;
   }
 
+  // The colors and line weight of Philips' viewers, measured on screen.
+  const crosshairColors = { axial: "#ff0000", coronal: "#007e00", sagittal: "#0000ff" };
+
+  // Moves a straight line onto whole pixels, so it keeps its full color instead of blending into the image.
+  function crispLinePoint(x, y, dx, dy, width) {
+    if (Math.abs(dx) > 1e-6 && Math.abs(dy) > 1e-6) return { x, y };
+    return width % 2 ? { x: Math.floor(x) + .5, y: Math.floor(y) + .5 } : { x: Math.round(x), y: Math.round(y) };
+  }
+
   function drawShortCrosshairLine(context, surface, { x, y }, [dx, dy], handles) {
     const { start, end } = shortCrosshairSpan(surface);
+    context.lineWidth = 2;
+    ({ x, y } = crispLinePoint(x, y, dx, dy, 2));
     for (const sign of [-1, 1]) {
       context.beginPath();
       context.moveTo(x + sign * dx * start, y + sign * dy * start);
@@ -3408,7 +3446,6 @@ function start() {
     const column = comparison?.byPane.get(state);
     if (!crosshairEnabled || !column || !state.geometry || !core.getImage(surface) ||
         (!column.oblique && state.view !== "axial" && state.cutIndex !== state.index)) return;
-    const colors = { axial: "#df7586", coronal: "#71c993", sagittal: "#76ade7" };
     const reach = Math.hypot(width, height);
     context.save();
     context.lineWidth = 1;
@@ -3424,14 +3461,15 @@ function start() {
         .map(pos => nativeToCanvas(surface, pos));
       const scale = reach / (Math.hypot(next.x - first.x, next.y - first.y) || 1);
       const dx = (next.x - first.x) * scale, dy = (next.y - first.y) * scale;
-      context.strokeStyle = context.fillStyle = colors[guide.peer.view];
+      context.strokeStyle = context.fillStyle = crosshairColors[guide.peer.view];
       if (preferences.shortCrosshair && center) {
         drawShortCrosshairLine(context, surface, center, [dx / reach, dy / reach], column.volume);
         continue;
       }
       context.beginPath();
-      context.moveTo(first.x - dx, first.y - dy);
-      context.lineTo(first.x + dx, first.y + dy);
+      const line = crispLinePoint(first.x, first.y, dx, dy, 1);
+      context.moveTo(line.x - dx, line.y - dy);
+      context.lineTo(line.x + dx, line.y + dy);
       context.stroke();
       if (column.volume && center) {
         for (const sign of [-1, 1]) {
@@ -5475,20 +5513,20 @@ function start() {
 
   function drawCrosshair(context, surface, { x, y }, guides, width, height) {
     const radius = Math.hypot(width, height) * 2;
-    const colors = { axial: "#df7586", coronal: "#71c993", sagittal: "#76ade7" };
     context.save();
     context.lineWidth = 1;
     for (const { other, direction: [dx, dy] } of guides) {
-      context.fillStyle = context.strokeStyle = colors[other];
+      context.fillStyle = context.strokeStyle = crosshairColors[other];
       if (preferences.shortCrosshair) {
         drawShortCrosshairLine(context, surface, { x, y }, [dx, dy], volume);
         continue;
       }
       context.beginPath();
-      context.moveTo(x - dx * radius, y - dy * radius);
-      context.lineTo(x - dx * 7, y - dy * 7);
-      context.moveTo(x + dx * 7, y + dy * 7);
-      context.lineTo(x + dx * radius, y + dy * radius);
+      const line = crispLinePoint(x, y, dx, dy, 1);
+      context.moveTo(line.x - dx * radius, line.y - dy * radius);
+      context.lineTo(line.x - dx * 7, line.y - dy * 7);
+      context.moveTo(line.x + dx * 7, line.y + dy * 7);
+      context.lineTo(line.x + dx * radius, line.y + dy * radius);
       context.stroke();
       // Rotated planes need the whole series in memory.
       if (volume) for (const sign of [-1, 1]) {
