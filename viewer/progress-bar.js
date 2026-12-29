@@ -1,12 +1,13 @@
 "use strict";
 
 /* Google's Material 3 Expressive wavy progress indicator, as <progress-bar>. It is used like <progress>: set max and
-   value, or remove value while the total is unknown. With the flat attribute there is no wave.
+   value, or remove value while the total is unknown. The line is straight at first, and only becomes a wave when
+   loading takes longer. It stays straight while the total is unknown, and with the flat attribute.
    Sizes, timing and easing are those of LinearWavyProgressIndicator in Google's Compose Material 3. Every movement is
    worked out beforehand and handed over as transforms, so the browser's compositor plays it without repainting and
    without waiting for the viewer's own work. */
 {
-  const tau = 1000, cycle = 1750, tween = 500, sample = tau / 24;
+  const second = 1000, cycle = 1750, tween = 500, sample = second / 24, quick = 2000, length = 40;
   const rows = 24, rowHeight = 12, cap = 2, gap = 4;
   const accent = "#a9c4e0";
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -25,12 +26,12 @@
   };
   const rise = bezier(.2, 0, 0, 1), fall = bezier(.3, 0, .8, .15);
   // How far the wave is from the middle line, as in the picture below: every half wave is a parabola 3px high.
-  const swing = (x, length) => {
+  const swing = x => {
     const half = x / length * 2, part = half - Math.floor(half);
     return (Math.floor(half) % 2 ? 1 : -1) * 12 * part * (1 - part);
   };
   // One wave at every height from flat to full, one below the other.
-  const waves = length => {
+  const waves = () => {
     const paths = Array.from({ length: rows + 1 }, (_, row) =>
       `<path d="M${-length / 2} ${(row + .5) * rowHeight}q${length / 4} ${6 * row / rows} ${length / 2} 0t${length / 2} 0t${length / 2} 0t${length / 2} 0"/>`);
     const size = `${length}" height="${(rows + 1) * rowHeight}`;
@@ -47,8 +48,7 @@
     .clip .free { inset: 0; overflow: visible; }
     .track, .track > div { top: calc(50% - 2px); bottom: auto; height: 4px; border-radius: 2px; }
     .track > div { top: 0; background: var(--raised, #333537); }
-    .sheet { top: calc(50% - ${rowHeight / 2}px); left: 0; right: -40px; height: ${(rows + 1) * rowHeight}px; background: ${waves(40)}; }
-    .unknown .sheet { background: ${waves(20)}; }
+    .sheet { top: calc(50% - ${rowHeight / 2}px); left: 0; right: -${length}px; height: ${(rows + 1) * rowHeight}px; background: ${waves()}; }
     .dot { top: calc(50% - 2px); left: -2px; width: 4px; height: 4px; border-radius: 50%; background: ${accent}; }
     .stop { left: auto; right: 0; }
   `);
@@ -90,10 +90,17 @@
     static observedAttributes = ["value", "max"];
     #root = this.attachShadow({ mode: "open" });
     #size = new ResizeObserver(([entry]) => {
+      if (!this.#width) {
+        this.#shown = now();
+        clearTimeout(this.#wake);
+        this.#wake = setTimeout(() => this.#known && this.#advance(), quick + 50);
+      }
       this.#width = entry.contentRect.width;
       this.#build();
     });
     #width = 0;
+    #shown = 0;
+    #wake;
     #motions = [];
     #lines = [];
     #tracks = [];
@@ -119,6 +126,7 @@
       reducedMotion.removeEventListener("change", this.#build);
       this.#size.disconnect();
       this.#width = 0;
+      clearTimeout(this.#wake);
       this.#stop();
     }
 
@@ -168,7 +176,7 @@
       this.#height = { from: height, to: height, start: -Infinity };
       this.#lines = Array.from({ length: this.#known ? 1 : 2 }, makeLine);
       this.#tracks = Array.from({ length: this.#known ? 1 : 3 }, makeTrack);
-      const bar = box(this.#known ? "" : "unknown", ...this.#tracks.map(track => track.root), ...this.#lines.flatMap(line => line.roots));
+      const bar = box("", ...this.#tracks.map(track => track.root), ...this.#lines.flatMap(line => line.roots));
       bar.style.inset = "0";
       if (this.#known) bar.prepend(box("dot stop"));
       this.#root.replaceChildren(bar);
@@ -176,8 +184,10 @@
       else this.#playUnknown();
     };
 
-    // As in Google's design, the wave is flat at the start and at the end.
-    #fullHeight(done) { return this.hasAttribute("flat") || done <= .1 || done >= .95 ? 0 : 1; }
+    // As in Google's design, the wave is also flat at the start and at the end.
+    #fullHeight(done) {
+      return this.hasAttribute("flat") || now() - this.#shown < quick || done <= .1 || done >= .95 ? 0 : 1;
+    }
 
     #advance() {
       if (!this.#width) return;
@@ -233,19 +243,15 @@
 
     // Plays drawing(time) for all parts, from start on.
     #animateParts(drawing, parts, start, duration, options) {
-      const count = duration ? Math.max(1, Math.round(duration / sample * (options?.finer ?? 1))) : 0;
+      const count = duration ? Math.max(1, Math.round(duration / sample)) : 0;
       const frames = Array.from({ length: count + 1 }, (_, i) =>
         drawing(start + (options?.loop && i === count ? duration - .01 : duration * (count ? i / count : 0))));
       parts.forEach((part, i) => this.#animate(part, frames.map(frame => frame[i]), start, duration, options));
     }
 
-    #slide(line, length, duration) {
-      if (!reducedMotion.matches) this.#animate(line.slide, [x(0), x(-length)], 0, duration, { loop: true });
-    }
-
-    #dot(place, height, time, length, duration) {
+    #dot(place, height, time) {
       const at = clamp(place * this.#width, cap, this.#width - cap);
-      return `translateY(${(height * swing(at + (reducedMotion.matches ? 0 : time % duration / duration * length), length)).toFixed(2)}px)`;
+      return `translateY(${(height * swing(at + (reducedMotion.matches ? 0 : time % second / second * length))).toFixed(2)}px)`;
     }
 
     #play() {
@@ -258,23 +264,16 @@
       this.#animateParts(at => this.#place(lines(at)), this.#movingParts(), time, settled - time);
       this.#animateParts(at => [`translateY(${-Math.round(this.#heightAt(at) * rows) * rowHeight}px)`],
         [line.sheet], time, settled - time, { frame: { easing: "step-end" } });
-      const dots = at => [0, this.#progressAt(at)].map(place => this.#dot(place, this.#heightAt(at), at, 40, tau));
+      const dots = at => [0, this.#progressAt(at)].map(place => this.#dot(place, this.#heightAt(at), at));
       this.#animateParts(dots, line.dots, time, settled - time);
-      if (!this.#height.to) return;
-      this.#slide(line, 40, tau);
-      if (!reducedMotion.matches) this.#animateParts(dots, line.dots, settled, tau, { loop: true });
+      if (reducedMotion.matches || !(this.#height.to || settled > time)) return;
+      this.#animate(line.slide, [x(0), x(-length)], 0, second, { loop: true });
+      if (this.#height.to) this.#animateParts(dots, line.dots, settled, second, { loop: true });
     }
 
     #playUnknown() {
-      const height = this.#fullHeight(.5), still = reducedMotion.matches, parts = this.#movingParts();
-      this.#animateParts(at => this.#place(unknownAt(at)), parts, still ? 900 : 0, still ? 0 : cycle, { loop: true });
-      this.#lines.forEach((line, i) => {
-        line.sheet.style.transform = `translateY(${-height * rows * rowHeight}px)`;
-        if (height) this.#slide(line, 20, cycle / 2);
-        // Google moves one wave a second. Two in 1.75 seconds let wave and lines repeat together.
-        if (height) this.#animateParts(at => unknownAt(at)[i].map(place => this.#dot(place, height, at, 20, cycle / 2)), line.dots,
-          still ? 900 : 0, still ? 0 : cycle, { loop: true, finer: 3 });
-      });
+      const still = reducedMotion.matches;
+      this.#animateParts(at => this.#place(unknownAt(at)), this.#movingParts(), still ? 900 : 0, still ? 0 : cycle, { loop: true });
     }
   });
 }
