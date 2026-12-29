@@ -12,9 +12,9 @@
 <script defer src="./vendor/loader.js"></script>
 <script defer src="./vendor/zip.js"></script>
 <script defer src="./viewer/local-import.js?v=opened-files"></script>
-<script defer src="./viewer/mpr.js?v=threads"></script>
+<script defer src="./viewer/mpr.js?v=average"></script>
 <script defer src="./viewer/mpr-gpu.js"></script>
-<script defer src="./viewer/mpr-threads.js?v=threads"></script>
+<script defer src="./viewer/mpr-threads.js?v=average"></script>
 <script defer src="./viewer/volume-renderer.js?v=3d-compact-toolbar"></script>
 <script defer src="./viewer/viewer-preferences.js?v=startup-layout"></script>
 <script defer src="./viewer/progress-bar.js"></script>
@@ -99,13 +99,19 @@
     <small>Pan <kbd>M</kbd></small>
   </button>
   <div class="ruler-control">
-  <button aria-controls="ruler-options" id="measure" class="shortcut-tool" type="button" disabled aria-label="Ruler" aria-keyshortcuts="D" title="Ruler (D)" aria-pressed="false">
+  <button id="measure" class="shortcut-tool" type="button" disabled aria-label="Ruler" aria-keyshortcuts="D" title="Ruler (D)" aria-pressed="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 15 11-11 5 5L9 20zM8 11l2 2m1-5 2 2m1-5 2 2"/></svg>
     <small>Ruler <kbd>D</kbd></small>
   </button>
-  <div id="ruler-options" hidden>
-    <label for="calculate-volume"><input id="calculate-volume" type="checkbox"> Calculate Volume</label>
+  <button id="ruler-menu" type="button" disabled aria-label="Ruler options" title="Ruler options" aria-expanded="false" aria-controls="ruler-options">
     <span id="volume-count" aria-live="polite" hidden></span>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+  </button>
+  <div id="ruler-options" role="group" aria-label="Ruler options" hidden>
+    <button id="calculate-volume" type="button" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg>
+      <span>Calculate volume</span>
+    </button>
   </div>
   </div>
   <button id="ellipse" class="shortcut-tool" type="button" disabled aria-label="Ellipse" aria-keyshortcuts="E" title="Ellipse ROI (E)" aria-pressed="false">

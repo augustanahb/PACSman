@@ -69,7 +69,7 @@ test("an unrotated oblique plane through a slice returns that slice", () => {
   assert.ok(inside > pixels.length * 0.5, `${inside} of ${pixels.length}`);
 });
 
-test("rotated MIP, MinIP and slices match a plain per-voxel projection", () => {
+test("rotated MIP, MinIP, averages and slices match a plain per-voxel projection", () => {
   for (const axes of [[1, 0, 0, 0, 1, 0], [-1, 0, 0, 0, -1, 0]]) {
     const source = volume(axes);
     for (const [axis, angle] of [[[0.6, 0, 0.8], 0], [[0.6, 0, 0.8], 0.4], [[0, 1, 0], -1.1], [[0.48, 0.6, 0.64], 2.3]]) {
@@ -79,16 +79,16 @@ test("rotated MIP, MinIP and slices match a plain per-voxel projection", () => {
         for (const key of ["h", "v", "n"]) view[key] = context.rotateMprVector(view[key], axis, angle);
         const spacing = [0.8, 0.7, 1.3], limits = [cols - 1, rows - 1, depth - 1];
         const count = Math.round(6 * Math.hypot(...view.n.map((value, i) => value / spacing[i])));
-        for (const mode of ["slice", "mip", "minip"]) {
-          const image = context.obliqueMprImage(source, frame, plane, 1, mode, 6);
+        for (const mode of ["plain", "slice", "mip", "minip"]) {
+          const image = context.obliqueMprImage(source, frame, plane, 1, mode === "plain" ? "slice" : mode, mode === "plain" ? 0 : 6);
           const pixels = image.getPixelData();
           let checked = 0;
           for (let row = 0; row < image.height; row++) {
             for (let col = 0; col < image.width; col++) {
               const values = [];
               let nearEdge = false;
-              for (let s = 0; s < (mode === "slice" ? 1 : count); s++) {
-                const along = mode === "slice" ? 0 : (s - (count - 1) / 2) * 6 / count;
+              for (let s = 0; s < (mode === "plain" ? 1 : count); s++) {
+                const along = mode === "plain" ? 0 : (s - (count - 1) / 2) * 6 / count;
                 const at = frame.pivot.map((value, i) => (value + view.h[i] * (col - view.x) * view.sx +
                   view.v[i] * (row - view.y) * view.sy + view.n[i] * along) / spacing[i]);
                 // Rounding decides whether a point exactly on the surface counts.
@@ -106,7 +106,8 @@ test("rotated MIP, MinIP and slices match a plain per-voxel projection", () => {
                 values.push(sum);
               }
               if (nearEdge) continue;
-              const value = mode === "minip" ? Math.min(...values) : Math.max(...values);
+              const value = mode === "minip" ? Math.min(...values) : mode === "slice" ? values.reduce((a, b) => a + b, 0) / values.length
+                : Math.max(...values);
               const expected = values.length ? Math.round((value - source.min) / image.slope) : 0;
               const shown = pixels[row * image.width + col];
               assert.ok(Math.abs(shown - expected) <= 1, `${mode} ${plane} ${angle} ${row},${col}: ${shown} vs ${expected}`);
@@ -283,7 +284,7 @@ test("drawing a rotated slab in steps gives the same pixels as drawing it at onc
   const frame = context.makeObliqueMpr(source, { x: 11, y: 9, z: 5 });
   const view = frame.views.coronal, axis = [0.6, 0, 0.8];
   for (const key of ["h", "v", "n"]) view[key] = context.rotateMprVector(view[key], axis, 0.4);
-  for (const mode of ["mip", "minip"]) {
+  for (const mode of ["mip", "minip", "slice"]) {
     const whole = context.obliqueMprImage(source, frame, "coronal", 1, mode, 6).getPixelData();
     const draw = context.planObliqueMpr(source, frame, "coronal", 1, mode, 6);
     assert.ok(draw.steps > 1 && draw.cost > whole.length);

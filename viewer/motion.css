@@ -43,6 +43,7 @@
     animation: menu-in var(--spring-fast-time) var(--spring-fast);
   }
   :is(.reference-menu, .more-tools)[open] > .menu-panel { transform-origin: 100% 0; }
+  .toolbar #ruler-options { transform-origin: 50% 0; }
   @keyframes menu-in { from { opacity: 0; scale: .85; } 40% { opacity: 1; } }
 
   dialog[open] { animation: dialog-in var(--spring-time) var(--spring); }

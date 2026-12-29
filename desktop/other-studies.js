@@ -8,6 +8,9 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
   let patientId;
   let modalities = [];
   let opened = new Set();
+  // The studies this patient was opened with. The list is about the others, also after they are added.
+  let first = new Set();
+  let listedPatient;
   let entries = [];
   let revision = 0;
   let running;
@@ -15,6 +18,17 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
   // Changes when the viewer is closed or shows something else, so that a late study is not added to it.
   let session = 0;
   const sliceCounts = new Intl.NumberFormat();
+  const dates = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+
+  // Reports and notes stored beside the images are only named when a study has nothing else.
+  function details({ date, when, modality, instances }) {
+    const day = new Date(date + "T00:00:00Z");
+    const types = modality.split(", ").filter(Boolean);
+    const images = types.filter(type => !["SR", "PR", "KO"].includes(type));
+    return [Number.isNaN(day.getTime()) ? when : dates.format(day), (images.length ? images : types).join(", "),
+      (images.length || !types.length) && Number.isSafeInteger(instances) && instances > 0 &&
+        (instances === 1 ? "1 image" : sliceCounts.format(instances) + " slices")].filter(Boolean);
+  }
 
   async function jsonRequest(url, options) {
     const response = await desktop.request(url, options);
@@ -38,7 +52,7 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
 
   // Like Search, retrieves one selection at a time and keeps the others in line.
   async function run(action, entry, options) {
-    if (!entry) return;
+    if (!entry || (action === "add" && opened.has(entry.study))) return;
     if (action === "download") {
       await download(entry);
       return;
@@ -133,20 +147,26 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
     }
   }
 
+  function showMenu(event, button) {
+    menu.querySelector('[data-action="add"]').hidden = opened.has(selected.study);
+    context.show(event, button);
+  }
+
   function paint() {
-    const visible = entries.filter(entry => !opened.has(entry.study));
+    const visible = entries.filter(entry => !first.has(entry.study) || !opened.has(entry.study));
     if (!visible.includes(selected)) selected = undefined;
     list.replaceChildren(...visible.map(entry => {
       const row = document.createElement("li");
       const button = document.createElement("button");
-      const caption = document.createElement("span");
       const title = document.createElement("strong");
       const detail = document.createElement("small");
-      caption.className = "other-study-caption";
+      const state = running?.entry.study === entry.study ? "Loading…"
+        : waiting.some(task => task.entry.study === entry.study) ? "Queued" : "";
       title.textContent = entry.title;
-      detail.textContent = [entry.when, entry.modality].filter(Boolean).join(" · ");
-      caption.append(title, detail);
-      button.title = entry.title;
+      detail.textContent = [state, ...details(entry)].filter(Boolean).join(" · ");
+      const added = !state && opened.has(entry.study);
+      button.title = [entry.title, [entry.when, entry.modality].filter(Boolean).join(" · "), added && "Added to this window"]
+        .filter(Boolean).join("\n");
       button.type = "button";
       button.setAttribute("aria-pressed", String(entry === selected));
       const select = () => {
@@ -158,7 +178,7 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
       button.oncontextmenu = event => {
         event.preventDefault();
         select();
-        context.show(event, button);
+        showMenu(event, button);
       };
       button.onkeydown = event => {
         if (event.key === "Enter") {
@@ -168,19 +188,12 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
         } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
           event.preventDefault();
           select();
-          context.show(null, button);
+          showMenu(null, button);
         }
       };
-      button.append(caption);
-      const state = running?.entry.study === entry.study ? "Loading…"
-        : waiting.some(task => task.entry.study === entry.study) ? "Queued" : "";
-      if (state || (Number.isSafeInteger(entry.instances) && entry.instances > 0)) {
-        const count = document.createElement("small");
-        count.className = "other-study-count";
-        count.textContent = state ||
-          sliceCounts.format(entry.instances) + (entry.instances === 1 ? " slice" : " slices");
-        button.append(count);
-      }
+      button.append(title, detail);
+      if (added) button.insertAdjacentHTML("beforeend",
+        '<svg viewBox="0 0 24 24" role="img" aria-label="Added"><path d="m5 13 4 4L19 7"/></svg>');
       row.append(button);
       return row;
     }));
@@ -201,7 +214,14 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
     patientId = id;
     modalities = requested;
     const ticket = ++revision;
-    entries = [];
+    if (id !== listedPatient) {
+      listedPatient = id;
+      first = opened;
+      entries = [];
+    }
+    // Another kind of study can be active now. What was added stays in the list.
+    const added = entries.filter(entry => opened.has(entry.study));
+    entries = added;
     context.hide();
     paint();
     if (!id || id.length > 64 || /[*?\\]/.test(id) || !requested.length) return;
@@ -226,6 +246,8 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads) {
           title: studyField(item, "00081030") || "DICOM study",
           instances: Number(String(item.instances ?? studyField(item, "00201208")) || NaN),
           name: studyField(item, "00100010")?.Alphabetic?.replaceAll("^", " ").trim() || "" }))
+        .concat(added)
+        .filter((entry, i, all) => all.findIndex(other => other.study === entry.study) === i)
         .sort((a, b) => (b.when > a.when) - (b.when < a.when));
       // Hide studies the PACS reports as empty. A missing count is unknown, so those stay.
       entries = entries.filter(entry => entry.instances !== 0);
