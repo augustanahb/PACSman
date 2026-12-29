@@ -481,11 +481,16 @@ function start() {
     thickness.type = "number";
     thickness.step = "any";
     thickness.setAttribute("aria-label", plane + " thickness in millimeters");
-    thicknessLabel.append("Thickness ", thickness, " mm");
+    const thicknessField = document.createElement("span");
+    thicknessField.className = "unit-field";
+    thicknessField.append(thickness);
+    thicknessLabel.append("Thickness", thicknessField);
+    const slabNote = document.createElement("div");
+    slabNote.className = "viewport-enhancement viewport-slab";
     const enhancement = document.createElement("div");
     enhancement.className = "viewport-enhancement";
     enhancement.textContent = "IE 0.00";
-    upperRight.append(study, enhancement, thicknessLabel);
+    upperRight.append(study, enhancement, slabNote);
     thickness.addEventListener("change", () => setThickness(surface, thickness.valueAsNumber));
     prepareNumberField(thickness);
     thickness.addEventListener("wheel", event => {
@@ -550,8 +555,9 @@ function start() {
       return input;
     });
     display.prepend(projection);
+    display.append(thicknessLabel);
     pane.append(patient, upperRight, count, display);
-    return { pane, plane, patient, study, count, display, projection, fields, thicknessLabel, thickness, enhancement };
+    return { pane, plane, patient, study, count, display, projection, fields, thicknessLabel, thickness, slabNote, enhancement };
   });
   const displayBySurface = new Map(surfaces.map((surface, i) => [surface, overlay[i]]));
   let studyMetadata = null;
@@ -4352,7 +4358,7 @@ function start() {
   }
 
   function updateDisplayReadout(surface) {
-    const { display, projection, fields, thicknessLabel, thickness } = displayBySurface.get(surface);
+    const { display, projection, fields, thicknessLabel, thickness, slabNote } = displayBySurface.get(surface);
     const image = core.getImage(surface);
     display.hidden = !image || !!image.color;
     const slab = thicknessFor(surface);
@@ -4375,6 +4381,11 @@ function start() {
     projection.title = column && !column.volume ? "Projection requires the full comparison volume"
       : !grid && mprCuts ? "Projection needs more free memory for this series" : "Projection mode";
     projection.value = projection.disabled ? "slice" : grid ? grid.projectionMode ?? "slice" : projectionMode;
+    // Side views hide their fields, so a view that shows more than its plain slice says so in text.
+    const projected = projection.value !== "slice";
+    const note = projected || slab.slab ? (projected ? projection.selectedOptions[0].text : "Thickness") +
+      (slab.value ? " " + Number(slab.value.toFixed(2)) + " mm" : "") : "";
+    if (slabNote.textContent !== note) slabNote.textContent = note;
   }
 
   let stackScrollDirection = -1;
