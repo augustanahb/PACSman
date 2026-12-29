@@ -14,11 +14,18 @@
   const title = document.getElementById("reference-title");
   const author = document.getElementById("reference-author");
   const source = document.getElementById("reference-source");
+  const switcher = document.getElementById("switch-reference");
+  const viewMenu = document.getElementById("reference-view-menu");
+  const viewName = document.getElementById("reference-view");
+  const viewChoices = document.getElementById("reference-views");
+  // A reference with several views gets a menu for them beside its title.
   const references = {
-    bronchopulmonary: { author: "Peter Jenvey", case: "54511", slices: 93 },
-    liver: { author: "Jeffrey Hocking", case: "45972", slices: 27 },
+    bronchopulmonary: { title: "Bronchopulmonary segments", author: "Peter Jenvey", case: "54511",
+      views: [{ name: "Axial", slices: 93, prefix: "./References/bronchopulmonary/bronchopulmonary-" }] },
+    liver: { title: "Liver segments", author: "Jeffrey Hocking", case: "45972",
+      views: [{ name: "Axial", slices: 27, prefix: "./References/liver-segments/liver-segments-" }] },
   };
-  const selectedReferences = new Map();
+  let shown;
   let active;
   let current = 1;
   let displayed = 0;
@@ -30,7 +37,7 @@
     if (!active || pane.hidden || displayed === current) return;
     displayed = current;
     counter.textContent = current + " / " + active.slices;
-    image.alt = active.title + " annotated CT slice " + current;
+    image.alt = shown.title + " annotated CT, " + active.name + " slice " + current;
     error.hidden = true;
     image.src = active.images.get(current)?.src ?? sliceUrl(active, current);
   }
@@ -78,7 +85,7 @@
     menu.open = false;
     pane.hidden = !visible;
     for (const choice of choices) {
-      choice.setAttribute("aria-pressed", String(visible && choice.dataset.reference === active.key));
+      choice.setAttribute("aria-pressed", String(visible && references[choice.dataset.reference] === shown));
     }
     if (visible) {
       showSlide();
@@ -94,28 +101,63 @@
     }
   }
 
+  function showView(view) {
+    if (active) active.current = current;
+    view.pending ??= new Set(Array.from({ length: view.slices }, (_, index) => index + 1));
+    view.images ??= new Map();
+    view.finished ??= 0;
+    active = shown.view = view;
+    current = view.current ?? 1;
+    displayed = 0;
+    viewName.textContent = view.name;
+    for (const choice of viewChoices.children) {
+      choice.setAttribute("aria-pressed", String(choice.dataset.view === view.name));
+    }
+  }
+
+  function showReference(reference) {
+    shown = reference;
+    title.textContent = reference.title;
+    author.textContent = reference.author;
+    source.href = "https://radiopaedia.org/cases/" + reference.case;
+    viewMenu.hidden = reference.views.length < 2;
+    viewChoices.replaceChildren(...reference.views.map(view => {
+      const choice = document.createElement("button");
+      choice.type = "button";
+      choice.dataset.view = view.name;
+      choice.textContent = view.name;
+      choice.onclick = () => {
+        viewMenu.open = false;
+        if (view !== active) showView(view);
+        setOpen(true);
+      };
+      return choice;
+    }));
+    showView(reference.view ?? reference.views[0]);
+  }
+
   for (const choice of choices) {
     choice.onclick = () => {
-      const key = choice.dataset.reference;
-      if (active?.key !== key) {
-        if (!selectedReferences.has(key)) {
-          const reference = { ...references[key], key, title: choice.textContent.trim(), prefix: choice.dataset.imagePrefix };
-          reference.pending = new Set(Array.from({ length: reference.slices }, (_, index) => index + 1));
-          reference.images = new Map();
-          reference.finished = 0;
-          selectedReferences.set(key, reference);
-        }
-        active = selectedReferences.get(key);
-        title.textContent = active.title;
-        stack.setAttribute("aria-label", "Annotated CT reference. Scroll, drag vertically, or use the arrow keys.");
-        author.textContent = active.author;
-        source.href = "https://radiopaedia.org/cases/" + active.case;
-        current = 1;
-        displayed = 0;
-      }
+      const reference = references[choice.dataset.reference];
+      if (shown !== reference) showReference(reference);
       setOpen(true);
     };
   }
+  // The title opens the same list as the toolbar button, below itself.
+  switcher.onclick = event => {
+    event.stopPropagation();
+    const open = !(menu.open && menu.classList.contains("from-pane"));
+    for (const other of document.querySelectorAll(".menu[open]")) other.open = false;
+    const place = switcher.getBoundingClientRect();
+    menu.style.setProperty("--pane-left", place.left + "px");
+    menu.style.setProperty("--pane-top", place.bottom + 4 + "px");
+    menu.classList.add("from-pane");
+    menu.open = open;
+  };
+  menu.querySelector("summary").addEventListener("click", () => {
+    if (menu.open && menu.classList.contains("from-pane")) menu.open = false;
+    menu.classList.remove("from-pane");
+  });
   close.onclick = () => setOpen(false);
   image.addEventListener("load", () => { error.hidden = true; });
   image.addEventListener("error", () => { error.hidden = false; });

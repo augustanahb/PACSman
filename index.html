@@ -22,7 +22,7 @@
 <script defer src="./viewer/slice-renderer.js"></script>
 <script defer src="./viewer/slice-reader.js"></script>
 <script defer src="./viewer/viewer.js?v=startup-layout"></script>
-<script defer src="./viewer/reference.js?v=no-hounsfield"></script>
+<script defer src="./viewer/reference.js?v=reference-views"></script>
 </head>
 <body>
 <svg id="enhance-filters" class="enhance-filters" width="0" height="0" aria-hidden="true"></svg>
@@ -162,8 +162,11 @@
       <span>References</span>
     </summary>
     <div class="menu-panel" id="reference-options">
-      <button type="button" data-reference="bronchopulmonary" data-image-prefix="./References/bronchopulmonary/bronchopulmonary-" aria-controls="reference-pane" aria-pressed="false">Bronchopulmonary segments</button>
-      <button type="button" data-reference="liver" data-image-prefix="./References/liver-segments/liver-segments-" aria-controls="reference-pane" aria-pressed="false">Liver Segments</button>
+      <section aria-labelledby="reference-segments">
+        <h3 id="reference-segments">Segments</h3>
+        <button type="button" data-reference="bronchopulmonary" aria-controls="reference-pane" aria-pressed="false">Bronchopulmonary<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg></button>
+        <button type="button" data-reference="liver" aria-controls="reference-pane" aria-pressed="false">Liver<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg></button>
+      </section>
     </div>
   </details>
     <button id="open-viewer-settings" type="button" aria-label="Settings" aria-haspopup="dialog" title="Settings">
@@ -496,7 +499,11 @@
   </div>
   <section class="pane" id="reference-pane" aria-labelledby="reference-title" hidden>
     <div class="reference-heading">
-      <h2 id="reference-title">Bronchopulmonary segments</h2>
+      <h2><button id="switch-reference" type="button" aria-haspopup="true" aria-controls="reference-options" title="Switch reference"><span id="reference-title"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button></h2>
+      <details class="menu" id="reference-view-menu" hidden>
+        <summary aria-label="Reference view" title="Reference view"><span id="reference-view"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary>
+        <div class="menu-panel" id="reference-views"></div>
+      </details>
       <button id="close-reference" type="button" aria-label="Close reference">×</button>
     </div>
     <div id="reference-stack" tabindex="0" aria-label="Annotated CT reference. Scroll, drag vertically, or use the arrow keys.">
