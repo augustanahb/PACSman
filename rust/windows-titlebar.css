@@ -113,6 +113,7 @@
   left: auto;
   right: 0;
   width: 172px;
+  max-height: none;
   padding: 5px;
   overflow: visible;
 }
