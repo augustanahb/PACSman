@@ -2266,20 +2266,18 @@ function start() {
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat) return;
-    const label = target.firstElementChild;
-    const id = target.dataset.copy;
     clearTimeout(target.copiedTimer);
     try {
-      await navigator.clipboard.writeText(id);
-      if (target.dataset.copy !== id) return;
-      target.classList.add("is-copied");
-      label.textContent = "Copied";
+      await navigator.clipboard.writeText(target.dataset.copy);
     } catch {
-      label.textContent = "Could not copy";
+      imageStatus.textContent = "Could not copy the Patient ID.";
+      return;
     }
+    target.classList.add("is-copied");
+    target.title = "Copied";
     target.copiedTimer = setTimeout(() => {
       target.classList.remove("is-copied");
-      label.textContent = target.dataset.copy;
+      target.title = "Copy Patient ID";
     }, 1400);
   }
   const studySidebar = byId("patient-summary").parentElement;
