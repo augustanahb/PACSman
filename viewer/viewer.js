@@ -3311,18 +3311,15 @@ function start() {
     return { start: end * .45, end };
   }
 
-  // Finds the short crosshair part at an offset from the center: "center", "rotate" or one of the lines.
-  // The planes rotate from a wide area around each line end, as in Philips' viewers, so the dots need no exact aim.
+  // Finds the short crosshair part at an offset from the center: "center", "rotate" or none.
+  // As in Philips' viewers, the whole crosshair moves from the center out to most of the way along its lines,
+  // and the planes rotate from a wide area around each line end, so neither needs exact aim.
   function hitShortCrosshair(surface, dx, dy, lines, canRotate, altKey) {
-    if (Math.hypot(dx, dy) <= 13) return "center";
-    const { start, end } = shortCrosshairSpan(surface);
-    for (const line of lines) {
-      const [x, y] = line.direction;
-      const along = Math.abs(dx * x + dy * y);
-      if (Math.abs(dx * y - dy * x) > 8 || along < start - 4 || along > end + 8) continue;
-      if (canRotate && (altKey || along >= end - 12)) return "rotate";
-      return line;
-    }
+    const { end } = shortCrosshairSpan(surface);
+    const distance = Math.hypot(dx, dy);
+    const onLine = ({ direction: [x, y] }) => Math.abs(dx * y - dy * x) <= 8;
+    if (canRotate && altKey && distance > 13 && distance <= end + 8 && lines.some(onLine)) return "rotate";
+    if (distance <= end * .72) return "center";
     const nearEnd = ({ direction: [x, y] }) => Math.min(Math.hypot(dx - x * end, dy - y * end),
       Math.hypot(dx + x * end, dy + y * end)) <= end * .36;
     return canRotate && lines.some(nearEnd) ? "rotate" : null;
@@ -3353,6 +3350,14 @@ function start() {
     }
   }
 
+  // Where the lines of a compared view cross, in its image pixels.
+  function comparisonPivot(state, column, guides = comparisonGuides(state, column)) {
+    const horizontal = guides.find(guide => guide.horizontal);
+    const vertical = guides.find(guide => !guide.horizontal);
+    return column.oblique?.views[state.view] ??
+      (horizontal && vertical ? { x: vertical.coordinate, y: horizontal.coordinate } : null);
+  }
+
   function hitComparisonGuide(event, surface) {
     const state = gridPanes.get(surface.id);
     const column = comparison?.byPane.get(state);
@@ -3363,18 +3368,16 @@ function start() {
     const guides = comparisonGuides(state, column);
     const horizontal = guides.find(guide => guide.horizontal);
     const vertical = guides.find(guide => !guide.horizontal);
-    const pivot = column.oblique?.views[state.view] ??
-      (horizontal && vertical ? { x: vertical.coordinate, y: horizontal.coordinate } : null);
+    const pivot = comparisonPivot(state, column, guides);
     const center = pivot && nativeToCanvas(surface, pivot);
     if (preferences.shortCrosshair && center) {
       const lines = guides.map(guide => {
         const [first, next] = comparisonGuideLine(column.oblique, state.view, guide).map(pos => nativeToCanvas(surface, pos));
         const size = Math.hypot(next.x - first.x, next.y - first.y) || 1;
-        return { guide, direction: [(next.x - first.x) / size, (next.y - first.y) / size] };
+        return { direction: [(next.x - first.x) / size, (next.y - first.y) / size] };
       });
       const hit = hitShortCrosshair(surface, pointer.x - center.x, pointer.y - center.y, lines, !!column.volume, event.altKey);
-      if (hit === "center") return horizontal && vertical ? [horizontal, vertical] : undefined;
-      return hit?.guide ? [hit.guide] : hit || undefined;
+      return hit === "center" ? guides : hit || undefined;
     }
     if (center && horizontal && vertical) {
       if (Math.hypot(center.x - pointer.x, center.y - pointer.y) < 14) return [horizontal, vertical];
@@ -3425,7 +3428,7 @@ function start() {
       renderComparisonOblique(column, !final);
       return;
     }
-    const pixel = imagePoint(event, surface);
+    const pixel = gripPoint(event, gesture);
     if (column.oblique) {
       const view = column.oblique.views[state.view];
       const delta = view.h.map((value, i) => value * (pixel.x - view.x) * view.sx + view.v[i] * (pixel.y - view.y) * view.sy);
@@ -3451,10 +3454,7 @@ function start() {
     context.lineWidth = 1;
     const guides = comparisonGuides(state, column);
     const frame = column.oblique;
-    const horizontal = guides.find(guide => guide.horizontal);
-    const vertical = guides.find(guide => !guide.horizontal);
-    const pivot = frame?.views[state.view] ??
-      (horizontal && vertical ? { x: vertical.coordinate, y: horizontal.coordinate } : null);
+    const pivot = comparisonPivot(state, column, guides);
     const center = pivot && nativeToCanvas(surface, pivot);
     for (const guide of guides) {
       const [first, next] = comparisonGuideLine(frame, state.view, guide)
@@ -5394,6 +5394,17 @@ function start() {
     return core.pageToPixel(surface, event.pageX, event.pageY);
   }
 
+  // The image point a dragged crosshair center moves to. The center keeps its distance from the pointer.
+  function gripPoint(event, { surface, grip }) {
+    const point = imagePoint(event, surface);
+    return grip ? { x: point.x - grip.x, y: point.y - grip.y } : point;
+  }
+
+  // Whether a crosshair handle moves the whole crosshair.
+  function movesCrosshair(handle) {
+    return handle === "center" || (Array.isArray(handle) && handle.length === 2);
+  }
+
   function nativeToCanvas(surface, point) {
     return core.pixelToCanvas(surface, point);
   }
@@ -5403,12 +5414,13 @@ function start() {
     mprSurfaces.forEach(drawMeasurements);
   }
 
-  function locateCrosshair(event, surface, handle = "center") {
+  function locateCrosshair(event, gesture) {
+    const { surface, handle } = gesture;
     const source = volume || mprCuts;
     if (!source) return;
     const plane = surface.closest(".pane").dataset.plane;
     const image = core.getImage(surface);
-    const point = imagePoint(event, surface);
+    const point = gripPoint(event, gesture);
     if (oblique) {
       const view = oblique.views[plane];
       const d = view.h.map((component, i) => component * (point.x - view.x) * view.sx +
@@ -5500,8 +5512,7 @@ function start() {
     const dx = event.clientX - rect.left - center.x;
     const dy = event.clientY - rect.top - center.y;
     if (preferences.shortCrosshair) {
-      const hit = hitShortCrosshair(surface, dx, dy, crosshairLines(surface, center), !!volume, event.altKey);
-      return hit?.handle ?? hit;
+      return hitShortCrosshair(surface, dx, dy, crosshairLines(surface, center), !!volume, event.altKey);
     }
     const distance = Math.hypot(dx, dy);
     if (distance <= 13) return "center";
@@ -6820,6 +6831,12 @@ function start() {
       const point = { x: event.clientX, y: event.clientY };
       dragging = { surface, mode, handle, startEvent: event, start: point, point, moved: false, remainder: 0, move, finish, cancel: cancelDrag };
       if (mode === "rotate-image") startRollRotate(dragging);
+      if (movesCrosshair(handle) || (Array.isArray(handle) && preferences.shortCrosshair)) {
+        const state = grid && gridPanes.get(surface.id);
+        const center = grid ? comparisonPivot(state, comparison.byPane.get(state)) : crosshairImagePoint(surface);
+        const pressed = imagePoint(event, surface);
+        if (center) dragging.grip = { x: pressed.x - center.x, y: pressed.y - center.y };
+      }
       if (label) {
         dragging.label = label;
         selectedMeasurement = label.line;
@@ -6852,6 +6869,7 @@ function start() {
           (grid ? hitComparisonGuide(event, surface) : hitCrosshair(event, surface));
         surface.classList.toggle("crosshair-handle", label || !!handle);
         surface.classList.toggle("crosshair-rotate", handle === "rotate");
+        surface.classList.toggle("crosshair-move", movesCrosshair(handle));
       }
     });
     function move(event) {
@@ -6889,7 +6907,7 @@ function start() {
           if (gesture.handle === "rotate") {
             gesture.rotation ??= startRotation(gesture.startEvent, surface);
             rotateCrosshair(gesture.latest, gesture);
-          } else locateCrosshair(gesture.latest, surface, gesture.handle);
+          } else locateCrosshair(gesture.latest, gesture);
         });
         return;
       }
@@ -6964,7 +6982,7 @@ function start() {
           rotateCrosshair(event, dragging, true);
         }
       } else if (dragging.mode === "crosshair") {
-        locateCrosshair(event, surface, dragging.handle);
+        locateCrosshair(event, dragging);
         if (oblique) renderOblique();
       }
       if (dragging.mode === "scroll" && !dragging.moved) selectMeasurementAt(event, surface);
@@ -7035,7 +7053,7 @@ function start() {
     surface.addEventListener("lostpointercapture", event => {
       if (dragging?.surface === surface && !(dragging.chord && event.buttons)) cancelDrag();
     });
-    surface.addEventListener("pointerleave", () => surface.classList.remove("crosshair-handle", "crosshair-rotate"));
+    surface.addEventListener("pointerleave", () => surface.classList.remove("crosshair-handle", "crosshair-rotate", "crosshair-move"));
     new ResizeObserver(() => {
       if (dropZone.hasAttribute("data-pane-expanded") && !surface.clientWidth) return;
       paneSizes.set(surface, { width: surface.clientWidth, height: surface.clientHeight });
