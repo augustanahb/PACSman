@@ -592,6 +592,8 @@ function start() {
   let comparisonBudget = desktopMemory ? volumeBudget : 0;
   let maxRetainedVolumes = desktopMemory ? 2 : 3;
   let installedBytes = 0;
+  // The first study needs this for its startup layout, before the cache budget is worked out.
+  desktopMemory?.().then(hardware => { installedBytes = hardware.totalBytes; }).catch(() => {});
   let appliedMemoryBudget;
   let decodedBudget = (desktopMemory ? 64 : 128) * mib;
   let budgetRequest;
@@ -2349,11 +2351,16 @@ function start() {
     return (isJoinedSeries(items) ? undefined : matchingSliceIndex(items, from)) ?? fallback;
   }
 
+  // Browsers round the amount to a power of two. Those that report nothing count as having enough.
+  function hasLittleMemory() {
+    return (installedBytes || (navigator.deviceMemory ?? 8) * 1024 * mib) < 5 * 1024 * mib;
+  }
+
+  // Only CT has MPR. Building its volume costs hundreds of MB, so on PCs with 4 GB of memory
+  // the automatic layout waits until MPR is chosen.
   function usesMprByDefault(items) {
-    // Building the MPR volume costs hundreds of MB, so smaller PCs wait until it is chosen.
-    // An 8 GB PC reports a little under 8 GiB, so the line sits at 6.
-    const small = desktopMemory && (installedBytes ? installedBytes < 6 * 1024 * mib : (navigator.deviceMemory ?? 8) <= 4);
-    return !small && preferences.layout === "auto" && value(items?.[0] ?? {}, "00080060") === "CT";
+    if (value(items?.[0] ?? {}, "00080060") !== "CT") return false;
+    return preferences.layout === "mpr" || (preferences.layout === "auto" && !hasLittleMemory());
   }
 
   function extendReceivingStack(group) {
