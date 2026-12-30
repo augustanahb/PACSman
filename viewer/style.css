@@ -385,8 +385,8 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 #toggle-added-studies svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* Where the study rows below have their folder. All of the row's left edge can be clicked. */
 #other-studies li { position: relative; }
-#other-studies .compare-study { position: absolute; top: 3px; left: 3px; display: grid; place-items: center; width: 22px; height: 20px; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
-#other-studies .compare-study::after { content: ""; position: absolute; inset: -3px -1px -19px -3px; }
+#other-studies .compare-study { position: absolute; top: 11px; left: 3px; display: grid; place-items: center; width: 22px; height: 20px; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
+#other-studies .compare-study::after { content: ""; position: absolute; inset: -11px -1px -11px -3px; }
 #other-studies .compare-study svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 #other-studies .compare-study:hover { background: var(--selected); color: #fff; }
 #other-studies .compare-study .added-icon { stroke: var(--accent); stroke-width: 2.6; }
