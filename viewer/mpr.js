@@ -90,6 +90,14 @@ function keepMprSlice(image, item) {
   };
 }
 
+// The same from a slice that the reading thread already copied, or undefined if the slice needs a decoder.
+function keepReadSlice(read, item) {
+  if (!read || read.pixels.length !== Number(dicomValue(item, "00280010")) * Number(dicomValue(item, "00280011"))) return;
+  const { pixels, text, ...scales } = read;
+  const { slope, intercept } = applyCtRescale({ ...scales, data: { string: tag => text[tag] } }, item);
+  return { ...scales, pixels, slope, intercept };
+}
+
 // keptSlice(item) can return a slice that is already in memory, from keepMprSlice.
 async function readMprVolume(loadImage, geometry, stack, isCurrent, progress, maxBytes = 768 * 1024 * 1024, concurrency = 1, checkpoint, keptSlice) {
   const defaultVoi = seriesDicomWindow(geometry.items);

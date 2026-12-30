@@ -76,6 +76,16 @@
       if (!response.ok) throw refuse(response.status);
       return response.arrayBuffer();
     },
+    // Read many images of one series. An image that needs a decoder, or could not be read, is undefined.
+    async readCachedSlices(urls) {
+      const paths = urls.map(url => /^(.+\/series\/[^/]+)\/instances\/([^/]+)\/file$/.exec(url));
+      const series = paths[0]?.[1];
+      if (!connection || !series?.startsWith(connection.origin + "/dicomweb/") || paths.some(path => path?.[1] !== series)) {
+        throw Error("Unknown cached DICOM series.");
+      }
+      return sliceReader.readMany(series + "/files?instances=" + paths.map(path => path[2]).join(","),
+        "application/dicom;session=" + connection.token);
+    },
     dicomHeaders: requestUrl => {
       if (connection && requestUrl?.replace(/^wadouri:/, "").startsWith(connection.origin + "/dicomweb/")) {
         return { "X-PACSman-Session": connection.token };

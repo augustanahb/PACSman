@@ -72,3 +72,27 @@ test("a failed or stopped reading thread rejects every waiting read", async () =
   reader.read("a", "b").catch(() => {});
   assert.notStrictEqual(worker, stopped);
 });
+
+test("many files in one reply become shared copies, without those that are missing or need a decoder", () => {
+  const files = [dataset([-1024, 3071]), undefined, dataset([1, 2], { x00020010: "1.2.840.10008.1.2.4.70" }), dataset([5, 7], { offset: 9 })];
+  const size = file => file?.byteArray.byteLength ?? 0;
+  const reply = new Uint8Array(files.reduce((sum, file) => sum + 4 + size(file), 0));
+  let at = 0;
+  for (const file of files) {
+    new DataView(reply.buffer).setUint32(at, size(file), true);
+    if (file) reply.set(file.byteArray, at + 4);
+    at += 4 + size(file);
+  }
+  const parsed = [];
+  const reader = load({ crossOriginIsolated: true, SharedArrayBuffer, Uint8Array });
+  const present = files.filter(Boolean);
+  const slices = reader.copySlices(reply.buffer, bytes => {
+    const file = present[parsed.length];
+    parsed.push(bytes);
+    assert.deepStrictEqual(bytes, file.byteArray);
+    return { ...file, byteArray: bytes, floatString: tag => ({ x00281053: 2, x00281052: -10 })[tag] };
+  });
+  assert.deepStrictEqual([...slices].map(slice => slice && [...slice.pixels]), [[-1024, 3071], undefined, undefined, [5, 7]]);
+  assert.ok(slices[0].pixels.buffer instanceof SharedArrayBuffer);
+  assert.deepStrictEqual([slices[0].slope, slices[0].intercept, slices[0].minPixelValue, slices[0].maxPixelValue], [2, -10, -1024, 3071]);
+});
