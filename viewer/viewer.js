@@ -884,7 +884,6 @@ function start() {
   let mprCuts;
   let lastAxialRequest = -Infinity;
   let axialLoads = 0;
-  let mprReadPaused = false;
   let currentGeometry;
   let volumeLoading = false;
   let mprMessage = "";
@@ -4174,7 +4173,7 @@ function start() {
     const { lookahead, pressure } = effectiveProfile;
     const mayWork = () => epoch === preloadEpoch && lastInput === lastSliceRequest && !document.hidden &&
       !importing && !volumeRenderJob && !loadingPanes.size && !firstImagePending && !firstImagePanes.size &&
-      (mprReadPaused || (!runningMprJob && !mprCuts?.reading && !loading.size));
+      !runningMprJob && !mprCuts?.reading && !loading.size;
     if (!mayWork() || performance.now() - lastInput < effectiveProfile.frameMs) return;
     if (isJoinedSeries(activeGroup)) {
       const slices = joinedSlices(activeNumber);
@@ -4597,10 +4596,11 @@ function start() {
       if (!immediate) await new Promise(resolve => requestAnimationFrame(resolve));
       if (ticket !== generation) return;
       // A build that follows a transfer keeps its preview hidden, but its slices can be shown already.
-      const ready = volume || previewVolume || mprJobs.get(activeMprGroup())?.preview;
-      if (desktopMemory && preserve && !ready?.slices[index]) loadSlicesAhead(position, stride);
+      const building = mprJobs.get(activeMprGroup());
+      const ready = volume || previewVolume || building?.preview;
+      if (desktopMemory && preserve && !ready?.slices[index] && !building?.read?.has(item)) loadSlicesAhead(position, stride);
       const { slab } = thicknessFor(viewport);
-      const kept = !ready?.slices[index] && keptSlices?.slices.get(item);
+      const kept = !ready?.slices[index] && (keptSlices?.slices.get(item) ?? building?.read?.get(item));
       let image = slab
         ? mprSlabImage(volume, "axial", index, projectionMode, slab)
         : ready?.slices[index] ? mprAxialImage(ready, index, imageId)
@@ -4690,17 +4690,11 @@ function start() {
     }
   }
 
-  // MPR reads the whole series through the same decoders as the axial pane, so it waits
-  // while that pane is scrolling. The adjacent-slice preloader may run in the meantime.
+  // On-demand MPR reads the whole series through the same decoders as the axial pane, so that pane's slice goes first.
+  // The wait is short: if MPR waited for scrolling to end, it would never finish while someone scrolls.
   async function yieldToAxialScroll(isCurrent) {
-    try {
-      while (isCurrent() && (axialLoads || performance.now() - lastAxialRequest < 300)) {
-        mprReadPaused = true;
-        await new Promise(resolve => setTimeout(resolve, 30));
-      }
-    } finally {
-      mprReadPaused = false;
-    }
+    const deadline = performance.now() + 50;
+    while (isCurrent() && axialLoads && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
   }
 
   async function measuredSliceLoad(id, reason) {
@@ -5155,6 +5149,7 @@ function start() {
   }
 
   function displayReadyMpr(ready) {
+    stopMprCuts();
     scheduleNextMpr();
     volume = ready;
     previewVolume = null;
@@ -5168,9 +5163,11 @@ function start() {
   }
 
   function showMprJobProgress(job) {
+    // On-demand views stay as they are until the full volume replaces them.
+    if (mprCuts) return;
     mprMessage = runningMprJob === job
       ? "Building MPR · " + job.count + " / " + job.geometry.items.length : "MPR queued…";
-    setLoading("mpr", mprMessage + (runningMprJob === job ? " · Scrolling paused" : ""), job.count, job.geometry.items.length);
+    setLoading("mpr", mprMessage, job.count, job.geometry.items.length);
     if (!pacsMprPlaceholder && job.preview && previewVolume !== job.preview) {
       previewVolume = job.preview;
       drawMprPanes(true);
@@ -5215,25 +5212,37 @@ function start() {
     runNextMprJob();
   }
 
+  // The slices on screen next come first, so scrolling rarely has to wait for one while MPR is being built.
+  function nextSlicesToRead(waiting, count) {
+    const items = [...waiting];
+    const from = new Map(stackItems.map((item, position) => [item, position]));
+    if (!from.has(items[0])) return items.slice(0, count);
+    const distance = item => {
+      const ahead = (from.get(item) - index) * stackScrollDirection;
+      return ahead < 0 ? ahead * -3 : ahead;
+    };
+    return items.sort((a, b) => distance(a) - distance(b)).slice(0, count);
+  }
+
   // Slices of a series, read many at a time. The volume uses their memory as it is. Slices that need a decoder, or that
   // are not in PACSman's cache, are left out and then read one by one.
-  async function readSeriesAtOnce(items, isCurrent, checkpoint, progress) {
-    const slices = new Map();
+  async function readSeriesAtOnce(items, slices, isCurrent, checkpoint, progress) {
     const { readCachedSlices, dicomHeaders } = window.pacsmanDesktop ?? {};
     if (!readCachedSlices || !items.length || !dicomHeaders?.(desktopImageId(items[0]))) return slices;
     try {
-      for (let start = 0; start < items.length;) {
+      const waiting = new Set(items);
+      while (waiting.size) {
         if (checkpoint) await checkpoint();
         if (!isCurrent()) break;
         // The first few show whether the series needs a decoder.
-        const wanted = items.slice(start, start + (start ? 32 : 8));
+        const wanted = nextSlicesToRead(waiting, waiting.size < items.length ? 32 : 8);
         const found = await readCachedSlices(wanted.map(item => desktopImageId(item).replace(/^wadouri:/, "")));
         wanted.forEach((item, i) => {
           const slice = keepReadSlice(found[i], item);
           if (slice) slices.set(item, slice);
         });
         if (!slices.size) break;
-        start += wanted.length;
+        wanted.forEach(item => waiting.delete(item));
         progress(slices.size);
       }
     } catch { /* The slices that are missing are read one by one, which also reports what is wrong. */ }
@@ -5303,7 +5312,7 @@ function start() {
     if (group === active && fullBytes > allowedBytes) {
       mprJobs.delete(group);
       runningMprJob = null;
-      startMprCuts(geometry, allowedBytes);
+      if (!mprCuts) startMprCuts(geometry, allowedBytes);
       runNextMprJob();
       return;
     }
@@ -5311,7 +5320,6 @@ function start() {
     job.borrowedCache = budget - residentBudget;
     if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget - job.borrowedCache);
     async function waitForPriority() {
-      if (visible()) await yieldToAxialScroll(visible);
       // A series prepared ahead waits while the one on screen is scrolled or dragged.
       while (current() && !visible() && !mprJobs.has(activeMprGroup()) && (dragging || performance.now() - lastSliceRequest < 300)) {
         await new Promise(resolve => setTimeout(resolve, 50));
@@ -5344,7 +5352,7 @@ function start() {
     };
     try {
       if (visible()) showMprJobProgress(job);
-      const read = await readSeriesAtOnce(geometry.items.filter(item => !kept?.slices.has(item)), current, waitForPriority, count => {
+      const read = await readSeriesAtOnce(geometry.items.filter(item => !kept?.slices.has(item)), job.read = new Map(), current, waitForPriority, count => {
         job.count = count + (kept?.slices.size ?? 0);
         if (visible()) showMprJobProgress(job);
       });
@@ -5367,10 +5375,9 @@ function start() {
         bytes: ready.slices.reduce((sum, slice) => sum + slice.pixels.byteLength, 0),
         borrowedCache: job.borrowedCache,
       });
-      if (visible()) await yieldToAxialScroll(visible);
       if (visible()) displayReadyMpr(ready);
     } catch (error) {
-      if (visible()) {
+      if (visible() && !mprCuts) {
         if (imageErrorDetails(error).kind === "memory") startMprCuts(geometry, allowedBytes / 2);
         else showStackAfterMprError(geometry, error);
       }
@@ -5416,12 +5423,13 @@ function start() {
       geometry, depth: geometry.items.length, cuts: new Map(), directions: {}, reading: null, timer: null,
       budget: Math.max(64 * mib, Math.min(512 * mib, budget)),
     };
+    if (desktopMemory) mprCuts.upgradeTimer = setTimeout(replaceMprCuts, 5000, mprCuts);
     if (performanceLogging) recordPerformance("mpr-on-demand", { images: mprCuts.depth, cutBudgetBytes: mprCuts.budget });
     previewVolume = null;
     volumeLoading = false;
     mprMessage = "";
     setPacsMprPlaceholder(false);
-    setLoading("mpr", "Preparing MPR… · Scrolling paused", 0, mprCuts.depth);
+    setLoading("mpr", "Preparing MPR…", 0, mprCuts.depth);
     drawMprPanes(false);
     labelMprCuts();
     if (crosshairEnabled) centerCrosshair();
@@ -5438,9 +5446,26 @@ function start() {
     }
   }
 
+  // On-demand views read the series again and again. Once there is enough free memory, build the full volume instead.
+  async function replaceMprCuts(source) {
+    if (mprCuts !== source) return;
+    const group = activeMprGroup();
+    const busy = () => mprCuts !== source || activeMprGroup() !== group || source.reading || dragging || document.hidden ||
+      importing || mprJobs.size || performance.now() - lastSliceRequest < 1000;
+    if (group && !busy()) {
+      await refreshCacheBudget();
+      if (!busy() && estimatedMprBytes(source.geometry) <= spareForVolumes()) {
+        mprJobs.set(group, { group, geometry: source.geometry, count: 0, preview: null });
+        void runNextMprJob();
+      }
+    }
+    if (mprCuts === source) source.upgradeTimer = setTimeout(replaceMprCuts, 5000, source);
+  }
+
   function stopMprCuts() {
     if (!mprCuts) return;
     clearTimeout(mprCuts.timer);
+    clearTimeout(mprCuts.upgradeTimer);
     mprCuts = null;
     mprSurfaces.slice(1).forEach(surface => setPendingDraw(surface));
   }
@@ -5516,7 +5541,7 @@ function start() {
     let failure;
     try {
       const cuts = await readComparisonCuts(load, source.geometry, resources.map(item => item.id), batch, current, (done, total) => {
-        if (loading.has("mpr")) setLoading("mpr", "Preparing MPR… · Scrolling paused", done, total);
+        if (loading.has("mpr")) setLoading("mpr", "Preparing MPR…", done, total);
         else if (urgent) labelMprCuts(Math.round(done / total * 100));
       }, mprConcurrency, () => yieldToAxialScroll(current));
       if (cuts && current()) {
@@ -5609,15 +5634,9 @@ function start() {
     imageStatus.textContent = loading.has("mpr") && !volume ? "" : mprMessage;
   }
 
-  // Scrolling would compete with the MPR build for the same images and memory, so it waits until the
-  // views are ready. If the build makes no progress for 3 seconds, scrolling works again.
-  function mprBlocksScrolling() {
-    return loading.has("mpr") && performance.now() - mprProgressAt < 3000;
-  }
-
   function step(surface, delta, immediate = false) {
     // Before a series' first image is up, a scroll step would replace it and leave MPR unbuilt.
-    if (!gridPanes.has(surface.id) && (mprBlocksScrolling() || (seriesLayoutPending && activeMprGroup()))) return;
+    if (!gridPanes.has(surface.id) && seriesLayoutPending && activeMprGroup()) return;
     lastSliceRequest = performance.now();
     if (performanceLogging) {
       const previous = core.getImage(surface);

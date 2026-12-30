@@ -118,6 +118,8 @@ The portable EXE does not register anything. Uninstalling PACSman removes the en
 
 PACSman keeps the MPR of up to four series ready on small PCs, and prepares the next series in the list while you read. It only does this while about 1 GB stays free for Windows and other programs, and drops the series read longest ago first. With less free memory, MPR is built again each time a series is opened.
 
+You can scroll while MPR is being built. The build reads the slices nearest to the one on screen first, and it does not wait for scrolling to end. When there is too little memory for a whole series, the other planes are read on demand. PACSman checks every few seconds whether enough memory is free again, and then builds the full MPR.
+
 ## Local DICOM and ZIP files
 
 Use **Open** or drop a folder or ZIP onto the viewer. The viewer streams ZIP entries to temporary browser storage (OPFS) and keeps their file contents on disk. Available storage, the browser storage quota and ZIP format support, and the viewer's 10,000-file import limit still apply. ZIP working files are cleared the next time the app starts. The PACS cache is separate.
