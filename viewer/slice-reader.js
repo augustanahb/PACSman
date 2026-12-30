@@ -62,6 +62,85 @@ const sliceReader = (() => {
     return { values, min, max, rows, columns, photometric };
   }
 
+  // How the samples of a file are shown.
+  function scales(data, { min, max, photometric }) {
+    const slope = data.floatString("x00281053") || 1;
+    const intercept = data.floatString("x00281052") || 0;
+    const center = data.floatString("x00281050");
+    const width = data.floatString("x00281051");
+    const windowed = Number.isFinite(center) && width > 0;
+    return {
+      slope, intercept, minPixelValue: min, maxPixelValue: max,
+      windowCenter: windowed ? center : (min + max) * slope / 2 + intercept,
+      windowWidth: windowed ? width : Math.max(1, Math.abs((max - min) * slope)),
+      invert: photometric === "MONOCHROME1",
+    };
+  }
+
+  // The files of a reply that holds each one after its length. A length of 0 stands for a file that is missing.
+  function* split(buffer) {
+    const view = new DataView(buffer);
+    for (let start = 0; start < buffer.byteLength;) {
+      const end = start + 4 + view.getUint32(start, true);
+      // Each file gets its own buffer, because samples can only be read in place from an even address.
+      yield end > start + 4 ? buffer.slice(start + 4, end) : undefined;
+      start = end;
+    }
+  }
+
+  // Copies of the samples in many files, in memory that other threads can read. Files that need a decoder are left out.
+  function copySlices(buffer, parse) {
+    return Array.from(split(buffer), file => {
+      if (!file) return;
+      try {
+        const data = parse(new Uint8Array(file));
+        const found = samples(data);
+        if (!found) return;
+        const { values } = found;
+        const shared = globalThis.crossOriginIsolated && typeof SharedArrayBuffer === "function";
+        const pixels = shared ? new values.constructor(new SharedArrayBuffer(values.byteLength)) : new values.constructor(values.length);
+        pixels.set(values);
+        const text = Object.fromEntries(["x00281052", "x00281053"].map(tag => [tag, data.string(tag)]));
+        return { pixels, text, ...scales(data, found) };
+      } catch { /* The viewer reads a damaged file on its own and reports it. */ }
+    });
+  }
+
+  let manyWorker, manyIdle;
+  const manyWaiting = new Map();
+
+  function stopMany() {
+    clearTimeout(manyIdle);
+    manyWorker?.terminate();
+    manyWorker = undefined;
+    for (const { reject } of manyWaiting.values()) reject(Error("The slice reader stopped."));
+    manyWaiting.clear();
+  }
+
+  // Resolves with what copySlices returns. Has its own thread, so that scrolling never waits for a whole series.
+  function readMany(url, accept) {
+    clearTimeout(manyIdle);
+    if (!manyWorker) {
+      manyWorker = new Worker("./viewer/slice-reader.js");
+      manyWorker.onmessage = ({ data: { id, error, slices } }) => {
+        const request = manyWaiting.get(id);
+        manyWaiting.delete(id);
+        if (!manyWaiting.size) {
+          clearTimeout(manyIdle);
+          manyIdle = setTimeout(stopMany, 10000);
+        }
+        if (error) request?.reject(Error(error));
+        else request?.resolve(slices);
+      };
+      manyWorker.onerror = stopMany;
+    }
+    return new Promise((resolve, reject) => {
+      const id = ++serial;
+      manyWaiting.set(id, { resolve, reject });
+      manyWorker.postMessage({ id, url, accept, many: true });
+    });
+  }
+
   let worker, idle, serial = 0;
   const waiting = new Map();
 
@@ -100,16 +179,21 @@ const sliceReader = (() => {
     });
   }
 
-  return { samples, read };
+  return { samples, scales, copySlices, read, readMany };
 })();
 
 if (typeof document === "undefined" && typeof importScripts === "function") {
   importScripts("../vendor/parser.js");
-  onmessage = async ({ data: { id, url, accept } }) => {
+  onmessage = async ({ data: { id, url, accept, many } }) => {
     try {
       const response = await fetch(url, { headers: { Accept: accept }, redirect: "error" });
-      if (!response.ok) return postMessage({ id, status: response.status });
+      if (!response.ok) return postMessage({ id, status: response.status, error: many && "HTTP " + response.status });
       const buffer = await response.arrayBuffer();
+      if (many) {
+        const slices = sliceReader.copySlices(buffer, bytes => dicomParser.parseDicom(bytes));
+        return postMessage({ id, slices }, slices.flatMap(slice =>
+          slice?.pixels.buffer instanceof ArrayBuffer ? [slice.pixels.buffer] : []));
+      }
       let scan;
       try {
         const found = sliceReader.samples(dicomParser.parseDicom(new Uint8Array(buffer)));

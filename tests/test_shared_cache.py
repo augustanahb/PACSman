@@ -302,6 +302,23 @@ class SharedCacheTests(unittest.TestCase):
         self.assertEqual((final["instances"], SENT), (60, []))
         self.check_pixels(study, final["cache"])
 
+    def test_many_images_come_in_one_reply(self):
+        study = self.cache_study(42)
+        final, _ = self.open(study)
+        images = STUDIES[study][4::-1]
+        names = [str(ds.SOPInstanceUID) for ds in images]
+        path = f"/dicomweb/cache/{final['cache']}/studies/{study}/series/{images[0].SeriesInstanceUID}/files?instances="
+        reply = self.call(path + ",".join([*names, study + ".404"]))
+        files = []
+        while reply:
+            size = int.from_bytes(reply[:4], "little")
+            files.append(reply[4:4 + size])
+            reply = reply[4 + size:]
+        self.assertEqual(files, [self.image(study, final["cache"], ds) for ds in images] + [b""])
+        for wrong in ("../x", ",".join(names * 7)):
+            with self.assertRaises(urllib.error.HTTPError):
+                self.call(path + wrong)
+
     def test_the_series_on_screen_is_copied_first(self):
         files = [(series, number) for series in "abc" for number in range(4)]
         copies = gateway.SharedCopy(files)

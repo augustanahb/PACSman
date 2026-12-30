@@ -113,6 +113,7 @@ CONFIG = {}
 SHARED_CACHE = None
 SHARED_CACHE_CONNECTIONS = 4
 SHARED_COPY_PAUSE = .3
+FILES_PER_REPLY = 32
 # How long an image request waits for an image that is listed but has not arrived, in seconds.
 LISTED_IMAGE_TIMEOUT = 60
 # Where each study was last cached, so cached routes find it whichever server it came from.
@@ -2814,7 +2815,7 @@ class Handler(BaseHTTPRequestHandler):
             # The headers are stored as JSON, so they are joined instead of being read and written again.
             self.reply(200, "application/json", b'{"items":[' + b",".join(items) + b"]," + json.dumps(snapshot).encode()[1:])
             return
-        match = re.fullmatch(r"/dicomweb(?:/cache/([a-f0-9]{16}))?/studies/([^/]+)(?:/series/([^/]+)(?:/instances/([^/]+))?)?(/metadata|/file)?", url.path)
+        match = re.fullmatch(r"/dicomweb(?:/cache/([a-f0-9]{16}))?/studies/([^/]+)(?:/series/([^/]+)(?:/instances/([^/]+))?)?(/metadata|/files?)?", url.path)
         if match:
             cache_key, study, series, instance, action = match.groups()
             viewer = parse_qs(url.query).get("viewer")
@@ -2832,6 +2833,22 @@ class Handler(BaseHTTPRequestHandler):
                         emit({"error": "Could not index the downloaded study."})
                     else:
                         self.wfile.write(b'{"items":' + payload + b"}\n")
+                return
+            if action == "/files" and series and not instance:
+                # Many images in one reply, each after its length, because a request for each one costs more than reading it.
+                instances = parse_qs(url.query).get("instances", [""])[0].split(",")
+                if len(instances) > FILES_PER_REPLY:
+                    raise Problem(400, "Too many images in one request.")
+                parts = []
+                for name in instances:
+                    data, active = arriving_file(uid(study), series, uid(name), cache_key)
+                    if data is None and not active:
+                        try:
+                            data = extended_io_path(cached(study, series, name, cache_key)[0]).read_bytes()
+                        except (Problem, OSError):
+                            pass  # A length of 0. The viewer then asks for this image alone and reports what is wrong.
+                    parts += [len(data or b"").to_bytes(4, "little"), data or b""]
+                self.reply(200, "application/octet-stream", b"".join(parts))
                 return
             if action == "/file" and instance:
                 data, active = arriving_file(uid(study), series, instance, cache_key)

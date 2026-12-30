@@ -74,20 +74,13 @@ function start() {
   function nativeMonochromeImage(data, imageId) {
     const found = sliceReader.samples(data);
     if (!found) return;
-    const { values, min, max, rows, columns, photometric } = found;
-    const slope = data.floatString("x00281053") || 1;
-    const intercept = data.floatString("x00281052") || 0;
-    const center = data.floatString("x00281050");
-    const width = data.floatString("x00281051");
-    const windowed = Number.isFinite(center) && width > 0;
+    const { values, rows, columns } = found;
     return {
       data, imageId, rows, columns, width: columns, height: rows,
       rowPixelSpacing: data.floatString("x00280030", 0) || 1,
       columnPixelSpacing: data.floatString("x00280030", 1) || 1,
-      slope, intercept, minPixelValue: min, maxPixelValue: max,
-      windowCenter: windowed ? center : (min + max) * slope / 2 + intercept,
-      windowWidth: windowed ? width : Math.max(1, Math.abs((max - min) * slope)),
-      color: false, rgba: false, invert: photometric === "MONOCHROME1",
+      ...sliceReader.scales(data, found),
+      color: false, rgba: false,
       getPixelData: () => values,
       sizeInBytes: data.byteArray.byteLength + (values.buffer === data.byteArray.buffer ? 0 : values.byteLength),
       render: core.rendering.grayscaleImage,
@@ -719,8 +712,8 @@ function start() {
         if (core.imageCache.getCacheInfo().maximumSizeInBytes !== cacheLimit) core.imageCache.setMaximumSizeBytes(cacheLimit);
         volumeBudget = ram - decodedBudget;
         comparisonBudget = Math.max(volumeBudget, mpr);
-        // Under memory pressure keep only the series on screen.
-        maxRetainedVolumes = pressure ? 1 : retained;
+        // When memory is short keep only the series on screen.
+        maxRetainedVolumes = effectiveProfile.spare < 0 ? 1 : retained;
         mprConcurrency = Math.min(workers, logicalCores, hardware.logicalCores);
         // Use Cornerstone's direct canvas path on low-tier desktops, as on the web.
         sliceTextureBudget = tier === "low" ? 0 : Math.floor(gpu * .35);
@@ -770,7 +763,8 @@ function start() {
   // A closed study otherwise stays in memory until the browser engine decides to clean up. The next study then
   // finds too little free memory, and its MPR falls back to reading slices again for every cut.
   async function reclaimMemory() {
-    if (!desktopMemory || typeof window.gc !== "function") return;
+    volumesDropped = false;
+    if (!desktopMemory || typeof window.gc !== "function") return refreshCacheBudget();
     await new Promise(resolve => setTimeout(resolve, 0));
     await window.gc({ type: "major", execution: "async" });
     await refreshCacheBudget();
@@ -5098,7 +5092,13 @@ function start() {
   }
 
   function clearMprCache() {
+    const freed = [...completedVolumes.values()].reduce((sum, entry) => sum + entry.bytes, 0);
     completedVolumes.clear();
+    if (desktopMemory && freed) {
+      // A comparison may start before the memory is measured again. It gets the usual share of what this frees.
+      comparisonBudget = Math.min(1280 * mib, comparisonBudget + freed * .4);
+      volumesDropped = true;
+    }
     for (const job of mprJobs.values()) job.resume?.();
     mprJobs.clear();
   }
@@ -5114,7 +5114,48 @@ function start() {
     updateLoadingPanel();
   }
 
+  // Once MPR is on screen, the series after it is prepared too, and then the one before it, so that they open at once.
+  let nextMprGroup;
+  let nextMprTimer;
+  function scheduleNextMpr(delay = 300) {
+    clearTimeout(nextMprTimer);
+    if (desktopMemory) nextMprTimer = setTimeout(prepareNextMpr, delay);
+  }
+
+  async function prepareNextMpr() {
+    const active = activeMprGroup();
+    if (!active || !volume || volumeRenderJob || comparison) return;
+    if (document.hidden || importing || dragging || mprJobs.size || performance.now() - lastSliceRequest < 300) return scheduleNextMpr(500);
+    // Volumes that were dropped take up memory until the browser engine cleans up.
+    await (volumesDropped ? reclaimMemory() : refreshCacheBudget());
+    if (activeMprGroup() !== active || !volume || mprJobs.size) return scheduleNextMpr(500);
+    const listed = [...seriesList.querySelectorAll("button[data-series-group]")]
+      .map(button => groups[Number(button.dataset.seriesGroup)]).filter(group => group && visibleSeries(group));
+    const position = listed.indexOf(active);
+    for (const step of [1, -1]) {
+      const group = position < 0 ? undefined : listed[position + step];
+      if (!group || completedVolumes.has(group) || isJoinedSeries(group) || !usesMprByDefault(group)) continue;
+      // The series before this one was probably read already, so it is not worth dropping another for it.
+      if (step < 0 && completedVolumes.size >= maxRetainedVolumes) continue;
+      if (pacsLoadingStudies.has(value(group[0], "0020000D")) && !seriesReceived(group)) return scheduleNextMpr(1000);
+      const { geometry } = orderSeries(group);
+      if (!geometry) continue;
+      const bytes = estimatedMprBytes(geometry);
+      if (bytes > spareForVolumes()) {
+        if (step < 0 || !spareForVolumes() || completedVolumes.size < 2) continue;
+        // Make room by dropping the series that was read longest ago, then look again.
+        trimRetainedVolumes(bytes);
+        return scheduleNextMpr(0);
+      }
+      nextMprGroup = step > 0 ? group : undefined;
+      mprJobs.set(group, { group, geometry, count: 0, preview: null });
+      void runNextMprJob();
+      return scheduleNextMpr(500);
+    }
+  }
+
   function displayReadyMpr(ready) {
+    scheduleNextMpr();
     volume = ready;
     previewVolume = null;
     mprMessage = "";
@@ -5174,10 +5215,42 @@ function start() {
     runNextMprJob();
   }
 
+  // Slices of a series, read many at a time. The volume uses their memory as it is. Slices that need a decoder, or that
+  // are not in PACSman's cache, are left out and then read one by one.
+  async function readSeriesAtOnce(items, isCurrent, checkpoint, progress) {
+    const slices = new Map();
+    const { readCachedSlices, dicomHeaders } = window.pacsmanDesktop ?? {};
+    if (!readCachedSlices || !items.length || !dicomHeaders?.(desktopImageId(items[0]))) return slices;
+    try {
+      for (let start = 0; start < items.length;) {
+        if (checkpoint) await checkpoint();
+        if (!isCurrent()) break;
+        // The first few show whether the series needs a decoder.
+        const wanted = items.slice(start, start + (start ? 32 : 8));
+        const found = await readCachedSlices(wanted.map(item => desktopImageId(item).replace(/^wadouri:/, "")));
+        wanted.forEach((item, i) => {
+          const slice = keepReadSlice(found[i], item);
+          if (slice) slices.set(item, slice);
+        });
+        if (!slices.size) break;
+        start += wanted.length;
+        progress(slices.size);
+      }
+    } catch { /* The slices that are missing are read one by one, which also reports what is wrong. */ }
+    return slices;
+  }
+
   async function runNextMprJob() {
     if (runningMprJob || !mprJobs.size) return;
     const active = activeMprGroup();
-    const job = mprJobs.get(active) ?? mprJobs.values().next().value;
+    const job = mprJobs.get(active) ?? [...mprJobs.values()].at(-1);
+    // A series that is not on screen may not push out one that was. Only the next one in the list may.
+    if (desktopMemory && job.group !== active && job.group !== nextMprGroup && completedVolumes.size >= maxRetainedVolumes) {
+      mprJobs.delete(job.group);
+      if (job.resume) job.resume();
+      else runNextMprJob();
+      return;
+    }
     if (job.resume) {
       runningMprJob = job;
       const resume = job.resume;
@@ -5194,8 +5267,8 @@ function start() {
       await backgroundDecode?.catch(() => {});
       if (mprJobs.get(group) === job && activeMprGroup() === group) {
         releaseInactivePreloads(group);
-        trimRetainedVolumes(fullBytes + reservedMprBytes());
         await refreshCacheBudget();
+        trimRetainedVolumes(fullBytes + reservedMprBytes());
         if (fullBytes > comparisonBudget + (keptSlices?.bytes ?? 0)) await reclaimMemory();
       }
       if (mprJobs.get(group) !== job || activeMprGroup() !== group) {
@@ -5206,18 +5279,27 @@ function start() {
     }
     // Memory already holding this series' slices becomes part of the volume.
     const kept = group === active && keptSlices?.key === displayedSeriesKey(group[0]) ? keptSlices : undefined;
-    const residentBudget = desktopMemory && group === active ? comparisonBudget + (kept?.bytes ?? 0) : volumeBudget;
+    const residentBudget = !desktopMemory ? volumeBudget
+      : group === active ? comparisonBudget + (kept?.bytes ?? 0) : spareForVolumes();
     const budget = residentBudget + (desktopMemory && group === active
       ? Math.max(0, Math.min(fullBytes - residentBudget, decodedBudget - 16 * mib)) : 0);
     const estimate = Math.min(budget, fullBytes);
     const reserved = reservedMprBytes();
+    if (desktopMemory && group !== active && fullBytes + reserved > budget) {
+      mprJobs.delete(group);
+      runningMprJob = null;
+      runNextMprJob();
+      return;
+    }
     const retainedBytes = trimRetainedVolumes(estimate + reserved);
-    if (group !== active && retainedBytes + reserved + estimate > budget) {
+    if (!desktopMemory && group !== active && retainedBytes + reserved + estimate > budget) {
       runningMprJob = null;
       return;
     }
 
-    const allowedBytes = Math.max(0, budget - retainedBytes - reserved);
+    // Without memory pressure the desktop budget already leaves out the volumes that are kept.
+    const charged = spareForVolumes() ? 0 : retainedBytes;
+    const allowedBytes = Math.max(0, budget - charged - reserved);
     if (group === active && fullBytes > allowedBytes) {
       mprJobs.delete(group);
       runningMprJob = null;
@@ -5230,11 +5312,15 @@ function start() {
     if (job.borrowedCache) core.imageCache.setMaximumSizeBytes(decodedBudget - job.borrowedCache);
     async function waitForPriority() {
       if (visible()) await yieldToAxialScroll(visible);
+      // A series prepared ahead waits while the one on screen is scrolled or dragged.
+      while (current() && !visible() && !mprJobs.has(activeMprGroup()) && (dragging || performance.now() - lastSliceRequest < 300)) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
       if (!current()) return;
       const next = mprJobs.get(activeMprGroup());
       if (!next || next === job) return;
       const required = reservedMprBytes() + (next.reservedBytes ?? estimatedMprBytes(next.geometry));
-      if (required > volumeBudget || job.borrowedCache) {
+      if (required > Math.max(volumeBudget, spareForVolumes()) || job.borrowedCache) {
         // Resume from a fresh build if keeping both volumes would exceed the budget.
         mprJobs.set(group, { group, geometry, count: 0, preview: null });
         return;
@@ -5258,9 +5344,13 @@ function start() {
     };
     try {
       if (visible()) showMprJobProgress(job);
+      const read = await readSeriesAtOnce(geometry.items.filter(item => !kept?.slices.has(item)), current, waitForPriority, count => {
+        job.count = count + (kept?.slices.size ?? 0);
+        if (visible()) showMprJobProgress(job);
+      });
       const ready = await readMprVolume(loadSlice, geometry, resources.map(item => item.id),
         current, (count, _, preview) => {
-          job.count = count;
+          job.count = Math.max(job.count, count);
           // Redrawing the other planes would delay the axial pane while it is scrolling.
           if (preview && (!job.preview || performance.now() - lastAxialRequest >= 1000)) {
             job.preview = preview;
@@ -5269,7 +5359,7 @@ function start() {
               showMprJobProgress(job);
             }
           } else if (visible() && performance.now() - mprProgressAt >= 100) showMprJobProgress(job);
-        }, allowedBytes, mprConcurrency, waitForPriority, item => kept?.slices.get(item));
+        }, allowedBytes, mprConcurrency, waitForPriority, item => kept?.slices.get(item) ?? read.get(item));
       if (!current() || !ready) return;
       if (kept && keptSlices === kept) keptSlices = undefined;
       completedVolumes.set(group, {
@@ -5468,13 +5558,24 @@ function start() {
     return [...mprJobs.values()].reduce((sum, job) => sum + (job.reservedBytes ?? 0), 0);
   }
 
+  // Memory that more volumes can take before Windows runs short, when PACSman would drop them again. 0 if it is short now.
+  function spareForVolumes() {
+    if (!desktopMemory || !effectiveProfile) return 0;
+    return Math.max(0, Math.min(comparisonBudget, effectiveProfile.spare - 128 * mib));
+  }
+
+  let volumesDropped = false;
   function trimRetainedVolumes(incomingBytes = 0) {
     let retainedBytes = [...completedVolumes.values()].reduce((sum, entry) => sum + entry.bytes, 0);
+    // On the desktop this is what is free beside the volumes already kept, so dropping one adds to it.
+    let free = spareForVolumes();
     for (const [key, retained] of completedVolumes) {
       if (completedVolumes.size + Number(incomingBytes > 0) <= maxRetainedVolumes &&
-          retainedBytes + incomingBytes <= volumeBudget) break;
+          (retainedBytes + incomingBytes <= volumeBudget || incomingBytes <= free)) break;
       if (retained.volume === volume) continue;
       retainedBytes -= retained.bytes;
+      if (free) free += retained.bytes;
+      volumesDropped = true;
       completedVolumes.delete(key);
     }
     return retainedBytes;

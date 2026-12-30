@@ -3,7 +3,7 @@
 const viewerPerformance = (() => {
   const mib = 1024 ** 2;
   const profiles = {
-    low: { ramMiB: 384, gpuMiB: 64, workers: 2, lookahead: 3, retained: 2, frameMs: 26 },
+    low: { ramMiB: 384, gpuMiB: 64, workers: 2, lookahead: 3, retained: 4, frameMs: 26 },
     medium: { ramMiB: 1200, gpuMiB: 144, workers: 4, lookahead: 8, retained: 4, frameMs: 16 },
     high: { ramMiB: 2800, gpuMiB: 320, workers: 6, lookahead: 16, retained: 6, frameMs: 16 },
   };
@@ -34,6 +34,8 @@ const viewerPerformance = (() => {
     const ratio = availableBytes / totalBytes;
     const critical = availableBytes < 768 * mib || ratio < .08;
     const pressure = critical ? 2 : availableBytes < 1536 * mib || ratio < .15 ? 1 : 0;
+    // What finished MPR volumes can take and still leave memory for Windows and other programs.
+    const spare = (availableBytes - Math.max(1024 * mib, totalBytes * .1)) / Math.max(viewers, 1);
     // Recover only after three consecutive healthy samples, to avoid resizing under fluctuating load.
     const healthy = pressure ? 0 : (previous?.healthy ?? 0) + 1;
     const effectivePressure = pressure || (healthy < 3 ? previous?.pressure ?? 0 : 0);
@@ -55,7 +57,7 @@ const viewerPerformance = (() => {
     const mpr = Math.max(0, Math.min(1280 * mib, availableForVolume - ram / 4, commitForVolume));
     const gpu = graphics.available ? Math.min(profile.gpuMiB * mib,
       desktopVram ? Math.floor(desktopVram / Math.max(viewers, 1) / 8) : profile.gpuMiB * mib) : 0;
-    return { ...profile, requested, tier, pressure: effectivePressure, healthy, ram, mpr, gpu, adapter, logicalCores };
+    return { ...profile, requested, tier, pressure: effectivePressure, healthy, ram, mpr, gpu, adapter, logicalCores, spare };
   }
 
   return { probeGraphics, choose };

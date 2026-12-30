@@ -114,6 +114,10 @@ Opening one file also opens the other files of the same study in the same folder
 
 The portable EXE does not register anything. Uninstalling PACSman removes the entries.
 
+## MPR and memory
+
+PACSman keeps the MPR of up to four series ready on small PCs, and prepares the next series in the list while you read. It only does this while about 1 GB stays free for Windows and other programs, and drops the series read longest ago first. With less free memory, MPR is built again each time a series is opened.
+
 ## Local DICOM and ZIP files
 
 Use **Open** or drop a folder or ZIP onto the viewer. The viewer streams ZIP entries to temporary browser storage (OPFS) and keeps their file contents on disk. Available storage, the browser storage quota and ZIP format support, and the viewer's 10,000-file import limit still apply. ZIP working files are cleared the next time the app starts. The PACS cache is separate.
