@@ -1,6 +1,6 @@
 [package]
 name = "pacsman-rust"
-version = "0.2.101"
+version = "0.2.102"
 edition = "2024"
 default-run = "pacsman-rust"
 
