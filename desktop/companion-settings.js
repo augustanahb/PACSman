@@ -127,8 +127,19 @@
   byId("check").onclick = () => run(() => api("/check", {}).then(() => undefined));
   byId("change-folder").onclick = () => run(() => desktop.setCompanionFolder(false));
   byId("default-folder").onclick = () => run(() => desktop.setCompanionFolder(true));
-  byId("new-code").onclick = () => {
-    if (confirm("Make a new pairing code? Every other PC then needs the new code.")) void run(() => api("/new-code", {}));
+  // The first click says what a new code means, and the second one makes it.
+  const newCode = byId("new-code");
+  const codeWarning = byId("code-warning");
+  function askNewCode(asking) {
+    clearTimeout(askNewCode.timer);
+    codeWarning.hidden = !asking;
+    newCode.textContent = asking ? "Replace code" : "New code";
+    if (asking) askNewCode.timer = setTimeout(askNewCode, 8000, false);
+  }
+  newCode.onclick = () => {
+    const sure = !codeWarning.hidden;
+    askNewCode(!sure);
+    if (sure) void run(() => api("/new-code", {}));
   };
   byId("copy-code").onclick = async event => {
     const button = event.currentTarget;

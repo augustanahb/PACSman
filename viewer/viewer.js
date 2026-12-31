@@ -6966,7 +6966,8 @@ function start() {
   };
   byId("viewer-settings-close").onclick = closeSettings;
   settings.addEventListener("keydown", event => {
-    if (event.key !== "Escape") return;
+    // An open list closes first, and Settings stays.
+    if (event.key !== "Escape" || (CSS.supports("selector(:open)") && settings.querySelector("select:open"))) return;
     event.preventDefault();
     event.stopPropagation();
     closeSettings();
@@ -6975,6 +6976,22 @@ function start() {
     event.preventDefault();
     closeSettings();
   });
+  // Says what is wrong with a value beside it, instead of in the browser's own bubble.
+  settings.addEventListener("invalid", event => {
+    event.preventDefault();
+    const field = event.target;
+    const place = field.closest(".settings-row")?.querySelector("span") ?? field.parentElement;
+    const text = place.querySelector(".field-problem") ?? document.createElement("small");
+    text.className = "field-problem";
+    text.setAttribute("role", "alert");
+    text.textContent = field.validationMessage;
+    place.append(text);
+    field.setAttribute("aria-invalid", "true");
+    field.addEventListener("input", () => {
+      text.remove();
+      field.removeAttribute("aria-invalid");
+    }, { once: true });
+  }, true);
   settings.addEventListener("pointerdown", event => {
     if (event.target === settings) closeSettings();
   });
