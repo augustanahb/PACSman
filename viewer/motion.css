@@ -34,9 +34,6 @@
   .study-menus > :is(.open-trigger:active, :has(> .open-trigger:active)), .study-menus .open-trigger:active { transition-duration: .12s; }
   .study-menus .open-trigger:active > svg { scale: 1; }
 
-  /* The icon of Compare, Sync or Align pops up beside its name when the button turns on. */
-  .series-actions button[aria-pressed="true"] > svg { animation: pop var(--spring-fast-time) var(--spring-fast); }
-
   /* The chosen 3D view widens and its neighbors give way. */
   .volume-view-buttons > button { transition: flex-grow var(--spring-fast-time) var(--spring-fast), border-radius var(--spring-fast-time) var(--spring-fast), background-color .12s; }
 
