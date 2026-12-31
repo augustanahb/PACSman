@@ -19,7 +19,6 @@
   const message = document.createElement("p");
   message.id = "study-list-message";
   message.setAttribute("role", "status");
-  document.querySelector("main").append(message);
 
   // The name of the app, where the image tools are while a study is open.
   const title = document.createElement("div");
@@ -32,6 +31,34 @@
   readyStudies.id = "ready-studies";
   readyStudies.setAttribute("role", "status");
   document.querySelector("main").append(readyStudies);
+
+  // The viewer's message about a study from the RIS, repeated in the sidebar of the list.
+  const risStatus = byId("ris-status");
+  const risNotice = document.createElement("div");
+  const risText = document.createElement("span");
+  const risClose = document.createElement("button");
+  risNotice.className = "notice";
+  risNotice.setAttribute("role", "alert");
+  risClose.type = "button";
+  risClose.className = "close-button";
+  risClose.textContent = "×";
+  risClose.setAttribute("aria-label", "Close message");
+  risClose.onclick = () => byId("close-ris-status").click();
+  risNotice.append(risText, risClose);
+  function showRisNotice() {
+    risNotice.hidden = risStatus.hidden;
+    risText.textContent = byId("ris-status-text").textContent;
+  }
+  showRisNotice();
+  new MutationObserver(showRisNotice).observe(risStatus, { attributeFilter: ["hidden"], childList: true, characterData: true, subtree: true });
+
+  // Notices belong in the empty part of the list's sidebar, never above or over the list.
+  function placeNotices() {
+    const sidebar = frame?.contentDocument?.getElementById("notices");
+    if (sidebar && message.parentElement !== sidebar) sidebar.append(message, risNotice);
+    const place = isShown() && sidebar || document.querySelector("main");
+    if (readyStudies.parentElement !== place) place.append(readyStudies);
+  }
   desktop.onStudyReady(offer).catch(console.error);
   window.addEventListener("pacsman-study-ready", event => offer(event.detail));
 
@@ -94,6 +121,7 @@
     frame.id = "study-list";
     frame.title = "Patient list";
     frame.src = "/desktop/search.html";
+    frame.addEventListener("load", placeNotices);
     document.querySelector("main").append(frame);
   }
 
@@ -106,6 +134,7 @@
     button.setAttribute("aria-pressed", String(shown));
     button.setAttribute("aria-label", overStudy ? "Back to the study" : "Patient list");
     if (!changed) return;
+    placeNotices();
     message.textContent = "";
     if (shown && !frame) createFrame(); // It searches by itself once it has loaded.
     else if (shown) refresh();

@@ -419,7 +419,7 @@ async function findRisStudy(accession, current) {
   }
   if (matches.length > 1) {
     throw Object.assign(Error(`${matches.length} studies on ${serverName} have accession number ${accession}. ` +
-      "Check the patient and date below, then double-click the right study."), { choose: true });
+      "Check the patient and date in the list, then double-click the right study."), { choose: true });
   }
   return matches[0];
 }
