@@ -22,7 +22,7 @@
   --error: #ff9b8f;
   accent-color: var(--accent);
   scrollbar-color: #5c6169 transparent;
-  --series-width: 232px;
+  --series-width: 272px;
 }
 * { box-sizing: border-box; }
 .patient-summary { margin: 0 0 .75rem; padding: .75rem 1rem; border: 1px solid var(--line); background: var(--panel); border-radius: .5rem; }
@@ -397,7 +397,7 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 .other-studies-menu { position: fixed; z-index: 150; display: grid; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .other-studies-menu button { border-radius: 8px; background: transparent; text-align: left; padding: 4px 7px; font-size: 11px; }
 .series-import-duplicate { display: none; }
-/* Equal buttons. The text and icons are sized so that the longest label, Compare, keeps a margin. */
+/* Equal buttons. */
 .series-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; margin-bottom: .35rem; }
 .series-footer { margin: .35rem 0 0; }
 .series-actions button { display: flex; align-items: center; justify-content: center; gap: 3px; min-width: 0; min-height: 28px; padding: 0; border-radius: 8px; font-size: 10.5px; white-space: nowrap; }
@@ -406,7 +406,18 @@ select.viewport-field option { background: var(--panel); color: var(--text); }
 .series-actions small { font: inherit; }
 /* Button labels all look like the active tool's name in the toolbar. */
 .series-actions button, .toolbar #window-preset { font-size: 10px; font-weight: 750; }
+/* Compare, Sync and Align are one group: names only, and the icon joins the name of a button that is on.
+   The sidebar is wide enough for the longest one, Compare, to show both. */
+.series-actions:not(.series-footer) button { min-height: 34px; gap: 4px; font-size: 12px; font-weight: 600; }
+.series-actions:not(.series-footer) button:enabled:not([aria-pressed="true"]) { background: var(--tonal); color: var(--tonal-text); }
+.series-actions:not(.series-footer) button:enabled:hover:not([aria-pressed="true"]) { background: var(--selected); }
+.series-actions:not(.series-footer) button:first-child { border-radius: 17px 8px 8px 17px; }
+.series-actions:not(.series-footer) button:last-child { border-radius: 8px 17px 17px 8px; }
+.series-actions:not(.series-footer) button[aria-pressed="true"]:enabled { border-radius: 17px; }
 .series-actions svg { flex: 0 0 11px; width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.series-actions:not(.series-footer) svg { flex-basis: 14px; width: 14px; height: 14px; }
+.series-actions:not(.series-footer) button:not([aria-pressed="true"]) svg { display: none; }
+.series-actions svg .filled { fill: currentColor; }
 #series-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin: 0; }
 #series-list button { position: relative; display: grid; width: 100%; grid-template-columns: 55px minmax(0, 1fr); align-items: center; gap: 8px; padding: 4px; min-height: 63px; border-radius: 4px; }
 /* Series read as one list per study: only the first and last rows have round corners. */
