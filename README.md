@@ -72,9 +72,7 @@ On a slow network, images are compressed without any loss on the way and checked
 
 **Verify** in the Cache PC settings also measures the copy speed, and compares it with the last large study that came from the PACS. PACSman records the time of each copy, without patient or study details, in `shared-cache.log` in its data folder.
 
-**Open > Worklist** in PACSman lists the studies on the cache PC, newest first, also on PCs without Companion. This needs Companion 0.2.44 or later on the cache PC. Opening or exporting one copies it in the same way.
-
-In **Search**, a filled dot marks a study that is stored on this PC or the cache PC with at least as many images as the PACS lists. A hollow dot means some images are missing there and come from the PACS. Point at a dot for the counts.
+In the patient list, a filled dot marks a study that is stored on this PC or the cache PC with at least as many images as the PACS lists. A hollow dot means some images are missing there and come from the PACS. Point at a dot for the counts.
 
 Sharing is off by default and read-only. Connections are encrypted. The pairing code holds an access key and identifies the cache PC, so keep it private. **New code** in **Settings > Companion** shuts out every PC that has the old one.
 

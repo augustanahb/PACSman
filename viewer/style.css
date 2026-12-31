@@ -99,8 +99,6 @@ svg.symbol.symbol { fill: currentColor; stroke: none; }
 .menu-panel.file-menu button:hover:enabled:not([hidden]) { border-radius: 12px; background: var(--selected); }
 .file-menu button[hidden] { display: none; }
 .file-menu svg { flex: none; width: 18px; height: 18px; color: var(--accent); }
-.file-menu #worklist-menu { position: relative; margin-top: 9px; }
-#worklist-menu::before { content: ""; position: absolute; inset: -5px 12px auto; border-top: 1px solid var(--line); }
 .study-menus :is(#pacs-menu, #downloads-menu) { width: 30px; }
 .worklist-drawer { left: 0; top: 100%; width: min(680px, 96vw); height: calc(100dvh - 43px); max-height: none; border-radius: 0 .45rem 0 0; }
 .view-menu dl { margin-bottom: 0; display: grid; grid-template-columns: max-content 1fr; gap: .35rem .65rem; }
