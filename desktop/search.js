@@ -607,7 +607,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
         { requested: task.requested, name }) === false;
       reportRisResult();
     } else if (!completed) reportRisResult(lastError);
-    const result = movedOn ? "ready" : { download: "downloaded", add: "added", export: "exported" }[action] || "opened";
+    const result = movedOn ? "ready" : { download: "downloaded", add: "added", export: "exported" }[action] || (previewOpened ? "received" : "opened");
     const summary = completed + " of " + selected.length + " studies " + result + "." +
       (lastError ? " " + lastError : "");
     if (searchAtStart === searchRun) status.textContent = summary; // Otherwise it tells about a newer search.

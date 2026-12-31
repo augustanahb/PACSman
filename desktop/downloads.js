@@ -125,7 +125,7 @@ async function fetchShared(selected, onPreview, target) {
       if (event.phase === "downloading") source = event.source === "cache" ? "Copying from the cache PC" : "Downloading from the PACS";
       if (Number.isInteger(event.received_instances)) status.textContent = `${source} · ${event.received_instances} images received`;
       if (event.warning) window.alert(event.warning);
-      if (event.error) errors.push(event.error);
+      if (event.error && !event.stopped) errors.push(event.error); // Another study was opened instead of a stopped one.
       else if (Number.isInteger(event.instances)) caches.set(wanted[event.index].study, event.cache);
     }
   }
