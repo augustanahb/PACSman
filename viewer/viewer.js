@@ -1698,7 +1698,8 @@ function start() {
       const item = groups.find(items => value(items[0], "0020000D") === study)?.[0];
       const label = incompleteStudies.size > 1 && item
         ? [formatDate(value(item, "00080020")), value(item, "00081030")].filter(Boolean).join(" ") : "";
-      const amount = details.total > details.received
+      const amount = details.images
+        ? `${details.images} newer ${details.images === 1 ? "image is" : "images are"} on the PACS` : details.total > details.received
         ? `${details.received} of ${details.total} images received` : "some images may be missing";
       title.textContent = "Incomplete study" + (label ? " (" + label + ")" : "") + ": " + amount;
       reason.textContent = details.retrying ? "Retrying the transfer…" : details.error;
@@ -1725,6 +1726,10 @@ function start() {
     }
     details.retrying = true;
     showIncompleteStudies();
+    if (details.images) {
+      await updateSavedStudy({ study, ...details });
+      return;
+    }
     try {
       const response = await window.pacsmanDesktop.request("/api/retrieve", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -1760,6 +1765,109 @@ function start() {
       details.retrying = false;
       showIncompleteStudies();
     }
+  }
+
+  // Adds images to the studies on screen. The slice and view stay as they are.
+  function addToStudiesOnScreen(additions, order, settled) {
+    const selected = series.value === "" ? -1 : Number(series.value);
+    const active = groups[selected];
+    const saved = !gridLayout && stackItems.length
+      ? { views: { axial: saveView(viewport, index, stackItems[index]) } } : undefined;
+    const all = groups.flat();
+    for (const item of all) additions.delete(value(item, "00080018"));
+    const thumbnails = new Map([...seriesList.querySelectorAll("button[data-series-group] canvas[data-ready]")].map(canvas => {
+      const group = groups[Number(canvas.closest("button").dataset.seriesGroup)];
+      return [displayedSeriesKey(group[0]), canvas];
+    }));
+    const paneSnapshots = gridLayout && !comparison ? [...gridPanes.values()]
+      .filter(state => state.group != null && state.view === "axial")
+      .map(state => ({ state, group: groups[state.group],
+        saved: { views: { axial: saveView(state.surface, state.index, state.items[state.index]) } } })) : [];
+    displaySeries([...all, ...additions.values()], order,
+      { append: true, reconcile: true, completedThumbnails: thumbnails });
+    for (const { state, group, saved } of paneSnapshots) {
+      if (groups[state.group] !== group) assignGridSeries(state, state.group, true, saved, true);
+    }
+    const stackChanged = saved && active !== groups[selected];
+    if (stackChanged && !extendReceivingStack(groups[selected])) {
+      const oldJob = mprJobs.get(active);
+      mprJobs.delete(active);
+      oldJob?.resume?.();
+      completedVolumes.delete(active);
+      selectSeries(saved, true);
+    } else if (settled) {
+      prepareMpr();
+    }
+  }
+
+  // Saved studies open at once. The PACS is asked afterwards, and the images it received since then are added.
+  async function updateSavedStudies(entries) {
+    let newer;
+    try {
+      newer = await json("/api/downloads/newer", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entries: entries.map(({ study, cache }) => ({ study, cache })) }) });
+    } catch (error) {
+      console.warn(error); // The saved copy stays as it is.
+      return;
+    }
+    for (const details of newer) await updateSavedStudy(details);
+  }
+
+  let updateNotice;
+  function showUpdateNotice(text) {
+    updateNotice?.remove();
+    updateNotice = undefined;
+    if (!text) return;
+    updateNotice = document.createElement("span");
+    updateNotice.textContent = text;
+    importStatus.replaceChildren(updateNotice);
+  }
+
+  async function updateSavedStudy({ study, server, images }) {
+    const session = openingSession;
+    // Another study can have replaced this one by the time the PACS answers.
+    const current = () => session === openingSession && studiesOnScreen().has(study);
+    if (!current()) return;
+    const amount = count => count + (count === 1 ? " new image" : " new images");
+    const shown = incompleteStudies.get(study);
+    showUpdateNotice(`Getting ${amount(images)} from the PACS…`);
+    try {
+      const item = groups.find(items => value(items[0], "0020000D") === study)[0];
+      const response = await window.pacsmanDesktop.request("/api/retrieve", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ server, temporary: true, studies: [{ study, patient: String(value(item, "00100020") || "") }] }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error || "The PACS transfer could not be started.");
+      const events = (await response.text()).split("\n").filter(Boolean).map(line => JSON.parse(line));
+      const failure = events.findLast(event => event.error || event.warning);
+      const cache = events.findLast(event => event.cache)?.cache;
+      if (failure || !cache) throw new Error(failure?.error || failure?.warning || "The PACS transfer did not finish.");
+      if (!current()) return;
+      const instances = await readCachedMetadata(study, cache, undefined, () => {});
+      // Adding images rebuilds the series list, so wait for a pause in scrolling, up to 3 seconds.
+      for (const held = performance.now(); performance.now() - lastSliceRequest < 400 && performance.now() - held < 3000;) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      if (!current()) return;
+      await window.pacsmanDesktop.openCachedStudies([{ study, cache }], "update");
+      if (!current()) return;
+      const known = new Set(groups.flat().map(item => value(item, "00080018")));
+      const arrived = instances.filter(item => !known.has(value(item, "00080018")));
+      const additions = new Map();
+      noteUnshownImages(arrived);
+      for (const item of arrived.filter(isDisplayImage)) {
+        cachedImageSources.set(item, cache);
+        additions.set(value(item, "00080018"), item);
+      }
+      incompleteStudies.delete(study);
+      if (additions.size) addToStudiesOnScreen(additions, [...studiesOnScreen()], true);
+      showUpdateNotice(additions.size ? `${amount(additions.size)} added from the PACS.` : "");
+    } catch (error) {
+      if (!current()) return;
+      showUpdateNotice("");
+      incompleteStudies.set(study, { error: error.message, server, images });
+    }
+    if (shown || incompleteStudies.has(study)) showIncompleteStudies();
   }
 
   async function browsePacsTransfer(entries, append, retry = false) {
@@ -1860,35 +1968,7 @@ function start() {
           const items = new Map([...additions, ...groups.flat().map(item => [value(item, "00080018"), item])]);
           displaySeries([...items.values()], order, { compare: false });
         } else if (displayed && (additions.size || settled)) {
-          const selected = series.value === "" ? -1 : Number(series.value);
-          const active = groups[selected];
-          const saved = !gridLayout && stackItems.length
-            ? { views: { axial: saveView(viewport, index, stackItems[index]) } } : undefined;
-          const all = groups.flat();
-          for (const item of all) additions.delete(value(item, "00080018"));
-          const thumbnails = new Map([...seriesList.querySelectorAll("button[data-series-group] canvas[data-ready]")].map(canvas => {
-            const group = groups[Number(canvas.closest("button").dataset.seriesGroup)];
-            return [displayedSeriesKey(group[0]), canvas];
-          }));
-          const paneSnapshots = gridLayout && !comparison ? [...gridPanes.values()]
-            .filter(state => state.group != null && state.view === "axial")
-            .map(state => ({ state, group: groups[state.group],
-              saved: { views: { axial: saveView(state.surface, state.index, state.items[state.index]) } } })) : [];
-          displaySeries([...all, ...additions.values()], order,
-            { append: true, reconcile: true, completedThumbnails: thumbnails });
-          for (const { state, group, saved } of paneSnapshots) {
-            if (groups[state.group] !== group) assignGridSeries(state, state.group, true, saved, true);
-          }
-          const stackChanged = saved && active !== groups[selected];
-          if (stackChanged && !extendReceivingStack(groups[selected])) {
-            const oldJob = mprJobs.get(active);
-            mprJobs.delete(active);
-            oldJob?.resume?.();
-            completedVolumes.delete(active);
-            selectSeries(saved, true);
-          } else if (settled) {
-            prepareMpr();
-          }
+          addToStudiesOnScreen(additions, order, settled);
         }
         // The series on screen can be complete while others are still arriving.
         if (!settled && pacsMprPlaceholder && !receivingMprSeries()) prepareMpr();
@@ -2012,6 +2092,7 @@ function start() {
 
   window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
     const session = append ? openingSession : ++openingSession;
+    if (!append) showUpdateNotice("");
     if (append) {
       // Let a study that is being indexed get on screen first. Closing the viewer cancels both.
       while (cachedOpen) await cachedOpen.settled;
@@ -2029,6 +2110,7 @@ function start() {
     }
     // If nothing could be opened, the previous study is still on screen.
     if (!append && session === openingSession && studyMetadata) showPatientDetails(studyMetadata);
+    if (session === openingSession) void updateSavedStudies(entries);
   });
 
   async function openCached(entries, append) {

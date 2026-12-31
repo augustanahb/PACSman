@@ -1508,40 +1508,32 @@ def newer_on_pacs(study, patient, server, directory):
     return count if count is not None and count > known else None
 
 
-def refresh_downloads(body):
+def newer_studies(body):
+    """List the saved studies for which the PACS now holds more images. The viewer asks after it has opened them."""
     entries = body.get("entries") if isinstance(body, dict) else None
-    if not isinstance(entries, list):
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
         raise Problem(400, "Choose downloaded studies.")
     # Entries for one endpoint share a cache; the selected one is listed last so it wins.
-    servers = {cache_root(server).name: server
-               for server in sorted(CONFIG["servers"], key=lambda server: server["id"] == CONFIG["selected"])}
-    unreachable, warnings, replacements = set(), [], []
+    servers = {cache_root(server, temporary).name: server
+               for server in sorted(CONFIG["servers"], key=lambda server: server["id"] == CONFIG["selected"])
+               for temporary in (False, True)}
+    unreachable, newer = set(), []
     for entry in entries:
-        study = uid(entry.get("study", ""))
-        cache = str(entry.get("cache", ""))
-        directory = persistent_study_directory(study, cache) if cache not in unreachable else None
-        # Companion keeps its copies under a name of its own, and only Companion changes them.
-        companion = directory is not None and companion_root() is not None and directory.is_relative_to(companion_root())
+        study, cache = uid(entry.get("study", "")), str(entry.get("cache", ""))
+        if not re.fullmatch(r"[a-f0-9]{16}", cache):
+            raise Problem(400, "Choose downloaded studies.")
+        directory = cached_directory(study, cache)
+        # Companion keeps its copies under a name of its own.
+        companion = companion_root() is not None and directory.is_relative_to(companion_root())
         server = pick_server() if companion and CONFIG["servers"] else servers.get(cache)
-        if not directory or not server:
+        if not server or server["id"] in unreachable or not extended_io_path(directory).is_dir():
             continue
         count = pacs_instance_count(study, "", server)
         if count is None:
-            unreachable.add(cache)  # Do not wait again for every selected study.
-            continue
-        if count <= fetched_count(directory):
-            continue
-        summary = cache_download_summary(directory, study, cache) or {}
-        patient = str((summary.get("00100020", {}).get("Value") or [""])[0])
-        try:
-            _, fetched = retrieve(study, patient, server,
-                                  lambda event: warnings.append(event["warning"]) if "warning" in event else None,
-                                  temporary=companion)
-            if companion:
-                replacements.append({"study": study, "cache": cache, "replacement": fetched})
-        except (Problem, OSError) as error:
-            warnings.append(f"Could not update a study from the PACS. {error}")
-    return {"warnings": warnings, "replacements": replacements}
+            unreachable.add(server["id"])  # Do not wait again for every opened study.
+        elif count > (known := fetched_count(directory)):
+            newer.append({"study": study, "server": server["id"], "images": count - known})
+    return newer
 
 
 def discard_replaced(directory):
@@ -1632,7 +1624,7 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
         transfer = TRANSFERS.get((study, root.name))
         if transfer:
             transfer["stage"] = stage
-    receipt = None
+    receipt = replaced = None
     try:
         run = retrieve_move if server["retrieve"] == "C-MOVE" else retrieve_get
         received = {path.stem for path in stage.glob("*/*.dcm")}
@@ -1664,19 +1656,20 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
             if job and job["state"] != "running":
                 raise Problem(409, "Download interrupted.")
             wait_for_stage_reads(stage)
-            if replacing is not None:
+            if replacing is not None and root != persistent_root:
                 wait_for_stage_reads(replacing)
             if expected is not None and expected > count:
                 (stage / PACS_COUNT_NAME).write_text(str(expected), encoding="ascii")
             if root == persistent_root:
                 destination = commit_download(stage, study, root.name)
                 if replacing is not None and replacing != destination:
-                    discard_replaced(replacing)
+                    replaced = replacing
+                    wait_for_stage_reads(replaced)  # The viewer can be reading it. New reads use the new copy.
             elif destination.is_dir():
                 aside = root / ("replaced-" + uuid4().hex)
                 destination.rename(aside)
                 stage.rename(destination)
-                discard_replaced(aside)
+                replaced = aside
             else:
                 stage.rename(destination)
             if job:
@@ -1686,6 +1679,8 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
             if transfer:
                 transfer["stage"] = destination
         STUDY_DIRS[study] = destination
+        if replaced is not None:
+            discard_replaced(replaced)  # Outside the locks, so that images can be read meanwhile.
         discard_partial_stages(study, root.name)
         return count, root.name
     finally:
@@ -2006,9 +2001,21 @@ def arriving_file(study, series, instance, cache_key):
             time.sleep(.1)  # The cache PC did not deliver it, so the PACS sends it.
 
 
-def cached(study, series=None, instance=None, cache_key=None):
+def saved_image(study, series, instance, cache_key):
+    """Read an image of a saved study. Its folder stays in place meanwhile, as a newer copy can replace it."""
     study = uid(study)
-    directory = cached_directory(study, cache_key) if cache_key else study_directory(study)
+    with TRANSFER_LOCK:
+        directory = cached_directory(study, cache_key) if cache_key else study_directory(study)
+        hold_stage(directory)
+    try:
+        return extended_io_path(cached(study, series, instance, directory=directory)[0]).read_bytes()
+    finally:
+        release_stage(directory)
+
+
+def cached(study, series=None, instance=None, cache_key=None, directory=None):
+    study = uid(study)
+    directory = directory or (cached_directory(study, cache_key) if cache_key else study_directory(study))
     if series:
         compact = directory / compact_uid(series)
         directory = compact if extended_io_path(compact).is_dir() else directory / uid(series)
@@ -2526,7 +2533,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path in ("/api/download-jobs", "/api/download-jobs/control", "/api/retrieve", "/api/downloads/open-folder",
-                         "/api/downloads/refresh"):
+                         "/api/downloads/newer"):
             self.run_route(self.post)
             return
         lock = CACHE_MUTATION_LOCK if self.path in ("/api/downloads/export", "/api/downloads/delete", "/api/download-location") else POST_LOCK
@@ -2582,8 +2589,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(400, detail) from None
         elif self.path == "/api/downloads/delete":
             self.json(200, delete_downloads(self.read_json(1024)))
-        elif self.path == "/api/downloads/refresh":
-            self.json(200, refresh_downloads(self.read_json(1048576)))
+        elif self.path == "/api/downloads/newer":
+            self.json(200, newer_studies(self.read_json(1048576)))
         elif self.path == "/api/downloads/open-folder":
             open_download_folder(self.read_json(1024))
             self.json(200, {"opened": True})
@@ -2661,7 +2668,12 @@ class Handler(BaseHTTPRequestHandler):
         server = pick_server(server_id)
         cached_results = cached_search_results([study for study, _ in targets], server) if temporary else {}
         for study, patient in targets:
-            if study in cached_results:
+            if progressive:
+                # The viewer shows what is saved at once, and asks the PACS for newer images afterwards.
+                session = cache_root(server, temporary) / study
+                if temporary and study not in cached_results and session.is_dir() and (count := count_objects(session)):
+                    cached_results[study] = (count, session.parent.name)
+            elif study in cached_results:
                 directory = cached_directory(study, cached_results[study][1])
                 if newer_on_pacs(study, patient, server, directory) is not None:
                     del cached_results[study]
@@ -2844,7 +2856,7 @@ class Handler(BaseHTTPRequestHandler):
                     data, active = arriving_file(uid(study), series, uid(name), cache_key)
                     if data is None and not active:
                         try:
-                            data = extended_io_path(cached(study, series, name, cache_key)[0]).read_bytes()
+                            data = saved_image(study, series, name, cache_key)
                         except (Problem, OSError):
                             pass  # A length of 0. The viewer then asks for this image alone and reports what is wrong.
                     parts += [len(data or b"").to_bytes(4, "little"), data or b""]
@@ -2855,7 +2867,7 @@ class Handler(BaseHTTPRequestHandler):
                 if data is None and active:
                     raise Problem(404, "That image has not arrived yet.")
                 if data is None:
-                    data = extended_io_path(cached(study, series, instance, cache_key)[0]).read_bytes()
+                    data = saved_image(study, series, instance, cache_key)
                 self.reply(200, "application/dicom", data)
                 return
             paths = cached(study, series, instance, cache_key)

@@ -463,12 +463,15 @@ class SharedCacheTests(unittest.TestCase):
         # This PC runs Companion too, and its copy is from before the last images arrived.
         shutil.copytree(copy, self.folder / "data" / "Companion" / "Studies" / copy.relative_to(gateway.companion_root()))
         entries = [{"study": study, "cache": key}]
-        self.assertEqual(json.loads(self.call("/api/downloads/refresh", {"entries": entries})),
-                         {"warnings": [], "replacements": []})
+        self.assertEqual(json.loads(self.call("/api/downloads/newer", {"entries": entries})), [])
         STUDIES[study].append(ct(study, 21))
-        result = json.loads(self.call("/api/downloads/refresh", {"entries": entries}))
-        self.assertEqual(result["warnings"], [])
-        self.check_pixels(study, result["replacements"][0]["replacement"])
+        newer = json.loads(self.call("/api/downloads/newer", {"entries": entries}))
+        self.assertEqual([(item["study"], item["images"]) for item in newer], [(study, 1)])
+        output = self.call("/api/retrieve", {"server": "demo", "temporary": True,
+                                             "studies": [{"study": study, "patient": "DEMO"}]})
+        final = [event for event in map(json.loads, output.splitlines()) if "instances" in event][-1]
+        self.assertEqual(final["instances"], 21)
+        self.check_pixels(study, final["cache"])
 
     def test_cache_folder_can_be_changed(self):
         study = self.cache_study(15)
