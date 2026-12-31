@@ -13,7 +13,7 @@ const key = createPublicKey({
   format: "der", type: "spki",
 });
 const manifests = readdirSync(directory).filter(name => name.endsWith(".json"));
-if (manifests.length !== 2) throw Error("Expected a portable and an installer manifest.");
+if (manifests.length !== 3) throw Error("Expected a portable, an installer and a Companion manifest.");
 for (const name of manifests) {
   const signature = readFileSync(join(directory, name.replace(/\.json$/, ".sig")));
   if (!verify(null, readFileSync(join(directory, name)), key, signature)) {

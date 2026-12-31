@@ -81,7 +81,7 @@ fn client() -> Result<reqwest::blocking::Client, String> {
         .timeout(Duration::from_secs(180)).build().map_err(to_message)
 }
 
-fn download(client: &reqwest::blocking::Client, name: &str, limit: u64) -> Result<Vec<u8>, String> {
+fn request(client: &reqwest::blocking::Client, name: &str, limit: u64) -> Result<reqwest::blocking::Response, String> {
     // The installer and patches are large, so slow links get longer than the small manifests.
     let time = if limit > 1024 * 1024 { 45 * 60 } else { 60 };
     let response = client.get(format!("{RELEASE}/{name}")).timeout(Duration::from_secs(time))
@@ -89,21 +89,31 @@ fn download(client: &reqwest::blocking::Client, name: &str, limit: u64) -> Resul
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Err("No matching update is available. Check the release page for the full download.".into());
     }
+    response.error_for_status().map_err(to_message)
+}
+
+fn download(client: &reqwest::blocking::Client, name: &str, limit: u64) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
-    response.error_for_status().map_err(to_message)?.take(limit + 1)
-        .read_to_end(&mut data).map_err(to_message)?;
+    request(client, name, limit)?.take(limit + 1).read_to_end(&mut data).map_err(to_message)?;
     if data.len() as u64 > limit {
         return Err("The update download exceeded its size limit.".into());
     }
     Ok(data)
 }
 
-fn signed_manifest<T: serde::de::DeserializeOwned>(client: &reqwest::blocking::Client, prefix: &str) -> Result<T, String> {
-    let manifest = download(client, &format!("{prefix}.json"), 8192)?;
-    let signature = download(client, &format!("{prefix}.sig"), 64)?;
-    signature::UnparsedPublicKey::new(&signature::ED25519, PUBLIC_KEY).verify(&manifest, &signature)
+fn signed_files(client: &reqwest::blocking::Client, prefix: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    Ok((download(client, &format!("{prefix}.json"), 8192)?, download(client, &format!("{prefix}.sig"), 64)?))
+}
+
+fn verified<T: serde::de::DeserializeOwned>(manifest: &[u8], signature: &[u8], key: &[u8]) -> Result<T, String> {
+    signature::UnparsedPublicKey::new(&signature::ED25519, key).verify(manifest, signature)
         .map_err(|_| "The update signature could not be verified.".to_owned())?;
-    serde_json::from_slice(&manifest).map_err(to_message)
+    serde_json::from_slice(manifest).map_err(to_message)
+}
+
+fn signed_manifest<T: serde::de::DeserializeOwned>(client: &reqwest::blocking::Client, prefix: &str) -> Result<T, String> {
+    let (manifest, signature) = signed_files(client, prefix)?;
+    verified(&manifest, &signature, &PUBLIC_KEY)
 }
 
 fn stage_portable(folder: &Path) -> Result<PathBuf, String> {
@@ -159,7 +169,8 @@ pub fn remove_old_downloads(folder: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str().and_then(|name| name.strip_prefix("PACSman-")) else { continue };
-        let downloaded = name.strip_suffix("-Setup.exe").or_else(|| name.strip_suffix("-Windows-x64-Portable.exe"));
+        let downloaded = ["-Setup.exe", "-Setup.json", "-Setup.sig", "-Windows-x64-Portable.exe"].iter()
+            .find_map(|ending| name.strip_suffix(ending));
         if downloaded.and_then(version).is_some_and(|old| Some(old) <= version(env!("CARGO_PKG_VERSION"))) {
             let _ = fs::remove_file(entry.path());
         }
@@ -189,7 +200,8 @@ pub fn available_version() -> Result<Option<String>, String> {
 fn stage_installer(folder: &Path) -> Result<PathBuf, String> {
     let client = client()?;
     let prefix = "PACSman-Windows-x64-Setup";
-    let manifest: InstallerManifest = signed_manifest(&client, prefix)?;
+    let (signed, signature) = signed_files(&client, prefix)?;
+    let manifest: InstallerManifest = verified(&signed, &signature, &PUBLIC_KEY)?;
     if version(&manifest.version).is_none() || manifest.size == 0 || manifest.size > MAX_EXE {
         return Err("The installer update metadata is invalid.".into());
     }
@@ -197,19 +209,52 @@ fn stage_installer(folder: &Path) -> Result<PathBuf, String> {
         return Err("PACSman is already up to date.".into());
     }
     let path = folder.join(format!("PACSman-{}-Setup.exe", manifest.version));
+    fs::create_dir_all(folder).map_err(to_message)?;
+    // Kept beside the installer, so that it can be checked again without a connection when PACSman next starts.
+    fs::write(path.with_extension("json"), &signed).map_err(to_message)?;
+    fs::write(path.with_extension("sig"), &signature).map_err(to_message)?;
     if file_sha256(&path).is_ok_and(|hash| hash == manifest.sha256) {
         return Ok(path);
     }
-    let installer = download(&client, &format!("{prefix}.exe"), manifest.size)?;
-    if installer.len() as u64 != manifest.size || sha256(&installer) != manifest.sha256 {
+    // Straight to disk, because this happens while someone may be reading a large study.
+    let mut temporary = tempfile::NamedTempFile::new_in(folder).map_err(to_message)?;
+    let mut installer = request(&client, &format!("{prefix}.exe"), manifest.size)?.take(manifest.size + 1);
+    let size = io::copy(&mut installer, temporary.as_file_mut()).map_err(to_message)?;
+    temporary.as_file().sync_all().map_err(to_message)?;
+    if size != manifest.size || file_sha256(temporary.path()).map_err(to_message)? != manifest.sha256 {
         return Err("The downloaded installer did not pass verification.".into());
     }
-    fs::create_dir_all(folder).map_err(to_message)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(folder).map_err(to_message)?;
-    temporary.write_all(&installer).map_err(to_message)?;
-    temporary.as_file().sync_all().map_err(to_message)?;
     temporary.persist(&path).map_err(to_message)?;
     Ok(path)
+}
+
+/// The version that PACSman last tried to install by itself.
+const ATTEMPT: &str = "attempted-version";
+
+/// Finds a complete installer from an earlier session that is newer than `current` and was not tried before.
+fn waiting_installer(folder: &Path, current: &str, key: &[u8]) -> Option<(PathBuf, String)> {
+    let newest = fs::read_dir(folder).ok()?.flatten().filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        let found = name.strip_prefix("PACSman-")?.strip_suffix("-Setup.exe")?.to_owned();
+        (version(&found)? > version(current)?).then_some((entry.path(), found))
+    }).max_by_key(|(_, found)| version(found))?;
+    let (path, found) = &newest;
+    if fs::read_to_string(folder.join(ATTEMPT)).is_ok_and(|tried| tried == *found) {
+        return None;
+    }
+    let read = |extension| fs::read(path.with_extension(extension)).ok();
+    let manifest: InstallerManifest = verified(&read("json")?, &read("sig")?, key).ok()?;
+    (manifest.version == *found && file_sha256(path).ok()? == manifest.sha256).then_some(newest)
+}
+
+/// Installs an update that was downloaded earlier, and tells whether PACSman must now close for it.
+/// Each version is tried once. If that fails, PACSman opens as before and offers Relaunch.
+pub fn install_waiting(folder: &Path) -> bool {
+    if !std::env::current_exe().is_ok_and(|exe| installed(&exe)) {
+        return false;
+    }
+    let Some((installer, found)) = waiting_installer(folder, env!("CARGO_PKG_VERSION"), &PUBLIC_KEY) else { return false };
+    fs::write(folder.join(ATTEMPT), found).is_ok() && schedule_restart(folder, &installer, true).is_ok()
 }
 
 /// Download and verify the update without applying it.
@@ -218,7 +263,8 @@ pub fn stage(folder: &Path) -> Result<PathBuf, String> {
 }
 
 /// Start the helper that applies a staged update once this process exits.
-pub fn schedule_restart(folder: &Path, update: &Path) -> Result<(), String> {
+/// `visible` shows the installer's progress, for when there is no PACSman window to look at.
+pub fn schedule_restart(folder: &Path, update: &Path, visible: bool) -> Result<(), String> {
     let original = std::env::current_exe().map_err(to_message)?;
     if !update.is_file() {
         return Err("The downloaded update is missing. Update again.".into());
@@ -234,7 +280,7 @@ pub fn schedule_restart(folder: &Path, update: &Path) -> Result<(), String> {
     fs::copy(&original, staged.path()).map_err(to_message)?;
     staged.persist(&helper).map_err(to_message)?;
     Command::new(helper).arg("--pacsman-apply-update").arg(std::process::id().to_string())
-        .arg(&original).arg(update).spawn().map_err(to_message)?;
+        .arg(&original).arg(update).args(visible.then_some("--visible")).spawn().map_err(to_message)?;
     Ok(())
 }
 
@@ -275,9 +321,11 @@ pub fn run_helper() -> bool {
     let Some(pid) = arguments.next().and_then(|arg| arg.to_str()?.parse::<u32>().ok()) else { return true };
     let Some(original) = arguments.next().map(PathBuf::from) else { return true };
     let Some(update) = arguments.next().map(PathBuf::from) else { return true };
+    // The installer shows a progress bar with /P, and nothing with /S.
+    let mode = if arguments.next().as_deref() == Some(std::ffi::OsStr::new("--visible")) { "/P" } else { "/S" };
     let result = wait_for_exit(pid).and_then(|()| {
         let result = if installed(&original) {
-            Command::new(update).args(["/S", "/UPDATE", "/R"]).status().and_then(|status| {
+            Command::new(update).args([mode, "/UPDATE", "/R"]).status().and_then(|status| {
                 if status.success() { Ok(()) } else { Err(io::Error::other(format!("Installer exited with {status}."))) }
             })
         } else {
@@ -296,3 +344,40 @@ pub fn run_helper() -> bool {
 }
 
 fn to_message(error: impl std::fmt::Display) -> String { error.to_string() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::signature::KeyPair;
+
+    #[test]
+    fn installs_a_complete_newer_download_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let key = signature::Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let public = key.public_key().as_ref();
+        let add = |found: &str, content: &[u8], signed: &[u8]| {
+            let path = folder.join(format!("PACSman-{found}-Setup.exe"));
+            let manifest = format!(r#"{{"version":"{found}","sha256":"{}","size":{}}}"#, sha256(signed), signed.len());
+            fs::write(&path, content).unwrap();
+            fs::write(path.with_extension("json"), &manifest).unwrap();
+            fs::write(path.with_extension("sig"), key.sign(manifest.as_bytes())).unwrap();
+            path
+        };
+        let waiting = |key: &[u8]| waiting_installer(folder, "0.2.9", key);
+        assert_eq!(waiting(public), None);
+        add("0.2.8", b"old", b"old");
+        add("0.2.9", b"same", b"same");
+        assert_eq!(waiting(public), None);
+        let path = add("0.2.10", b"new", b"new");
+        assert_eq!(waiting(public), Some((path, "0.2.10".into())));
+        assert_eq!(waiting(&PUBLIC_KEY), None);
+        fs::write(folder.join(ATTEMPT), "0.2.10").unwrap();
+        assert_eq!(waiting(public), None);
+        // A newer version gets its own try, but not with a damaged file.
+        add("0.2.11", b"cut o", b"cut off");
+        assert_eq!(waiting(public), None);
+        let path = add("0.2.11", b"cut off", b"cut off");
+        assert_eq!(waiting(public), Some((path, "0.2.11".into())));
+    }
+}

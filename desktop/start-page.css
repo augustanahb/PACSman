@@ -13,3 +13,9 @@ html:not(.show-study-list) #app-title { display: none; }
 .show-study-list .series-footer { display: none; }
 .show-study-list #sidebar-transfers { visibility: visible; position: relative; z-index: 6; }
 .show-study-list #ris-status { visibility: visible; z-index: 6; }
+#ready-studies { position: absolute; z-index: 7; bottom: 1.2rem; left: calc(50% + var(--series-width) / 2); translate: -50%; display: grid; gap: 6px; justify-items: center; max-width: min(560px, 60%); }
+#study-list-message:not(:empty) ~ #ready-studies { bottom: 4.6rem; }
+#ready-studies p { display: flex; align-items: center; gap: 10px; max-width: 100%; margin: 0; padding: 6px 8px 6px 16px; border-radius: 20px; background: var(--tonal); color: #fff; font-size: 13px; box-shadow: 0 .3rem 1rem #0009; }
+#ready-studies span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ready-studies button { flex: none; min-height: 28px; padding: 2px 14px; }
+#ready-studies .close-button { width: 28px; padding: 0; font-size: 18px; }

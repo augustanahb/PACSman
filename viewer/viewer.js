@@ -1600,7 +1600,27 @@ function start() {
     return new Set(groups.map(items => value(items[0], "0020000D")));
   }
 
-  async function displayCachedStudies(entries, append, signal) {
+  // Whether the person went on with something else after they asked for these studies. They then stay off the screen.
+  async function movedOn(request) {
+    return Boolean(request?.requested && await window.pacsmanDesktop.movedOn?.(request.requested));
+  }
+
+  // Tells the person when studies that stayed off the screen have arrived.
+  async function announceStudies(entries, name) {
+    try {
+      for (const { study, cache } of entries) {
+        // Reading it from the end leaves out the images.
+        let state;
+        while (!(state = await json(studyUrl(study, cache) + "/progress?offset=999999999")).finished) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        if (state.error) return;
+      }
+      window.dispatchEvent(new CustomEvent("pacsman-study-ready", { detail: { entries, name } }));
+    } catch (error) { console.warn(error); }
+  }
+
+  async function displayCachedStudies(entries, append, signal, request) {
     const loaded = [];
     const imageItems = [];
     const existing = append ? studiesOnScreen() : new Set();
@@ -1626,6 +1646,11 @@ function start() {
       }
     }
     if (loaded.length) {
+      if (!append && await movedOn(request)) {
+        window.dispatchEvent(new CustomEvent("pacsman-study-ready", { detail: { entries, name: request.name } }));
+        return loaded.length;
+      }
+      if (signal.aborted) return 0;
       if (!append) {
         gridLayout = "";
 
@@ -1733,7 +1758,7 @@ function start() {
     try {
       const response = await window.pacsmanDesktop.request("/api/retrieve", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ server: details.server, temporary: true, progressive: true,
+        body: JSON.stringify({ server: details.server, temporary: true, progressive: true, viewer: window.pacsmanDesktop.viewer,
           studies: [{ study, patient: String(value(item, "00100020") || "") }] }),
       });
       if (!response.ok) throw new Error((await response.json()).error || "The PACS transfer could not be retried.");
@@ -1835,7 +1860,7 @@ function start() {
       const item = groups.find(items => value(items[0], "0020000D") === study)[0];
       const response = await window.pacsmanDesktop.request("/api/retrieve", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ server, temporary: true, studies: [{ study, patient: String(value(item, "00100020") || "") }] }),
+        body: JSON.stringify({ server, temporary: true, viewer: window.pacsmanDesktop.viewer, studies: [{ study, patient: String(value(item, "00100020") || "") }] }),
       });
       if (!response.ok) throw new Error((await response.json()).error || "The PACS transfer could not be started.");
       const events = (await response.text()).split("\n").filter(Boolean).map(line => JSON.parse(line));
@@ -1870,7 +1895,7 @@ function start() {
     if (shown || incompleteStudies.has(study)) showIncompleteStudies();
   }
 
-  async function browsePacsTransfer(entries, append, retry = false) {
+  async function browsePacsTransfer(entries, append, retry = false, request) {
     if (append && pacsTransfer) {
       // Another study is still arriving. Follow both, or the first one would stay incomplete.
       const known = new Set([...studiesOnScreen(), ...pacsTransfer.states.map(state => state.study)]);
@@ -1882,6 +1907,7 @@ function start() {
       }
       return;
     }
+    const interrupted = append ? undefined : pacsTransfer;
     const transfer = { states: [],
       order: [...new Set([...(append ? studiesOnScreen() : []), ...entries.map(entry => entry.study)])] };
     pacsTransfer = transfer;
@@ -1955,6 +1981,16 @@ function start() {
           await new Promise(resolve => setTimeout(resolve, 100));
           if (pacsTransfer !== transfer) return;
         }
+        if (additions.size && !displayed && await movedOn(request)) {
+          if (pacsTransfer !== transfer) return;
+          pacsTransfer = undefined;
+          void announceStudies(entries, request.name);
+          // The study that stays on screen can have stopped halfway. Following it again says so and offers to retry.
+          const left = interrupted?.states.filter(state => !state.finished) ?? [];
+          if (left.length) await browsePacsTransfer(left.map(({ study, cache }) => ({ study, cache })), true, true);
+          return;
+        }
+        if (pacsTransfer !== transfer) return;
         if (additions.size && !displayed) {
           gridLayout = "";
 
@@ -2090,10 +2126,14 @@ function start() {
   byId("close-ris-status").onclick = () => showRisStatus("");
   window.pacsmanDesktop?.onRisStatus?.(showRisStatus)?.catch(console.error);
 
-  window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
+  window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive, request) => {
     window.dispatchEvent(new CustomEvent("pacsman-opening-studies", { detail: entries.map(entry => entry.study) }));
     const session = append ? openingSession : ++openingSession;
-    if (!append) showUpdateNotice("");
+    if (!append) {
+      showUpdateNotice("");
+      // What was still on its way to this window is not wanted anymore.
+      window.pacsmanDesktop.stopOpening?.(entries.map(entry => entry.study)).catch(console.error);
+    }
     if (append) {
       // Let a study that is being indexed get on screen first. Closing the viewer cancels both.
       while (cachedOpen) await cachedOpen.settled;
@@ -2104,8 +2144,8 @@ function start() {
       otherStudies?.show("", []);
     }
     try {
-      if (progressive) await browsePacsTransfer(entries, append);
-      else await openCached(entries, append);
+      if (progressive) await browsePacsTransfer(entries, append, false, request);
+      else await openCached(entries, append, request);
     } catch (error) {
       imageStatus.textContent = error.message;
     }
@@ -2114,7 +2154,7 @@ function start() {
     if (session === openingSession) void updateSavedStudies(entries);
   });
 
-  async function openCached(entries, append) {
+  async function openCached(entries, append, request) {
     const controller = new AbortController();
     cachedOpen = controller;
     let settle;
@@ -2126,7 +2166,7 @@ function start() {
         pacsTransfer = undefined;
         pacsLoadingStudies.clear();
       }
-      if (!await displayCachedStudies(entries, append, controller.signal) && !append && !controller.signal.aborted) {
+      if (!await displayCachedStudies(entries, append, controller.signal, request) && !append && !controller.signal.aborted) {
         imageStatus.textContent = "No supported images in the selected studies.";
       }
     } catch (error) {
@@ -2149,6 +2189,7 @@ function start() {
     importStatus.textContent = "";
     imageStatus.textContent = "";
     updateLayoutChoice();
+    window.pacsmanDesktop?.stopOpening?.().catch(console.error);
     window.pacsmanDesktop?.closeCachedStudies?.().catch(error => {
       importStatus.textContent = error.message;
     });
@@ -6713,6 +6754,7 @@ function start() {
     }
     if (name === "downloads") void updateDownloadLocation();
     if (name === "pacs") void window.pacsSettings.show();
+    if (name === "companion") void window.companionSettings.show();
   }
 
   if (version) {
@@ -6720,6 +6762,7 @@ function start() {
     settingsSection("updates").hidden = false;
   }
   if (window.pacsSettings) settingsSection("pacs").hidden = false;
+  window.companionSettings?.available.then(available => { settingsSection("companion").hidden = !available; }).catch(console.error);
   if (window.pacsmanDesktop?.portableUpdate) {
     settingsSection("updates").hidden = false;
     byId("update-buttons").hidden = byId("full-download").hidden = false;
@@ -6733,16 +6776,18 @@ function start() {
     const updateBars = [notice, settings.querySelector('section[data-section="updates"]')].map(place => place.querySelector("progress-bar"));
     let updating = false;
     let ready = false;
+    let automatic = false;
     function setReady(value) {
       ready = value;
       check.hidden = value;
       now.textContent = noticeNow.textContent = value ? "Relaunch" : "Update now";
       byId("update-later").textContent = value ? "Later" : "Update later";
     }
-    async function applyUpdate() {
+    async function applyUpdate(quiet = false) {
       if (updating) return;
       updating = now.disabled = check.disabled = noticeActions.hidden = true;
       for (const bar of updateBars) bar.hidden = false;
+      now.hidden = false;
       status.textContent = noticeStatus.textContent = ready ? "Relaunching..." : "Downloading update...";
       try {
         if (ready) {
@@ -6752,14 +6797,15 @@ function start() {
         }
         await window.pacsmanDesktop.portableUpdate(false);
         setReady(true);
-        status.textContent = noticeStatus.textContent = "Update ready. Relaunch PACSman to finish. Open studies will close.";
+        status.textContent = noticeStatus.textContent = "Update ready. Relaunch PACSman to finish. Open studies will close."
+          + (automatic ? " Or it installs the next time you open PACSman." : "");
         notice.hidden = settings.open;
       } catch (error) {
         // The verified download is kept, so updating again after a failed relaunch is quick.
         setReady(false);
         status.textContent = noticeStatus.textContent = error.message;
-        // Report the failure even if the notice was closed during the download.
-        notice.hidden = settings.open;
+        // Report the failure even if the notice was closed during the download. One that nobody asked for can wait.
+        notice.hidden = settings.open || quiet;
       }
       updating = now.disabled = check.disabled = noticeActions.hidden = false;
       for (const bar of updateBars) bar.hidden = true;
@@ -6772,11 +6818,14 @@ function start() {
         const available = await window.pacsmanDesktop.checkUpdate();
         if (updating) return;
         if (available) {
-          noticeStatus.textContent = status.textContent = `PACSman ${available} is available.`;
+          automatic = available.automatic;
+          noticeStatus.textContent = status.textContent = `PACSman ${available.version} is available.`;
           for (const button of [settingsButton, settingsSection("updates")]) button.setAttribute("data-update-available", "");
           settingsButton.setAttribute("aria-label", "Settings, update available");
           now.hidden = false;
-          if (!manual) notice.hidden = false;
+          // An installed copy downloads the update in the background and only says when it is ready.
+          if (automatic) void applyUpdate(!manual);
+          else if (!manual) notice.hidden = false;
         } else if (manual) {
           status.textContent = "PACSman is up to date.";
         }
@@ -6786,15 +6835,18 @@ function start() {
         check.disabled = updating;
       }
     }
-    noticeNow.onclick = now.onclick = applyUpdate;
+    noticeNow.onclick = now.onclick = () => applyUpdate();
     byId("update-later").onclick = byId("update-notice-close").onclick = () => { notice.hidden = true; };
     check.onclick = () => checkForUpdate(true);
-    void checkForUpdate();
+    // The first study opens without a download beside it, and a viewer that stays open for days finds updates too.
+    setTimeout(checkForUpdate, 60 * 1000);
+    setInterval(checkForUpdate, 3 * 60 * 60 * 1000);
     byId("download-full-exe").onclick = () => window.pacsmanDesktop.portableUpdate(true).catch(showSettingsError);
   }
   const downloadLocationPath = byId("download-location-path");
   const chooseDownloadLocation = byId("choose-download-location");
   const resetDownloadLocation = byId("reset-download-location");
+  const downloadLimit = byId("download-limit");
   let downloadLocationBusy = false;
   let downloadLocationCustom = false;
 
@@ -6805,10 +6857,14 @@ function start() {
     showSettingsError();
     try {
       const location = change === undefined ? await json("/api/download-location")
+        : typeof change === "number" ? await json("/api/download-limit", { method: "POST",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ gigabytes: change }) })
         : await window.pacsmanDesktop.setDownloadLocation(change === "reset");
       if (location) {
         downloadLocationPath.textContent = location.path;
         downloadLocationCustom = location.custom;
+        if (document.activeElement !== downloadLimit) downloadLimit.value = location.limit;
+        byId("download-used").textContent = `In use now: ${(location.used / 2 ** 30).toFixed(1)} GB.`;
       }
     } catch (error) {
       showSettingsError(error);
@@ -6822,6 +6878,9 @@ function start() {
   if (window.pacsmanDesktop?.setDownloadLocation) {
     settingsSection("downloads").hidden = false;
     chooseDownloadLocation.onclick = () => updateDownloadLocation("choose");
+    downloadLimit.onchange = () => {
+      if (downloadLimit.reportValidity()) void updateDownloadLocation(downloadLimit.valueAsNumber);
+    };
     resetDownloadLocation.onclick = () => updateDownloadLocation("reset");
   }
   window.pacsmanDesktop?.defaultApp?.().then(registered => {
@@ -6883,6 +6942,7 @@ function start() {
     fillPreferences();
     showSettingsSection(settingsNav.querySelector("[aria-current]").dataset.section);
     settings.showModal();
+    if (settingsNav.querySelector("[aria-current]").dataset.section === "companion") void window.companionSettings.show();
     settingsNav.querySelector("[aria-current]").focus();
   };
   settingsNav.onclick = event => {

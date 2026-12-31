@@ -1,3 +1,9 @@
 {
-  "bundle": { "resources": { "../extension/": "extension/" } }
+  "bundle": {
+    "resources": {
+      "../build/gateway-dist/pacsman-gateway/": null,
+      "../extension/": "extension/",
+      "../dist/PACSman-Companion.exe": "companion/PACSman-Companion.exe"
+    }
+  }
 }

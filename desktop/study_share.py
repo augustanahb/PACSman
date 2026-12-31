@@ -157,14 +157,14 @@ class StudyShare:
             server.server_close()
 
     def directory(self, study):
-        known = self.directories.get(study)
-        if known and self.gateway.extended_io_path(known).is_dir():
+        known, known_id = self.directories.get(study, (None, None))
+        if known and known_id is not None and self.gateway.folder_id(known) == known_id:
             return known
         self.directories.pop(study, None)
         for directory in self.gateway.cache_study_directories(companion=True):
             # A study that is still arriving is not ready to share.
             if not directory.name.startswith("incoming-") and self.gateway.stored_study_key(directory)[0] == study:
-                self.directories[study] = directory
+                self.directories[study] = directory, self.gateway.folder_id(directory)
                 return directory
         return None
 

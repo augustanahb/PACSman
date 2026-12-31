@@ -302,6 +302,144 @@ class GatewayTests(unittest.TestCase):
             self.assertGreater(len(self.image(study, first["cache"], 21)), 512)
         self.assertEqual(list((self.folder / "session").rglob("replaced-*")), [])
 
+    def test_only_downloaded_studies_are_kept_until_space_is_needed(self):
+        folder = self.folder / "temp" / "PACSman Desktop"
+        limit = self.folder / "data" / "download-limit.json"
+        saved = lambda: {item["study"] for item in json.loads(self.call("/api/downloads"))}
+
+        def summary(study):
+            return next(path for path in folder.rglob("download-summary-v1.json") if json.loads(path.read_text())["study"] == study)
+
+        self.call("/api/downloads/delete", {"all": True})
+        studies = [f"{ROOT_UID}.{number}" for number in range(40, 44)]
+        for study in studies:
+            STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+            self.retrieve(study, temporary=False)
+        only_opened = ROOT_UID + ".44"
+        STUDIES[only_opened] = [instance(only_opened, 1, 1)]
+        for study in (only_opened, studies[0]):
+            self.retrieve(study)
+        for path in (self.folder / "session").glob("*/*"):
+            shutil.rmtree(path)  # The app does this when the studies are closed.
+        self.assertEqual(saved(), set(studies))
+        self.assertFalse(any(only_opened in path.read_text() for path in folder.rglob("download-summary-v1.json")))
+        # The downloaded ones open again without the PACS, also when the PACS no longer has them.
+        del STUDIES[studies[0]]
+        self.assertEqual(self.retrieve(studies[0])[0]["instances"], 3)
+        self.assertEqual(json.loads(self.call("/api/download-location"))["limit"], 50)
+        hour = 3600
+        for age, study in enumerate(reversed(studies), 2):
+            os.utime(summary(study), (time.time() - age * hour,) * 2)
+        kept = self.retrieve(studies[0])[0]["cache"]
+        self.image(studies[0], kept, 1)
+        self.assertLess(time.time() - summary(studies[0]).stat().st_mtime, hour)
+        # Room for two of the four: the two that were not used for the longest time go, also from disk.
+        size = json.loads(summary(studies[1]).read_text())["size"]
+        padding = summary(studies[3])
+        padding.write_text(json.dumps({**json.loads(padding.read_text()), "size": 1024 ** 3 - size}))
+        os.utime(padding, (time.time() - 2 * hour,) * 2)
+        patient = summary(studies[1]).parent
+        self.call("/api/download-limit", {"gigabytes": 1})
+        self.assertEqual(saved(), {studies[0], studies[3]})
+        self.assertFalse(patient.exists())
+        for wrong in (0, 1.5, "20", None):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.call("/api/download-limit", {"gigabytes": wrong})
+            caught.exception.close()
+        limit.unlink()
+
+    def test_added_studies_stay_as_long_as_their_main_study(self):
+        saved = lambda: {item["study"] for item in json.loads(self.call("/api/downloads"))}
+        caches = lambda: {item["study"]: item["cache"] for item in json.loads(self.call("/api/downloads"))}
+
+        def wait(expected):
+            deadline = time.monotonic() + 10
+            while saved() != expected:
+                self.assertLess(time.monotonic(), deadline, saved())
+                time.sleep(.05)
+
+        def add(study, *mains):
+            events = [json.loads(line) for line in self.call("/api/retrieve", {
+                "server": "demo", "temporary": True, "with": mains,
+                "studies": [{"study": study, "patient": "DEMO"}]}).splitlines()]
+            return next(event["cache"] for event in events if "cache" in event)
+
+        def delete(study):
+            return {item["study"] for item in json.loads(self.call("/api/downloads/delete", {
+                "study": study, "cache": caches()[study]}))["deleted"]}
+
+        def close():
+            for path in (self.folder / "session").glob("*/*"):
+                shutil.rmtree(path)
+
+        self.call("/api/downloads/delete", {"all": True})
+        main, other, prior, second, own = studies = [f"{ROOT_UID}.{number}" for number in range(60, 65)]
+        for study in studies:
+            STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+        # Both were only opened, so both go when they are closed.
+        self.retrieve(main)
+        add(prior, main)
+        time.sleep(.3)
+        self.assertEqual(saved(), set())
+        # Downloading the main study while they are open keeps both.
+        self.retrieve(main, temporary=False)
+        wait({main, prior})
+        image = next(path for path in (self.folder / "session").rglob("*.dcm") if prior in str(path))
+        self.assertEqual(image.stat().st_nlink, 2)
+        close()
+        # A study added to a study that was added, one that was also downloaded, and one with two main studies.
+        self.retrieve(other, temporary=False)
+        self.retrieve(own, temporary=False)
+        add(second, prior)
+        add(own, main)
+        wait({main, prior, other, own, second})
+        add(prior, other)
+        time.sleep(.3)
+        close()
+        self.assertEqual(delete(main), {main})
+        self.assertEqual(saved(), {prior, other, own, second})
+        # The prior is on screen when its last main study goes. It stays readable until it is closed.
+        cache = caches()[prior]
+        self.image(prior, cache, 1)
+        self.assertEqual(delete(other), {other, prior, second})
+        self.assertEqual(saved(), {own})
+        self.assertGreater(len(self.image(prior, cache, 2)), 512)
+        close()
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.image(prior, cache, 2)
+        caught.exception.close()
+        # Downloading an added study makes it stay for itself.
+        self.retrieve(main, temporary=False)
+        add(prior, main)
+        wait({own, main, prior})
+        self.retrieve(prior, temporary=False)
+        time.sleep(.3)
+        self.assertEqual(delete(main), {main})
+        self.assertEqual(saved(), {own, prior})
+        # A full disk clears an added study with its main study, and using either one counts for both.
+        self.call("/api/downloads/delete", {"all": True})
+        for study in (main, other):
+            self.retrieve(study, temporary=False)
+        add(prior, main)
+        wait({main, other, prior})
+        close()
+        folder = self.folder / "temp" / "PACSman Desktop"
+        for path in folder.rglob("download-summary-v1.json"):
+            item = json.loads(path.read_text())
+            hours = {main: 9, prior: 2, other: 5}.get(item["study"])
+            if hours:
+                path.write_text(json.dumps({**item, "size": 2 ** 29}))
+                os.utime(path, (time.time() - hours * 3600,) * 2)
+        self.call("/api/download-limit", {"gigabytes": 1})
+        self.assertEqual(saved(), {main, prior})
+        for path in folder.rglob("download-summary-v1.json"):
+            item = json.loads(path.read_text())
+            path.write_text(json.dumps({**item, "size": 2 ** 30}))
+            os.utime(path, (time.time() - 5 * 3600,) * 2)
+        self.call("/api/download-limit", {"gigabytes": 1})
+        self.assertEqual(saved(), set())
+        (self.folder / "data" / "download-limit.json").unlink()
+
     def test_progressive_open_serves_every_image(self):
         study = ROOT_UID + ".8"
         STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
@@ -399,6 +537,73 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(request("GET", path, headers)[0], 403, headers)
         # Anything that changes data still needs the header, which other pages cannot send.
         self.assertEqual(request("POST", "/api/retrieve", {"Accept": accept + TOKEN}, "{}")[0], 403)
+
+    def open_study(self, study, **options):
+        """Open a study as a viewer does. Return its events, once it has ended."""
+        output = self.call("/api/retrieve", {"server": "demo", "temporary": True, "progressive": True,
+                                             "studies": [{"study": study, "patient": "DEMO"}], **options})
+        return [json.loads(line) for line in output.splitlines()]
+
+    def test_the_newest_study_stops_the_one_it_replaces(self):
+        given_up, other_window, wanted = ROOT_UID + ".81", ROOT_UID + ".82", ROOT_UID + ".83"
+        for study, delay in ((given_up, .5), (other_window, .02), (wanted, 0)):
+            STUDIES[study] = [instance(study, 1, n) for n in range(1, 61)]
+            SLOW[study] = delay
+        with ThreadPoolExecutor() as pool:
+            first = pool.submit(self.open_study, given_up, viewer="viewer-1", replace=True)
+            separate = pool.submit(self.open_study, other_window, viewer="")
+            time.sleep(1)
+            started = time.monotonic()
+            events = self.open_study(wanted, viewer="viewer-1", replace=True)
+            self.assertLess(time.monotonic() - started, 15)  # The one given up on takes 30 seconds.
+            self.assertEqual([event["instances"] for event in events if "instances" in event], [60])
+            self.assertTrue(any(event.get("stopped") for event in first.result(timeout=2)))
+            self.assertIn(60, [event.get("instances") for event in separate.result()])
+        # It can be opened again, and the same study is not stopped by asking for it twice.
+        SLOW[given_up] = .01
+        with ThreadPoolExecutor() as pool:
+            twice = [pool.submit(self.open_study, given_up, viewer="viewer-1", replace=True) for _ in range(2)]
+            for task in twice:
+                self.assertIn(60, [event.get("instances") for event in task.result()])
+
+    def test_a_viewer_can_stop_what_is_on_its_way(self):
+        study = ROOT_UID + ".84"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 61)]
+        SLOW[study] = .1
+        with ThreadPoolExecutor() as pool:
+            opening = pool.submit(self.open_study, study, viewer="viewer-3")
+            time.sleep(.5)
+            self.call("/api/retrieve/stop", {"viewer": "viewer-3", "studies": [study]})
+            self.call("/api/retrieve/stop", {"viewer": "viewer-4", "studies": []})
+            time.sleep(.5)
+            self.assertFalse(opening.done())
+            self.call("/api/retrieve/stop", {"viewer": "viewer-3", "studies": []})
+            self.assertTrue(any(event.get("stopped") for event in opening.result(timeout=2)))
+        # The images it had received stay readable, until it is opened again.
+        SLOW[study] = 0
+        self.assertIn(60, [event.get("instances") for event in self.open_study(study, viewer="viewer-3")])
+
+    def test_a_download_gives_way_to_a_study_being_opened(self):
+        background, wanted = ROOT_UID + ".85", ROOT_UID + ".86"
+        for study, count in ((background, 100), (wanted, 40)):
+            STUDIES[study] = [instance(study, 1, n) for n in range(1, count + 1)]
+            SLOW[study] = .05
+        job = lambda: next(job for job in json.loads(self.call("/api/download-jobs")) if job["study"] == background)
+        self.call("/api/download-jobs", {"server": "demo", "studies": [{"study": background, "patient": "DEMO"}]})
+        while not job()["completed"]:
+            time.sleep(.05)
+        with ThreadPoolExecutor() as pool:
+            opening = pool.submit(self.open_study, wanted, viewer="viewer-1", replace=True)
+            time.sleep(.5)
+            before = job()["completed"]
+            time.sleep(1)
+            self.assertLessEqual(job()["completed"] - before, 2)
+            self.assertIn(40, [event.get("instances") for event in opening.result()])
+        for _ in range(150):
+            if job()["state"] != "running":
+                break
+            time.sleep(.1)
+        self.assertEqual((job()["state"], job()["completed"]), ("finished", 100))
 
     def test_transfer_errors_are_logged_without_patient_details(self):
         study = ROOT_UID + ".11"

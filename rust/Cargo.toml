@@ -1,6 +1,6 @@
 [package]
 name = "pacsman-rust"
-version = "0.2.112"
+version = "0.2.113"
 edition = "2024"
 default-run = "pacsman-rust"
 
@@ -35,4 +35,4 @@ flate2 = "1"
 tar = "0.4"
 ring = "0.17"
 windows-registry = "0.6"
-windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

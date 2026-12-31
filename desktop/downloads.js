@@ -9,6 +9,7 @@ if (companion) {
   byId("downloads-study-menu").querySelector('[data-action="delete"]').hidden = true;
 }
 let busy = false;
+let openingRun = 0; // The newest study being opened, while busy with only that.
 let all = [];
 let shared = { configured: false, studies: [], error: null };
 let revision = 0;
@@ -35,7 +36,7 @@ const table = createStudyTable(byId("downloads"), studyColumns(true), {
 });
 
 function updateActions(selected = table.selection()) {
-  for (const id of ["open", "open-more", "export", "delete"]) byId(id).disabled = busy || !selected.length;
+  for (const id of ["open", "open-more", "export", "delete"]) byId(id).disabled = (busy && !(openingRun && id.startsWith("open"))) || !selected.length;
   byId("delete-more").disabled = busy || !all.length;
   byId("refresh").disabled = busy;
 }
@@ -66,7 +67,7 @@ function worklistStatus(items) {
   const remote = items.filter(item => item.shared).length;
   const count = items.length + (items.length === 1 ? " cached study" : " cached studies");
   const text = !items.length ? (shared.configured ? "No cached studies yet." : "No cached studies. To list the studies of a cache PC, " +
-      "set it up in Settings > PACS connection. Or run PACSman Companion on this PC.")
+      "set it up in Settings > PACS connection. Or turn on background downloads in Settings > Companion.")
     : remote === items.length ? count + " on the cache PC" : count + (remote ? ` · ${remote} on the cache PC` : "");
   return shared.error ? (items.length ? count + " · " : "") + shared.error : text;
 }
@@ -93,12 +94,13 @@ async function refresh(message, preserveStatus = false, retry = false) {
 
 // Copies studies from the cache PC, and anything missing from the PACS. Returns the studies that can be opened.
 // With onPreview, they open while they arrive.
-async function fetchShared(selected, onPreview) {
+async function fetchShared(selected, onPreview, target) {
   const wanted = selected.filter(entry => entry.shared);
   if (!wanted.length) return { ready: selected, errors: [] };
   const response = await (window.pacsmanDesktop?.request || fetch)("/api/retrieve", {
     method: "POST", headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
     body: JSON.stringify({ temporary: true, progressive: Boolean(onPreview),
+      ...(target && { viewer: target === "new" ? "" : window.pacsmanDesktop.viewer, replace: target === "parent" }),
       studies: wanted.map(entry => ({ study: entry.study, patient: String(studyField(entry, "00100020")) })) }),
   });
   if (!response.ok) throw Error((await response.json()).error || "The studies could not be copied.");
@@ -118,13 +120,12 @@ async function fetchShared(selected, onPreview) {
       const event = JSON.parse(line);
       if (event.finished) finished = true;
       if (event.preview && onPreview) {
-        await onPreview(event.preview);
-        previewed = true;
+        previewed = await onPreview(event.preview) !== false || previewed;
       }
       if (event.phase === "downloading") source = event.source === "cache" ? "Copying from the cache PC" : "Downloading from the PACS";
       if (Number.isInteger(event.received_instances)) status.textContent = `${source} · ${event.received_instances} images received`;
       if (event.warning) window.alert(event.warning);
-      if (event.error) errors.push(event.error);
+      if (event.error && !event.stopped) errors.push(event.error); // Another study was opened instead of a stopped one.
       else if (Number.isInteger(event.instances)) caches.set(wanted[event.index].study, event.cache);
     }
   }
@@ -135,33 +136,45 @@ async function fetchShared(selected, onPreview) {
 }
 
 async function openStudies(selected, target = "parent") {
-  if (busy || !selected.length) return;
+  // Another study can be chosen while one is still on its way.
+  if ((busy && !openingRun) || !selected.length) return;
   busy = true;
+  const requested = Date.now();
+  const run = openingRun = Math.max(requested, openingRun + 1);
+  const newest = () => run === openingRun;
+  const done = () => { if (newest()) { busy = false; openingRun = 0; updateActions(); } };
   updateActions();
+  const name = selected.length > 1 ? selected.length + " studies"
+    : ["patient", "description"].map(id => studyColumns().find(([column]) => column === id)[2](selected[0])).filter(Boolean).join(" · ") || "The study";
+  if (target === "parent") window.pacsmanDesktop.browsed(requested).catch(console.error);
   if (selected.some(entry => entry.shared)) {
     status.textContent = "Contacting the cache PC…";
     try {
       const alone = selected.every(entry => entry.shared);
       const { ready, errors, previewed } = await fetchShared(selected, alone && window.pacsmanDesktop.progressivePacs
-        ? preview => window.pacsmanDesktop.openCachedStudies(preview, target, true) : undefined);
+        ? preview => window.pacsmanDesktop.openCachedStudies(preview, target, true, { requested, name }) : undefined, target);
+      if (!newest() && target === "parent") return;
       selected = previewed ? [] : ready;
       status.textContent = errors.length ? errors.join(" ") : worklistStatus(all);
       if (errors.length && !previewed) window.alert(errors.join("\n"));
     } catch (error) {
-      status.textContent = error.message;
+      if (newest()) status.textContent = error.message;
       selected = [];
     }
     if (!selected.length) {
-      busy = false;
-      updateActions();
+      done();
       return;
     }
   }
   // The viewer asks the PACS for newer images once the saved ones are on screen.
   status.textContent = selected.length === 1 ? "Opening study…" : `Opening ${selected.length} studies…`;
-  try { await window.pacsmanDesktop.openCachedStudies(selected, target); }
+  try {
+    if (await window.pacsmanDesktop.openCachedStudies(selected, target, false, { requested, name }) === false) {
+      status.textContent = worklistStatus(all);
+    }
+  }
   catch (error) { status.textContent = error.message; }
-  finally { busy = false; updateActions(); }
+  finally { done(); }
 }
 
 async function openStudyFolder(entry) {

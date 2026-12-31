@@ -27,6 +27,54 @@
   title.innerHTML = '<img src="/desktop/icons/pacsman.png" width="20" height="20" alt="">PACSman';
   document.querySelector("header").append(title);
 
+  // A study that arrived after the person moved on does not open by itself. It is offered here for a while.
+  const readyStudies = document.createElement("div");
+  readyStudies.id = "ready-studies";
+  readyStudies.setAttribute("role", "status");
+  document.querySelector("main").append(readyStudies);
+  desktop.onStudyReady(offer).catch(console.error);
+  window.addEventListener("pacsman-study-ready", event => offer(event.detail));
+
+  function offer({ entries, name }) {
+    if (entries.every(entry => studiesOnScreen().has(entry.study))) return;
+    for (const row of [...readyStudies.children]) if (row.studies.some(study => entries.some(entry => entry.study === study))) row.remove();
+    const row = document.createElement("p");
+    const text = document.createElement("span");
+    const open = document.createElement("button");
+    const close = document.createElement("button");
+    text.textContent = (name || "The study") + (entries.length > 1 ? " are ready" : " is ready");
+    open.type = close.type = "button";
+    open.textContent = "Open";
+    close.textContent = "×";
+    close.className = "close-button";
+    close.setAttribute("aria-label", "Close message");
+    row.studies = entries.map(entry => entry.study);
+    open.onclick = () => {
+      row.remove();
+      desktop.openCachedStudies(entries, "parent").catch(error => { byId("image-status").textContent = String(error); });
+    };
+    close.onclick = () => row.remove();
+    row.append(text, open, close);
+    readyStudies.append(row);
+    while (readyStudies.children.length > 3) readyStudies.firstChild.remove();
+    setTimeout(() => row.remove(), 15000);
+  }
+
+  const browsed = (at, changed) => desktop.browsed(at, changed).catch(console.error);
+  // Working on the study on screen. The first second after asking for another one does not count.
+  let lastViewing = 0;
+  for (const area of [document.querySelector(".viewer"), seriesList]) {
+    for (const type of ["wheel", "pointerdown"]) {
+      area.addEventListener(type, () => {
+        const now = Date.now();
+        if (now - lastViewing < 1000 || !noStudy.hidden) return;
+        lastViewing = now;
+        browsed(now - 1000);
+      }, { capture: true, passive: true });
+    }
+  }
+  byId("close-study").addEventListener("click", () => browsed(Date.now(), true));
+
   const studiesOnScreen = () => new Set([...seriesList.querySelectorAll("[data-study]")].map(heading => heading.dataset.study));
   const refresh = () => frame?.contentWindow.dispatchEvent(new frame.contentWindow.Event("pacs-search-refresh"));
   const isShown = () => root.classList.contains("show-study-list");
@@ -38,7 +86,7 @@
     drag(type, dataTransfer) {
       window.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
     },
-    leave() { if (overStudy) show(false); },
+    leave() { if (overStudy) { browsed(); show(false); } },
   });
 
   function createFrame() {
@@ -73,7 +121,7 @@
   }
 
   button.onclick = () => {
-    if (noStudy.hidden) show(!overStudy);
+    if (noStudy.hidden) { browsed(); show(!overStudy); }
     else { waiting = false; if (isShown()) refresh(); else update(); }
   };
 
@@ -84,6 +132,8 @@
     if (overStudy && [...studiesOnScreen()].some(study => !expected.has(study))) show(false);
   }).observe(seriesList, { childList: true });
   window.addEventListener("pacsman-opening-studies", event => {
+    if (!event.detail.length) browsed(Date.now(), true); // Files from this PC.
+    for (const row of [...readyStudies.children]) if (row.studies.some(study => event.detail.includes(study))) row.remove();
     const open = studiesOnScreen();
     if (overStudy && event.detail.every(study => open.has(study))) show(false);
   });
@@ -100,7 +150,7 @@
   // The viewer's shortcuts must not change a study that cannot be seen.
   window.addEventListener("keydown", event => {
     if (!isShown() || event.target.closest?.("dialog, input, select")) return;
-    if (event.key === "Escape" && overStudy && !event.target.closest?.(".menu[open]")) show(false);
+    if (event.key === "Escape" && overStudy && !event.target.closest?.(".menu[open]")) { browsed(); show(false); }
     else if (["Escape", "Enter", " ", "Tab"].includes(event.key) || event.key.startsWith("Arrow") || event.ctrlKey || event.altKey) return;
     event.stopImmediatePropagation();
   }, true);

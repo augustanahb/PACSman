@@ -8,7 +8,7 @@ const files = [
   "desktop/icons/pacsman.png",
   "desktop/downloads.css", "desktop/downloads.js", "desktop/search.css", "desktop/study-table.css",
   "desktop/export-dialog.js", "desktop/export-dialog.css", "desktop/search.js", "desktop/study-table.js", "desktop/pacs-settings.js",
-  "desktop/other-studies.js", "desktop/start-page.js", "desktop/start-page.css",
+  "desktop/other-studies.js", "desktop/companion-settings.js", "desktop/start-page.js", "desktop/start-page.css",
 ];
 await rm(output, { recursive: true, force: true });
 await mkdir(new URL("./desktop/icons/", output), { recursive: true });
@@ -20,7 +20,7 @@ await Promise.all(["viewer/", "vendor/", "images/", "References/"].map(folder =>
 for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html"]) {
   const html = await readFile(new URL(page, root), "utf8");
   const titlebar = page === "index.html"
-    ? `\n<meta name="pacsman-version" content="${version}">\n<link rel="stylesheet" href="./windows-titlebar.css">\n<link rel="stylesheet" href="./desktop/export-dialog.css">\n<link rel="stylesheet" href="./desktop/start-page.css">\n<script defer src="./desktop/study-table.js"></script>\n<script defer src="./desktop/pacs-settings.js"></script>\n<script defer src="./desktop/export-dialog.js"></script>\n<script defer src="./desktop/other-studies.js"></script>\n<script defer src="./windows-titlebar.js"></script>\n<script defer src="./desktop/start-page.js"></script>`
+    ? `\n<meta name="pacsman-version" content="${version}">\n<link rel="stylesheet" href="./windows-titlebar.css">\n<link rel="stylesheet" href="./desktop/export-dialog.css">\n<link rel="stylesheet" href="./desktop/start-page.css">\n<script defer src="./desktop/study-table.js"></script>\n<script defer src="./desktop/pacs-settings.js"></script>\n<script defer src="./desktop/companion-settings.js"></script>\n<script defer src="./desktop/export-dialog.js"></script>\n<script defer src="./desktop/other-studies.js"></script>\n<script defer src="./windows-titlebar.js"></script>\n<script defer src="./desktop/start-page.js"></script>`
     : "";
   let desktopHtml = html.replace("</title>", '</title>\n<script defer src="/desktop-bridge.js"></script>' + titlebar);
   if (page === "index.html") {

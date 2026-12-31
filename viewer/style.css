@@ -531,6 +531,9 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .settings-row input[type="checkbox"]:checked { border-color: var(--active-tool); background: var(--active-tool); }
 .settings-row input[type="checkbox"]:checked::before { top: 1px; left: 19px; width: 20px; height: 20px; background: #fff; }
 .settings-row input[type="checkbox"]:checked::after { content: ""; position: absolute; top: 6px; left: 26px; width: 4px; height: 7px; border: solid var(--active-tool); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.settings-row input:is([type="number"], :not([type])) { flex: none; width: 110px; min-height: 32px; }
+.settings-row > output { color: var(--muted); }
+#companion-status-row:has(#companion-status:empty) { display: none; }
 .settings-buttons { display: flex; flex: none; gap: 6px; }
 :is(.settings-row, .settings-buttons) > :is(button, select) { min-height: 32px; padding: 3px 14px; background: var(--raised); }
 .settings-row > button { flex: none; }

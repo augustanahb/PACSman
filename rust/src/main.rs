@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accession;
+mod companion;
 mod files;
 mod gateway;
 mod handoff;
@@ -25,6 +26,21 @@ struct OpenStudies(Mutex<HashMap<String, Vec<Study>>>);
 
 #[derive(Default)]
 struct TransferViewers(Mutex<HashMap<String, String>>);
+
+/// What the person did last in each viewer, so that a study that arrives late does not take over from it.
+/// Times are milliseconds from the pages' own clock.
+#[derive(Default)]
+struct Browsing {
+    /// They looked at something else, or asked for another study.
+    browsed: f64,
+    /// Another study came on screen, or the viewer was closed.
+    changed: f64,
+    /// Studies that arrived late. They are kept when the viewer closes a study, until they are opened.
+    ready: Vec<Study>,
+}
+
+#[derive(Default)]
+struct ViewerBrowsing(Mutex<HashMap<String, Browsing>>);
 
 fn window_builder<'a>(app: &'a AppHandle, label: &str, page: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()));
@@ -334,11 +350,65 @@ fn pacs_transfer_progress(window: WebviewWindow, app: AppHandle, progress: Trans
 }
 
 #[tauri::command]
-async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, target: String, progressive: Option<bool>) -> Result<(), String> {
+fn pacs_browsed(window: WebviewWindow, app: AppHandle, at: f64, changed: bool) -> Result<(), String> {
+    let owner = if viewer_label(window.label()) { window.label() } else { owner_label(&window)? };
+    let browsing = app.state::<ViewerBrowsing>();
+    let mut browsing = browsing.0.lock().map_err(message)?;
+    let viewer = browsing.entry(owner.into()).or_default();
+    viewer.browsed = viewer.browsed.max(at);
+    if changed {
+        viewer.changed = viewer.changed.max(at);
+    }
+    Ok(())
+}
+
+/// Whether the person looked at something else after they asked for a study at `requested`.
+#[tauri::command]
+fn pacs_moved_on(window: WebviewWindow, app: AppHandle, requested: f64) -> Result<bool, String> {
+    let browsing = app.state::<ViewerBrowsing>();
+    let browsing = browsing.0.lock().map_err(message)?;
+    Ok(browsing.get(window.label()).is_some_and(|viewer| requested < viewer.browsed.max(viewer.changed)))
+}
+
+/// Returns false, and opens nothing, if the person moved on after they asked for these studies at `requested`.
+/// If they have a `name` and are not still arriving, the viewer then says that they are ready.
+#[tauri::command]
+async fn pacs_open_studies(
+    window: WebviewWindow, app: AppHandle, entries: Vec<Study>, target: String, progressive: Option<bool>,
+    requested: Option<f64>, name: Option<String>,
+) -> Result<bool, String> {
     let from_viewer = viewer_label(window.label());
     let owner = if from_viewer { window.label() } else { owner_label(&window)? };
     validate_entries(&entries)?;
     let progressive = progressive.unwrap_or(false);
+    if let Some(requested) = requested.filter(|_| target != "update") {
+        let browsing = app.state::<ViewerBrowsing>();
+        let mut browsing = browsing.0.lock().map_err(message)?;
+        let viewer = browsing.entry(owner.into()).or_default();
+        // Adding a study replaces nothing, so it only waits for the same study to still be on screen.
+        let moved = if target == "add" { viewer.changed } else { viewer.browsed.max(viewer.changed) };
+        if requested < moved {
+            if let Some(name) = name.as_ref().filter(|name| !progressive && name.len() <= 1024) {
+                let studies = app.state::<OpenStudies>();
+                let mut studies = studies.0.lock().map_err(message)?;
+                let open = studies.entry(owner.into()).or_default();
+                for entry in &entries {
+                    if !open.contains(entry) {
+                        open.push(entry.clone());
+                    }
+                    if !viewer.ready.contains(entry) {
+                        viewer.ready.push(entry.clone());
+                    }
+                }
+                app.emit_to(owner, "pacsman-study-ready", json!({ "entries": entries, "name": name })).map_err(message)?;
+            }
+            return Ok(false);
+        }
+        if target == "parent" {
+            viewer.changed = requested;
+        }
+        viewer.ready.retain(|entry| !entries.contains(entry));
+    }
     let destination = match target.as_str() {
         // A newer copy of a study that this viewer already shows. It is only kept until the viewer closes it.
         "update" if from_viewer => {
@@ -350,7 +420,7 @@ async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<S
                     open.push(entry);
                 }
             }
-            return Ok(());
+            return Ok(true);
         }
         "new" => {
             let label = format!("viewer-{}", NEXT_VIEWER.fetch_add(1, Ordering::Relaxed));
@@ -380,7 +450,9 @@ async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<S
         }
     }
     if target != "new" {
-        app.emit_to(destination.label(), "pacsman-cached-studies", json!({ "entries": entries, "append": target == "add", "progressive": progressive })).map_err(message)?;
+        app.emit_to(destination.label(), "pacsman-cached-studies", json!({
+            "entries": entries, "append": target == "add", "progressive": progressive, "requested": requested, "name": name,
+        })).map_err(message)?;
     }
     if target != "new" {
         app.state::<TransferViewers>().0.lock().map_err(message)?.remove(window.label());
@@ -393,13 +465,17 @@ async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<S
         close_tool(&window);
     }
     destination.show().map_err(message)?;
-    destination.set_focus().map_err(message)
+    destination.set_focus().map_err(message)?;
+    Ok(true)
 }
 
-fn release_viewer_studies(app: &AppHandle, label: &str) -> Result<(), String> {
+fn release_viewer_studies(app: &AppHandle, label: &str, keep: Vec<Study>) -> Result<(), String> {
     let studies = app.state::<OpenStudies>();
     let mut studies = studies.0.lock().map_err(message)?;
     let Some(closed) = studies.remove(label) else { return Ok(()) };
+    if !keep.is_empty() {
+        studies.insert(label.into(), keep);
+    }
     let unused: Vec<_> = closed.into_iter()
         .filter(|entry| !studies.values().any(|other| other.contains(entry))).collect();
     app.state::<GatewayState>().release_studies(&unused)
@@ -411,12 +487,14 @@ async fn pacs_close_studies(window: WebviewWindow, app: AppHandle) -> Result<(),
         return Err("Unknown PACSman viewer.".into());
     }
     let label = window.label().to_owned();
-    tauri::async_runtime::spawn_blocking(move || release_viewer_studies(&app, &label))
+    let ready = app.state::<ViewerBrowsing>().0.lock().map_err(message)?
+        .get(&label).map(|viewer| viewer.ready.clone()).unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || release_viewer_studies(&app, &label, ready))
         .await.map_err(message)?
 }
 
-#[tauri::command]
-async fn pacs_set_download_location(window: WebviewWindow, app: AppHandle, reset: bool) -> Result<Option<Value>, String> {
+/// Saves a folder that the person chose here, not one that a page names. `None` means the dialog was closed.
+async fn save_folder(window: WebviewWindow, app: AppHandle, reset: bool, title: &str, path: &'static str) -> Result<Option<Value>, String> {
     if !viewer_label(window.label()) {
         return Err("Unknown PACSman viewer.".into());
     }
@@ -424,15 +502,15 @@ async fn pacs_set_download_location(window: WebviewWindow, app: AppHandle, reset
         None
     } else {
         let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
-            .set_title("Choose a PACSman download folder").pick_folder().await else {
+            .set_title(title).pick_folder().await else {
             return Ok(None);
         };
         Some(folder.path().to_path_buf())
     };
     tauri::async_runtime::spawn_blocking(move || {
         let (connection, token) = app.state::<GatewayState>().export_credentials(&app)?;
-        let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(15)).build().map_err(message)?;
-        let response = client.post(format!("{}/api/download-location", connection.origin))
+        let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(60)).build().map_err(message)?;
+        let response = client.post(format!("{}{path}", connection.origin))
             .header("Origin", connection.origin.as_str())
             .header("X-PACSman-Session", connection.token.as_str())
             .header("X-PACSman-Export", token)
@@ -441,9 +519,19 @@ async fn pacs_set_download_location(window: WebviewWindow, app: AppHandle, reset
         let status = response.status();
         let data: Value = response.json().map_err(message)?;
         if status.is_success() { Ok(Some(data)) } else {
-            Err(data["error"].as_str().unwrap_or("Could not change the download folder.").into())
+            Err(data["error"].as_str().unwrap_or("Could not change the folder.").into())
         }
     }).await.map_err(message)?
+}
+
+#[tauri::command]
+async fn pacs_set_download_location(window: WebviewWindow, app: AppHandle, reset: bool) -> Result<Option<Value>, String> {
+    save_folder(window, app, reset, "Choose a PACSman download folder", "/api/download-location").await
+}
+
+#[tauri::command]
+async fn pacs_set_companion_folder(window: WebviewWindow, app: AppHandle, reset: bool) -> Result<Option<Value>, String> {
+    save_folder(window, app, reset, "Choose where to keep background downloads", "/api/companion/folder").await
 }
 
 #[tauri::command]
@@ -497,12 +585,17 @@ async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>,
 }
 
 #[tauri::command]
-async fn pacs_check_update(window: WebviewWindow) -> Result<Option<String>, String> {
+async fn pacs_check_update(window: WebviewWindow) -> Result<Option<Value>, String> {
     if window.label() != "viewer-1" {
         return Ok(None);
     }
     #[cfg(windows)]
-    return tauri::async_runtime::spawn_blocking(updates::available_version).await.map_err(message)?;
+    return tauri::async_runtime::spawn_blocking(|| {
+        let version = updates::available_version()?;
+        let installed = updates::installed(&std::env::current_exe().map_err(message)?);
+        // Only an installed copy gets its updates in the background.
+        Ok(version.map(|version| json!({ "version": version, "automatic": installed })))
+    }).await.map_err(message)?;
     #[cfg(not(windows))]
     Ok(None)
 }
@@ -555,7 +648,7 @@ async fn pacs_relaunch_update(window: WebviewWindow, app: AppHandle) -> Result<(
         };
         // Taking the update means a second click cannot start a second helper.
         let update = ready.take().ok_or("Download the update first.")?;
-        updates::schedule_restart(&updates_folder(&app)?, &update)?;
+        updates::schedule_restart(&updates_folder(&app)?, &update, false)?;
         if let Some(viewer) = app.get_webview_window("viewer-1") {
             remember_viewer_position(&viewer, true);
         }
@@ -588,10 +681,11 @@ fn main() {
         .manage(PendingStudies::default())
         .manage(OpenStudies::default())
         .manage(TransferViewers::default())
+        .manage(ViewerBrowsing::default())
         .manage(LastViewerPosition::default())
         .manage(handoff::Handoffs::default())
         .manage(files::OpenedFiles::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, handoff::pacs_ris_extension, handoff::pacs_take_handoff, handoff::pacs_handoff_status, files::pacs_take_files, files::pacs_files_beside, files::pacs_read_file, files::pacs_default_app, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_check_update, pacs_portable_update, pacs_relaunch_update, viewer_hardware, pacs_transfer_progress])
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, handoff::pacs_ris_extension, handoff::pacs_take_handoff, handoff::pacs_handoff_status, files::pacs_take_files, files::pacs_files_beside, files::pacs_read_file, files::pacs_default_app, pacs_browsed, pacs_moved_on, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_set_companion_folder, companion::pacs_companion_service, pacs_check_update, pacs_portable_update, pacs_relaunch_update, viewer_hardware, pacs_transfer_progress])
         .on_window_event(|window, event| {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }) && let Some(viewer) = window.app_handle().get_webview_window("viewer-1") {
                 remember_viewer_position(&viewer, matches!(event, WindowEvent::CloseRequested { .. }));
@@ -609,19 +703,26 @@ fn main() {
                 let label = window.label().to_owned();
                 handoff::viewer_closed(&app, &label);
                 files::viewer_closed(&app, &label);
+                if let Ok(mut browsing) = app.state::<ViewerBrowsing>().0.lock() {
+                    browsing.remove(&label);
+                }
                 for tool in PACS_TOOLS {
                     if let Some(child) = app.get_webview_window(&format!("{tool}-{label}")) {
                         let _ = child.destroy();
                     }
                 }
-                tauri::async_runtime::spawn_blocking(move || release_viewer_studies(&app, &label));
+                tauri::async_runtime::spawn_blocking(move || release_viewer_studies(&app, &label, Vec::new()));
             }
         })
         .setup(|app| {
             gateway::remove_stale_study_caches();
             #[cfg(windows)]
-            if let Ok(local) = app.path().app_local_data_dir() && let Some(parent) = local.parent() {
-                updates::remove_old_downloads(&parent.join("PACSman").join("Updates"));
+            if let Ok(folder) = updates_folder(app.handle()) {
+                updates::remove_old_downloads(&folder);
+                // A study or file that is waiting to be opened comes first. The update then waits for the next start.
+                if std::env::args_os().len() == 1 && updates::install_waiting(&folder) {
+                    std::process::exit(0);
+                }
             }
             viewer(app.handle(), "viewer-1", true)?;
             let arguments: Vec<_> = std::env::args_os().skip(1)

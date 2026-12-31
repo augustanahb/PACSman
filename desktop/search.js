@@ -40,8 +40,11 @@ async function json(url, options) {
 
 let pacsTransferTimer;
 let lastTransferReport = 0;
-let retrievalRunning = false;
+// What is being retrieved, and what waits for that: the action, the studies, and when they were asked for.
+const retrievals = [];
 const queuedTransfers = [];
+// Studies on their way to this viewer stop when another one replaces them. These go on beside it.
+const separate = task => ["new", "export", "download"].includes(task.action);
 
 function pacsTransfer(message, details, dismiss = false, progress = {}) {
   clearTimeout(pacsTransferTimer);
@@ -83,6 +86,7 @@ const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), action => {
   } else if (action === "patient") {
     const [study] = searchResults.selection();
     if (!study?.patient) return;
+    browsed();
     for (const input of listFilters) input.value = "";
     byId("worklist-patient").value = "id:" + study.patient;
     searchAllDates();
@@ -132,6 +136,15 @@ const searchResults = createStudyTable(studies, studyColumns(), {
 
 // The boxes under the column names narrow the studies that are already listed.
 const listFilters = [...studies.querySelectorAll(".study-filters input")];
+// Looking for another study means that one still on its way must not open by itself.
+function browsed(at) { window.pacsmanDesktop?.browsed?.(at).catch(console.error); }
+for (const area of [byId("search"), studies.tHead]) {
+  for (const type of ["pointerdown", "keydown"]) area.addEventListener(type, () => browsed());
+}
+studies.tBodies[0].addEventListener("click", () => {
+  const waiting = [...retrievals, ...queuedTransfers].findLast(task => task.action === "open");
+  if (waiting && !searchResults.selection().some(entry => waiting.selected.some(({ study }) => study === entry.study))) browsed();
+});
 let showCount = () => {};
 for (const input of listFilters) {
   input.addEventListener("input", () => showCount());
@@ -141,7 +154,15 @@ const refreshShown = () => { if (!document.hidden && !window.frameElement?.inert
 window.addEventListener("focus", refreshShown);
 setInterval(refreshShown, 15000);
 
+let searching = false;
 function setBusy(busy) {
+  searching = busy;
+  showBusy();
+}
+
+function showBusy() {
+  // The list can be searched while a study is on its way to a viewer.
+  const busy = searching || retrievals.some(({ action }) => ["export", "download"].includes(action));
   searchButton.disabled = busy || Boolean(searchButton.dataset.noServers);
   studies.setAttribute("aria-busy", String(busy));
   if (busy) searchStudyMenu.hide();
@@ -342,7 +363,12 @@ async function openFromRis() {
   const handoff = await window.pacsmanDesktop?.takeHandoff?.();
   if (!handoff) return;
   const { accession } = handoff;
+  const requested = Date.now();
+  browsed(requested);
   if (accession && risHandoff?.running && risHandoff.accession === accession) {
+    risHandoff.requested = requested;
+    const task = [...retrievals, ...queuedTransfers].find(task => task.selected[0] === risHandoff.study);
+    if (task) task.requested = requested;
     // The same study was clicked twice. Return to it if it is already on screen.
     if (risHandoff.preview) {
       await window.pacsmanDesktop.openCachedStudies(risHandoff.preview, "parent", true);
@@ -351,6 +377,7 @@ async function openFromRis() {
     return;
   }
   risHandoff = handoff;
+  handoff.requested = requested;
   const run = ++searchRun;
   const current = () => run === searchRun;
   // The newest study link replaces any study still waiting to open in the same viewer.
@@ -379,13 +406,12 @@ async function openFromRis() {
     handoff.searching = false;
     if (current()) {
       showNote("");
-      setBusy(retrievalRunning);
+      setBusy(false);
     }
   }
   if (study && current()) {
     handoff.study = study;
-    if (retrievalRunning) showRisMessage(`Accession number ${accession} opens when the current transfer finishes.`);
-    await retrieveSelected("open", [study]);
+    await retrieveSelected("open", [study], {}, handoff.requested);
   }
   handoff.running = false;
 }
@@ -417,17 +443,37 @@ async function queueManagedDownload(selected) {
   } catch (error) { status.textContent = error.message; }
 }
 
-async function retrieveSelected(action, selected = searchResults.selection(), exportOptions = {}) {
+async function retrieveSelected(action, selected = searchResults.selection(), exportOptions = {}, requested = Date.now()) {
   if (!selected.length) return;
+  if (action === "open") {
+    browsed(requested); // An earlier study that is still on its way does not open anymore.
+    const same = task => task.action === "open" && task.selected.length === selected.length &&
+      task.selected.every((entry, index) => entry.study === selected[index].study && entry.server === selected[index].server);
+    const task = [...retrievals, ...queuedTransfers].find(task => same(task) && !task.stopped);
+    if (task) {
+      task.requested = Math.max(task.requested, requested);
+      if (task.preview) {
+        try { await window.pacsmanDesktop.openCachedStudies(task.preview, "parent", true, { requested }); }
+        catch (error) { status.textContent = error.message; }
+      }
+      return;
+    }
+    // The newest study goes first. What was still on its way to this viewer is not wanted anymore.
+    queuedTransfers.splice(0, queuedTransfers.length, ...queuedTransfers.filter(separate));
+    for (const other of retrievals) if (!separate(other)) other.stopped = true;
+  }
   if (action === "download" && window.pacsmanDesktop?.managedDownloads) return queueManagedDownload(selected);
-  if (retrievalRunning) {
-    queuedTransfers.push({ action, selected: [...selected], exportOptions });
+  if (retrievals.length && !(action === "open" && retrievals.every(task => separate(task) || task.stopped))) {
+    queuedTransfers.push({ action, selected: [...selected], exportOptions, requested });
     status.textContent = "Queued " + queuedTransfers.length + (queuedTransfers.length === 1 ? " action" : " actions") +
       " for after the current transfer.";
     return;
   }
-  if (searchButton.disabled) return;
-  retrievalRunning = true;
+  const task = { action, selected: [...selected], requested };
+  const searchAtStart = searchRun;
+  retrievals.push(task);
+  const name = selected.length > 1 ? selected.length + " studies"
+    : [patientName(selected[0]), String(studyField(selected[0], "00081030")).trim() || "DICOM study"].filter(Boolean).join(" · ");
   const ris = action === "open" && risHandoff?.study === selected[0] ? risHandoff : undefined;
   showRisMessage(ris ? `Opening the study with accession number ${ris.accession}…` : "");
   const progressive = window.pacsmanDesktop?.progressivePacs && ["open", "add", "new"].includes(action);
@@ -439,6 +485,10 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
   const reportRisResult = error => {
     if (!ris || replaced()) return;
     showRisMessage(error ? `The study with accession number ${ris.accession} was not opened. ${error}` : ris.warning ?? "");
+  };
+  // The study that replaced this one reports from here on, so only a transfer without one is ended here.
+  const endStopped = () => {
+    if (contactedPacs && !retrievals.some(other => other !== task)) pacsTransfer("PACS transfer stopped", "", true);
   };
   let previewOpened = false;
   let contactedPacs = false;
@@ -454,7 +504,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     const detail = total >= completed && total > 0 ? `${completed} / ${total} images` : `${completed} images received`;
     pacsTransfer(`Study ${position + 1} / ${selected.length} · ${state}`, detail, false, progress);
   }
-  setBusy(true);
+  showBusy();
   status.textContent = "Checking for cached studies…";
   try {
     const response = await (window.pacsmanDesktop?.request || fetch)("/api/retrieve", {
@@ -464,6 +514,8 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
         server: selected[0].server,
         temporary: action !== "download",
         progressive: Boolean(progressive),
+        ...(["open", "add", "new"].includes(action) &&
+          { viewer: action === "new" ? "" : window.pacsmanDesktop?.viewer ?? "", replace: action === "open" }),
         studies: selected.map(({ study, patient }) => ({ study, patient })),
       }),
     });
@@ -480,11 +532,12 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
         for (const line of lines.filter(Boolean)) {
           const event = JSON.parse(line);
           if (event.finished) finished = true;
-          if (progressive && event.preview && !previewOpened && !replaced()) {
+          if (progressive && event.preview && !previewOpened && !replaced() && !task.stopped) {
             try {
-              await window.pacsmanDesktop.openCachedStudies(event.preview, target, true);
-              previewOpened = true;
-              reportRisResult();
+              task.preview = event.preview;
+              previewOpened = await window.pacsmanDesktop.openCachedStudies(event.preview, target, true,
+                { requested: task.requested, name }) !== false;
+              if (previewOpened) reportRisResult();
               if (action === "open" && risHandoff?.running) risHandoff.preview = event.preview;
             } catch (error) {
               status.textContent = error.message;
@@ -526,13 +579,18 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
             results.set(entry, { study: entry.study, cache: event.cache });
             activeTransfers.delete(event.index);
           }
-          reportActiveTransfer();
+          if (event.stopped) task.stopped = true;
+          if (!task.stopped) reportActiveTransfer();
         }
       }
     } finally {
       reader.releaseLock();
     }
     if (!finished || pending.size) throw Error("The download connection ended before all studies reported a result.");
+    if (task.stopped) {
+      endStopped();
+      return;
+    }
     const ready = selected.map(entry => results.get(entry)).filter(Boolean);
     const completed = ready.length;
     if (completed && action === "export") {
@@ -543,29 +601,30 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
       if (contactedPacs) pacsTransfer("PACS transfer complete", status.textContent, true);
       return;
     }
-    if (!previewOpened && replaced()) {
-      status.textContent = "A newer study from the RIS replaced the one that was loading.";
-      if (contactedPacs) pacsTransfer("PACS transfer complete", status.textContent, true);
-      return;
-    }
+    let movedOn = false;
     if (completed && action !== "download" && !previewOpened) {
-      await window.pacsmanDesktop.openCachedStudies(ready, target);
+      movedOn = await window.pacsmanDesktop.openCachedStudies(ready, target, false,
+        { requested: task.requested, name }) === false;
       reportRisResult();
     } else if (!completed) reportRisResult(lastError);
-    const result = { download: "downloaded", add: "added", export: "exported" }[action] || "opened";
+    const result = movedOn ? "ready" : { download: "downloaded", add: "added", export: "exported" }[action] || (previewOpened ? "received" : "opened");
     const summary = completed + " of " + selected.length + " studies " + result + "." +
       (lastError ? " " + lastError : "");
-    status.textContent = summary;
+    if (searchAtStart === searchRun) status.textContent = summary; // Otherwise it tells about a newer search.
     if (contactedPacs) pacsTransfer("PACS transfer complete", summary, true);
   } catch (error) {
+    if (task.stopped) {
+      endStopped();
+      return;
+    }
     status.textContent = error.message;
     if (!previewOpened) reportRisResult(error.message);
     if (contactedPacs) pacsTransfer("PACS transfer interrupted", error.message, true);
   } finally {
-    retrievalRunning = false;
-    setBusy(false);
-    const queued = queuedTransfers.shift();
-    if (queued) void retrieveSelected(queued.action, queued.selected, queued.exportOptions);
+    retrievals.splice(retrievals.indexOf(task), 1);
+    showBusy();
+    const queued = retrievals.length ? undefined : queuedTransfers.shift();
+    if (queued) void retrieveSelected(queued.action, queued.selected, queued.exportOptions, queued.requested);
   }
 }
 

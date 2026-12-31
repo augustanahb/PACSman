@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, Thread
@@ -34,6 +34,7 @@ ENVIRONMENT = dict(os.environ)
 os.environ.update(PACSMAN_COMPANION="1", PACSMAN_DATA=str(COMPANION_DATA), LOCALAPPDATA=str(COMPANION_DATA),
                   PACSMAN_GATEWAY_TOKEN="c" * 32, PACSMAN_SESSION_CACHE="")
 import companion  # noqa: E402
+import companion_settings  # noqa: E402
 import gateway  # noqa: E402
 import shared_cache  # noqa: E402
 import study_share  # noqa: E402
@@ -152,7 +153,7 @@ class SharedCacheTests(unittest.TestCase):
         MOVE_PORT.append(free_port())
         cls.pacs = pacs.start_server(("127.0.0.1", cls.pacs_port), block=False, evt_handlers=[
             (evt.EVT_C_FIND, find), (evt.EVT_C_GET, get), (evt.EVT_C_MOVE, move)])
-        cls.settings = {**companion.DEFAULTS, "host": "127.0.0.1", "port": cls.pacs_port, "ae_title": "DEMO_PACS",
+        cls.settings = {**companion_settings.DEFAULTS, "host": "127.0.0.1", "port": cls.pacs_port, "ae_title": "DEMO_PACS",
                         "local_ae": "CACHE"}
         cls.share = study_share.StudyShare(gateway, COMPANION_DATA / "share.pem")
         cls.share.start(cls.share_port, "127.0.0.1")
@@ -191,7 +192,7 @@ class SharedCacheTests(unittest.TestCase):
         self.addCleanup(NO_INVENTORY.clear)
 
     def call(self, path, body=None):
-        request = urllib.request.Request(self.origin + path, data=json.dumps(body).encode() if body else None, headers={
+        request = urllib.request.Request(self.origin + path, data=json.dumps(body).encode() if body is not None else None, headers={
             "X-PACSman-Session": TOKEN, "Origin": "https://tauri.localhost", "Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=60) as response:
             return response.read()
@@ -456,6 +457,35 @@ class SharedCacheTests(unittest.TestCase):
         final, _ = self.open(study)
         self.assertEqual((final.get("instances"), SENT), (21, []), final)
 
+    def test_companion_keeps_the_newest_studies_that_fit(self):
+        restored = mock.patch.dict(self.settings)
+        restored.start()
+        self.addCleanup(restored.stop)
+        older = self.cache_study(98)
+        for ds in STUDIES[older]:
+            ds.StudyDate = (date.today() - timedelta(days=1)).strftime("%Y%m%d")
+        self.assertIsNotNone(self.share.directory(older))
+        size = companion.tree_bytes(self.share.directory(older))
+        # There is no room for two studies. The new one needs the older one's place.
+        self.settings["storage"] = size * 1.9 / 2 ** 30
+        newest = f"{ROOT_UID}.99"
+        STUDIES[newest] = [ct(newest, n) for n in range(1, 21)]
+        self.sync()
+        kept = self.share.directory(newest)
+        self.assertIsNotNone(kept)
+        self.assertIsNone(self.share.directory(older))
+        # The older one is tried once more at most, and then not again while it cannot fit.
+        self.assertIn("storage limit reached", self.sync())
+        with mock.patch.object(gateway, "retrieve_study") as retrieve:
+            for _ in range(2):
+                self.assertIn("storage limit reached", self.sync())
+        retrieve.assert_not_called()
+        self.assertEqual(self.share.directory(newest), kept)
+        # It comes back when there is room.
+        self.settings["storage"] = 1
+        self.sync()
+        self.assertIsNotNone(self.share.directory(older))
+
     def test_worklist_replaces_an_incomplete_companion_copy(self):
         study = self.cache_study(14)
         copy = self.share.directory(study)
@@ -463,6 +493,21 @@ class SharedCacheTests(unittest.TestCase):
         # This PC runs Companion too, and its copy is from before the last images arrived.
         shutil.copytree(copy, self.folder / "data" / "Companion" / "Studies" / copy.relative_to(gateway.companion_root()))
         entries = [{"study": study, "cache": key}]
+        opened, _ = self.open(study)
+        self.assertEqual(opened["cache"], key)
+        # An open study stays readable when Companion clears it, and goes when it is closed.
+        held = self.folder / "session" / key / study
+        deadline = time.monotonic() + 10
+        while not held.is_dir():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.05)
+        self.assertEqual(next(held.rglob("*.dcm")).stat().st_nlink, 2)  # It takes no space of its own.
+        here = self.folder / "data" / "Companion" / "Studies" / copy.relative_to(gateway.companion_root())
+        cleared = here.with_name("cleared")
+        here.rename(cleared)
+        self.check_pixels(study, key)
+        self.assertNotIn(study, [item["study"] for item in json.loads(self.call("/api/downloads"))])
+        cleared.rename(here)
         self.assertEqual(json.loads(self.call("/api/downloads/newer", {"entries": entries})), [])
         STUDIES[study].append(ct(study, 21))
         newer = json.loads(self.call("/api/downloads/newer", {"entries": entries}))
@@ -482,11 +527,11 @@ class SharedCacheTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, chosen, True)
         original = self.settings
         self.addCleanup(setattr, type(self), "settings", original)
-        updated = companion.choose_folder(gateway, original, str(chosen))
+        updated = companion_settings.choose_folder(gateway, original, str(chosen))
         type(self).settings = {**original, **updated}
         self.sync()
         location = self.share.directory(study)
-        self.assertTrue(location.is_relative_to(chosen / companion.FOLDER_NAME))
+        self.assertTrue(location.is_relative_to(chosen / companion_settings.FOLDER_NAME))
         # Moved, not downloaded again, and nothing else in the old folder was touched.
         self.assertEqual((SENT, list(old.iterdir())), ([], [keep]))
         final, _ = self.open(study)
@@ -503,13 +548,13 @@ class SharedCacheTests(unittest.TestCase):
 
         for bad in (str(location), str(chosen / "missing"), "relative"):
             with self.assertRaises((OSError, ValueError)):
-                companion.choose_folder(gateway, self.settings, bad)
-        back = companion.choose_folder(gateway, self.settings, "")
-        self.assertEqual((back["folder"], back["previous_folders"]), ("", [str(chosen / companion.FOLDER_NAME)]))
+                companion_settings.choose_folder(gateway, self.settings, bad)
+        back = companion_settings.choose_folder(gateway, self.settings, "")
+        self.assertEqual((back["folder"], back["previous_folders"]), ("", [str(chosen / companion_settings.FOLDER_NAME)]))
         type(self).settings = {**original, **back}
         self.sync()
         self.assertTrue(self.share.directory(study).is_relative_to(old))
-        self.assertFalse((chosen / companion.FOLDER_NAME).exists())
+        self.assertFalse((chosen / companion_settings.FOLDER_NAME).exists())
         self.assertEqual(SENT, [])
         keep.unlink()
         type(self).settings = original
@@ -547,7 +592,7 @@ class SharedCacheTests(unittest.TestCase):
         self.share.read = lambda path: None if path == "/v1/studies" else read(path)
         self.addCleanup(self.share.__dict__.pop, "read")
         listing = json.loads(self.call("/api/shared-cache/studies"))
-        self.assertIn("Update PACSman Companion", listing["error"])
+        self.assertIn("Update PACSman on the cache PC", listing["error"])
 
     def test_cache_pc_off_falls_back_to_the_pacs(self):
         study = self.cache_study(11)
@@ -677,6 +722,54 @@ class SharedCacheTests(unittest.TestCase):
         self.assertNotEqual((old[:19], old[-19:]), (new[:19], new[-19:]))
         self.assertEqual(shared_cache.clean_code(new), new)
 
+    def refused(self, path, body):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.call(path, body)
+        with caught.exception as error:
+            return json.loads(error.read())["error"]
+
+    def test_pacsman_changes_companion_settings(self):
+        """The settings screen starts from PACSman's own PACS connection, and only offers what makes sense there."""
+        data = self.folder / "data" / "Companion"
+        self.addCleanup(shutil.rmtree, data, ignore_errors=True)
+        pacs = json.loads(self.call("/api/settings"))
+        self.addCleanup(self.call, "/api/settings", pacs)
+        saved = lambda: json.loads((data / "settings.json").read_text())
+        shown = json.loads(self.call("/api/companion"))
+        self.assertEqual((shown["service"], shown["share"], shown["server"], shown["local_ae"], shown["code"]),
+                         ("off", False, "demo", "RADIANT", ""))
+        # Looking at the settings does not write any.
+        self.assertFalse((data / "settings.json").exists())
+        self.call("/api/companion", {})
+        self.assertEqual((saved()["host"], saved()["port"], saved()["auto_update"], saved()["share"]),
+                         ("127.0.0.1", self.pacs_port, True, False))
+        shown = json.loads(self.call("/api/companion", {"interval": "30", "storage": "80", "share": True}))
+        self.assertEqual((shown["interval"], shown["storage"], shown["share"]), (30, 80, True))
+        for wrong in ({"interval": 0}, {"storage": 0}, {"interval": ""}, {"share": "yes"}, {"host": "10.0.0.1"},
+                      {"folder": str(self.folder)}, {"share_port": 0}):
+            self.refused("/api/companion", wrong)
+        self.assertEqual(saved()["interval"], 30)
+        # The PACS sends C-MOVE images to one address for each AE Title, and PACSman already has this one.
+        self.assertIn("AE Title of its own", self.refused("/api/companion", {"server": "move"}))
+        self.call("/api/companion", {"server": "move", "local_ae": "CACHE"})
+        self.assertEqual((saved()["retrieve"], saved()["local_ae"]), ("C-MOVE", "CACHE"))
+        self.call("/api/companion", {"server": "down"})
+        # Editing that server in PACSman changes it here too. Other changes leave Companion's file alone.
+        edited = json.loads(json.dumps(pacs))
+        next(server for server in edited["servers"] if server["id"] == "down")["host"] = "localhost"
+        self.call("/api/settings", edited)
+        self.assertEqual((saved()["host"], saved()["local_ae"]), ("localhost", "CACHE"))
+        # The code is the one that Companion itself shows.
+        study_share.create_identity(data / "share.pem")
+        self.assertEqual(json.loads(self.call("/api/companion"))["code"], study_share.load_identity(data / "share.pem"))
+        self.assertEqual(json.loads(self.call("/api/companion/new-code", {}))["code"], "")
+        self.call("/api/companion/check", {})
+        self.assertTrue((data / companion_settings.CHECK_REQUEST).exists())
+        with open(data / "companion.lock", "ab") as lock:
+            self.assertFalse(json.loads(self.call("/api/companion"))["tray"])
+            self.assertTrue(companion_settings.claim(lock))
+            self.assertTrue(json.loads(self.call("/api/companion"))["tray"])
+
     def test_companion_service_follows_the_settings(self):
         """What the Windows service does, without Windows: it caches, shares and updates as the settings file says."""
         study = f"{ROOT_UID}.70"
@@ -685,7 +778,7 @@ class SharedCacheTests(unittest.TestCase):
         data.mkdir(parents=True)
         studies, port = data / "Studies", free_port()
         settings = {**self.settings, "folder": str(studies), "share": True, "share_port": port, "auto_update": False}
-        companion.write_json(data / "settings.json", settings)
+        companion_settings.write_json(data / "settings.json", settings)
         environment, folder = dict(os.environ), gateway.COMPANION_FOLDER
         self.addCleanup(setattr, gateway, "COMPANION_FOLDER", folder)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(environment)))
@@ -707,7 +800,7 @@ class SharedCacheTests(unittest.TestCase):
                 time.sleep(.05)
 
         def status():
-            return json.loads((data / companion.STATUS_FILE).read_text())["status"]
+            return json.loads((data / companion_settings.STATUS_FILE).read_text())["status"]
 
         def shared(port):
             try:
@@ -720,12 +813,12 @@ class SharedCacheTests(unittest.TestCase):
             except shared_cache.SharedCacheError:
                 return None
 
-        # The tray icon still works with the studies, so the service waits for it.
+        # An older Companion still works with the studies, so the service waits for it.
         with open(data / "companion.lock", "ab") as lock:
-            self.assertTrue(companion.claim(lock))
+            self.assertTrue(companion_settings.claim(lock))
             service.start()
             self.addCleanup(stopping.set)
-            wait(lambda: (data / companion.STATUS_FILE).exists() and status().startswith("Waiting"))
+            wait(lambda: (data / companion_settings.STATUS_FILE).exists() and status().startswith("Waiting"))
             # Neither at first nor after a change that it notices meanwhile, such as the new pairing code.
             for _ in range(5):
                 self.assertIsNone(shared(port))
@@ -737,17 +830,22 @@ class SharedCacheTests(unittest.TestCase):
         study_share.create_identity(data / "share.pem")
         wait(lambda: shared(port) == 1)
         moved = free_port()
-        companion.write_json(data / "settings.json", {**settings, "share_port": moved})
+        companion_settings.write_json(data / "settings.json", {**settings, "share_port": moved})
         wait(lambda: shared(moved) == 1)
         self.assertIsNone(shared(port))
+        # PACSman removes the key for a new code, and the service makes another.
+        old = (data / "share.pem").read_bytes()
+        (data / "share.pem").unlink()
+        wait(lambda: (data / "share.pem").exists() and shared(moved) == 1)
+        self.assertNotEqual((data / "share.pem").read_bytes(), old)
         # "Check now" finds a new study.
         study = f"{ROOT_UID}.71"
         STUDIES[study] = [ct(study, n) for n in range(1, 4)]
-        (data / companion.CHECK_REQUEST).touch()
+        (data / companion_settings.CHECK_REQUEST).touch()
         wait(lambda: shared(moved) == 2)
         self.assertEqual(updates, [])
         wait(lambda: status().startswith("Idle · 2 studies"))
-        (data / companion.UPDATE_REQUEST).touch()
+        (data / companion_settings.UPDATE_REQUEST).touch()
         service.join(20)
         self.assertFalse(service.is_alive())
         self.assertEqual((installed, status()), ([stage], "Installing an update"))

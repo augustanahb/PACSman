@@ -1,7 +1,8 @@
 {
   "name": "pacsman-desktop",
   "scripts": {
-    "bundle:gateway": "python -m PyInstaller --noconfirm --onedir --name pacsman-gateway --distpath build/gateway-dist --workpath build/gateway-work --specpath build --collect-data pydicom --collect-data imageio_ffmpeg --copy-metadata Pillow --copy-metadata pydicom --copy-metadata pynetdicom desktop/gateway.py"
+    "bundle:gateway": "python -m PyInstaller --noconfirm --onedir --name pacsman-gateway --distpath build/gateway-dist --workpath build/gateway-work --specpath build --collect-data pydicom --collect-data imageio_ffmpeg --copy-metadata Pillow --copy-metadata pydicom --copy-metadata pynetdicom desktop/gateway.py",
+    "bundle:companion": "python -m PyInstaller --noconfirm --windowed --onefile --name PACSman-Companion --distpath dist --workpath build/companion-work --specpath build --icon ../desktop/icons/pacsman.ico --add-data ../rust/tauri.conf.json:. --hidden-import win32timezone --exclude-module imageio_ffmpeg desktop/companion.py"
   },
   "private": true,
   "version": "0.1.1",
