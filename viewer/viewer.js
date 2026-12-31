@@ -962,7 +962,7 @@ function start() {
   };
   const otherStudies = window.pacsmanDesktop?.managedDownloads && typeof createOtherStudies === "function"
     ? createOtherStudies(window.pacsmanDesktop, text => { imageStatus.textContent = text; },
-      showSidebarTransfer, monitorDownloads, compareStudy) : null;
+      showSidebarTransfer, monitorDownloads, placeStudy) : null;
   const seriesSidebar = seriesList.parentElement;
   const compareSeries = byId("compare-series");
   const comparisonSelection = new Set();
@@ -1015,7 +1015,7 @@ function start() {
   }
 
   // Of the added study's series, the one most like the series on screen: same kind of images, same plane, similar name.
-  function comparableSeries(items, study) {
+  function similarSeries(items, study) {
     const words = group => new Set(String(value(group[0], "0008103E")).toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean));
     const normal = group => {
       const axes = group[0]["00200037"]?.Value?.map(Number);
@@ -1043,34 +1043,42 @@ function start() {
       .sort((a, b) => b.score - a.score)[0]?.number;
   }
 
-  // The study to show beside the series on screen, once all of its images are here.
-  let awaitedComparison;
-  function compareStudy(study) {
-    const active = groups[Number(series.value)];
-    awaitedComparison = study && active ? { study, from: displayedSeriesKey(active[0]) } : undefined;
-    showAwaitedComparison();
+  // The study to open in the window that was active when it was chosen, once all of its images are here.
+  let awaitedStudy;
+  function placeStudy(study) {
+    awaitedStudy = study && { study, window: gridPanes.get(activeSurface.id), shown: shownIn(gridPanes.get(activeSurface.id)) };
+    showAwaitedStudy();
   }
 
-  function showAwaitedComparison() {
-    if (!awaitedComparison) return;
-    const { study, from } = awaitedComparison;
-    const studyOf = group => value(group[0], "0020000D");
-    let current = Number(series.value);
-    // The added study may be on screen by now. It is compared with what was there before.
-    if (!groups[current] || studyOf(groups[current]) === study) {
-      current = groups.findIndex(group => displayedSeriesKey(group[0]) === from && studyOf(group) !== study);
+  // The series that a window shows. Without a layout there is only one window.
+  function shownIn(window) {
+    const group = groups[gridLayout ? window?.group : Number(series.value)];
+    return group && displayedSeriesKey(group[0]);
+  }
+
+  function showAwaitedStudy() {
+    if (!awaitedStudy || pacsLoadingStudies.has(awaitedStudy.study)) return;
+    const { study, window, shown } = awaitedStudy;
+    const current = groups.find(group => displayedSeriesKey(group[0]) === shown) ??
+      groups.find(group => value(group[0], "0020000D") !== study && visibleSeries(group)) ?? groups[0];
+    const number = current && similarSeries(current, study);
+    if (number === undefined) return;
+    awaitedStudy = undefined;
+    // Someone who opened another series there in the meantime keeps that one.
+    if (Boolean(gridLayout) !== Boolean(window) || shownIn(window) !== shown || displayedSeriesKey(groups[number][0]) === shown) return;
+    if (window) {
+      selectSurface(window.surface);
+      assignGridSeries(window, number, true);
+      if (liveComparison && comparison) {
+        comparisonSelection.clear();
+        for (const { states: [{ group }] } of comparison.columns) if (groups[group]) comparisonSelection.add(group);
+        updateComparisonSelection();
+      }
+    } else {
+      if (comparisonSelection.size) stopLiveComparison();
+      series.value = String(number);
+      selectSeries();
     }
-    if (current < 0) current = groups.findIndex(group => studyOf(group) !== study && visibleSeries(group));
-    if (current < 0 || pacsLoadingStudies.has(study) || pacsLoadingStudies.has(studyOf(groups[current]))) return;
-    const other = comparableSeries(groups[current], study);
-    if (other === undefined) return;
-    awaitedComparison = undefined;
-    comparisonSelection.clear();
-    comparisonSelection.add(current).add(other);
-    liveComparison = true;
-    series.value = String(current);
-    updateComparisonSelection();
-    applyComparisonSelection();
   }
 
   function stopLiveComparison() {
@@ -1628,7 +1636,7 @@ function start() {
       const order = append ? [...studiesOnScreen(), ...loaded] : loaded;
       if (append) pacsTransfer?.order.push(...loaded);
       displaySeries(imageItems, order, { append: append && groups.length > 0, compare: false });
-      showAwaitedComparison();
+      showAwaitedStudy();
     }
     return loaded.length;
   }
@@ -1893,7 +1901,7 @@ function start() {
         }
         if (outcomes.length) {
           showIncompleteStudies();
-          showAwaitedComparison();
+          showAwaitedStudy();
         }
         imageStatus.textContent = transferError || "";
         updateSeriesProgress(checked);
@@ -2064,7 +2072,7 @@ function start() {
 
   function clearViewer(activeTransfer) {
     seriesRangeAnchor = undefined;
-    awaitedComparison = undefined;
+    awaitedStudy = undefined;
     manualSingleLayout = undefined;
     preferMpr = false;
     if (pacsTransfer !== activeTransfer || !activeTransfer) {
@@ -2756,10 +2764,12 @@ function start() {
     dropZone.style.setProperty("--grid-rows", Math.ceil(count / gridColumns));
     const byPane = new Map();
     const columns = Array.from({ length: count }, (_, i) => {
+      const geometry = groups[picked[i]] ? ctGeometry(groups[picked[i]]) : null;
       const ids = count === 2 ? [i, 2 + i * 2, 3 + i * 2] : [i];
       const states = ids.map((id, index) => {
         const state = gridPanes.get(gridSurfaces[id].id);
         state.view = ["axial", "coronal", "sagittal"][index];
+        state.geometry = geometry;
         const pane = state.surface.closest(".pane");
         pane.hidden = index !== 0;
         pane.classList.toggle("compare-axial", index === 0);
@@ -2804,6 +2814,10 @@ function start() {
     const items = geometry?.items || orderSeries(groups[group]).items;
     column.axialWindow = seriesDicomWindow(items);
     column.frame = value(items[0], "00200052");
+    // The rows of the layout depend on this, and the canvases below take the size their panes have now.
+    column.states.forEach(state => { state.geometry = geometry; });
+    dropZone.classList.toggle("has-comparison-reformats", comparison.columns.some(entry =>
+      entry.states.length > 1 && entry.states[0].geometry));
     const [previous] = column.states;
     const from = (previous.view === "axial" && previous.items[previous.index]) || lastViewedItem;
     for (const state of column.states) {
@@ -2818,7 +2832,6 @@ function start() {
       state.urls.clear();
       if (retained) state.urls = retained.urls;
       state.group = group;
-      state.geometry = geometry;
       state.items = items;
       if (retained) state.view = retained.view;
       state.cutIndex = null;
@@ -2836,8 +2849,6 @@ function start() {
       else surface.closest(".pane").querySelector(".plane-label").textContent = "";
       if (surface === activeSurface) { series.value = group; markSeries(group); }
     }
-    dropZone.classList.toggle("has-comparison-reformats", comparison.columns.some(entry =>
-      entry.states.length > 1 && entry.states[0].geometry));
     const axial = column.states[0];
     if (axial.view === "axial") showGridSlice(axial, axial.index, false);
     if (geometry) {
