@@ -39,7 +39,7 @@ The release executable is `rust/target/release/pacsman-rust.exe`. If Python is c
 
 Open **Settings > PACS connection**, or use the cog in **Search**, to enter the PACS host, port, remote AE Title, workstation AE Title, and retrieval protocol. Use **Verify** to test the connection. C-MOVE requires a return destination registered on the PACS for this workstation and an available listener port. The app stores its own settings and cache. **Downloads** reopens cached studies and manages that cache.
 
-PACSman keeps the studies you open or download, so they open at once next time. **Settings > Downloads > Storage limit** sets how much space they may take. Above it, PACSman removes the studies you have not used for the longest time, whatever their study date. Opening a study counts as using it. A study that is open or still arriving is never removed, and studies on the PACS are not touched. The first limit is 50 GB, or 10 GB more than the studies already there. PACSman keeps no copy of an opened study while the drive has less than 5 GB free.
+Studies you download stay on the PC. A study you only open, also from **Other Studies**, is removed when you close it. **Settings > Downloads > Storage limit** sets how much space the downloaded ones may take. Above it, PACSman removes the studies you have not used for the longest time, whatever their study date. Opening a study counts as using it. A study that is open or still arriving is never cleared, and studies on the PACS are not touched. The first limit is 50 GB, or 10 GB more than the studies already there.
 
 ## Download studies in the background
 
@@ -47,7 +47,7 @@ PACSman Companion downloads the CT and MR studies of today and yesterday, so the
 
 Companion runs as a Windows service, without a window or a tray icon. It starts about two minutes after the PC does, before anyone signs in, and Windows starts it again if it stops unexpectedly. The PC must be on and awake. All its settings are in **Settings > Companion**, which also shows what it is doing.
 
-Companion has a storage limit of its own, so background downloads never push out the studies you opened. When it is full, the oldest studies make room for newer ones. A study you open from it is kept under **Downloads** as well.
+Companion has a storage limit of its own, so background downloads never push out the studies you downloaded. When it is full, the oldest studies make room for newer ones. A study you have open stays readable even if Companion clears it. To keep one for good, download it.
 
 **Folder** chooses the drive or folder for its studies, in a subfolder named `PACSman Companion Studies`. Companion moves the studies it already has. The folder must be on a drive of the PC itself, not a network drive.
 

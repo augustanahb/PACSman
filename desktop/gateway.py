@@ -131,8 +131,8 @@ STUDY_FOLDER_IDS = {}
 # Saved studies that a viewer has read since PACSman started, with the time that was last recorded. These are never cleared.
 READ_STUDIES = {}
 READ_RECORD_SECONDS = 600
-# Where PACSman keeps its own copy of a study that was opened from Companion's folder, which Companion can clear.
-KEPT_COPIES = {}
+# Studies opened from Companion's folder, which PACSman holds in the session cache because Companion can clear them.
+HELD_STUDIES = set()
 CLEAR_LOCK = Lock()
 # Active C-MOVE destinations keyed by the incoming study UID.
 ACTIVE = {}
@@ -1575,7 +1575,8 @@ def newer_studies(body):
             raise Problem(400, "Choose downloaded studies.")
         directory = cached_directory(study, cache)
         # Companion keeps its copies under a name of its own.
-        companion = companion_root() is not None and directory.is_relative_to(companion_root())
+        companion = (study, cache) in HELD_STUDIES or (
+            companion_root() is not None and directory.is_relative_to(companion_root()))
         server = pick_server() if companion and CONFIG["servers"] else servers.get(cache)
         if not server or server["id"] in unreachable or not extended_io_path(directory).is_dir():
             continue
@@ -2025,8 +2026,7 @@ def persistent_study_directory(study, cache_key):
 def cached_directory(study, cache_key):
     if SESSION_CACHE is not None and (session := SESSION_CACHE / cache_key / study).is_dir():
         return session
-    kept = KEPT_COPIES.get((study, cache_key))
-    return persistent_study_directory(study, cache_key) or (kept and persistent_study_directory(study, kept)) or (SESSION_CACHE or download_roots()[0]) / cache_key / study
+    return persistent_study_directory(study, cache_key) or (SESSION_CACHE or download_roots()[0]) / cache_key / study
 
 
 def arriving_file(study, series, instance, cache_key):
@@ -2343,33 +2343,37 @@ def link_or_copy(source, target):
     return shutil.copy2(source, target)
 
 
-def keep_opened_study(study, cache, server):
-    """Keep a study that was opened from the PACS or from Companion, so that it opens at once the next time."""
+def hold_opened_study(study, cache):
+    """Keep a study that was opened from Companion's folder readable until it is closed, even if Companion clears it.
+
+    The app removes the session cache of a study when it is closed, so nothing stays on the PC that was not downloaded.
+    """
     try:
-        root = cache_root(server)
         with study_access(study):
-            source = cached_directory(study, cache)
-            companion = companion_root() is not None and source.is_relative_to(companion_root())
-            if not companion and (SESSION_CACHE is None or not source.is_relative_to(SESSION_CACHE)):
-                return  # It is a saved study already.
-            if persistent_study_directory(study, root.name):
+            source = persistent_study_directory(study, cache)
+            if SESSION_CACHE is None or not source or companion_root() is None or not source.is_relative_to(companion_root()):
                 return
+            root = SESSION_CACHE / cache
             root.mkdir(parents=True, exist_ok=True)
             if shutil.disk_usage(root).free < KEEP_FREE_SPACE:
                 return
-            with tempfile.TemporaryDirectory(prefix="keep-", dir=root) as folder:
+            count = count_objects(source)
+            held = root / study
+            if held.is_dir() and count_objects(held) >= count:
+                return
+            with tempfile.TemporaryDirectory(prefix="hold-", dir=root) as folder:
                 staged = Path(folder) / study
                 shutil.copytree(source, staged, copy_function=link_or_copy)
-                (staged / DOWNLOAD_SUMMARY_NAME).unlink(missing_ok=True)
-                if count_objects(staged) != count_objects(source):
-                    return  # The viewer closed it, or Companion cleared it, during the copy.
+                if not count or count_objects(staged) != count:
+                    return  # Companion cleared it during the copy.
                 with TRANSFER_LOCK:
-                    commit_download(staged, study, root.name)
-            if companion:
-                KEPT_COPIES[study, cache] = root.name
-        clear_unused_studies()
+                    if held.is_dir():
+                        wait_for_stage_reads(held)
+                        held.rename(Path(folder) / "replaced")
+                    staged.rename(held)
+                    HELD_STUDIES.add((study, cache))
     except (Problem, OSError, ValueError, shutil.Error) as error:
-        print(f"Opened study not kept: {type(error).__name__}", flush=True)
+        print(f"Opened study not held: {type(error).__name__}", flush=True)
 
 
 def export_study_labels(path, compact=False):
@@ -2935,7 +2939,7 @@ class Handler(BaseHTTPRequestHandler):
         emit({"finished": True})
         if temporary:
             for entry, location in opened:
-                Thread(target=keep_opened_study, args=(entry, location, server), daemon=True).start()
+                Thread(target=hold_opened_study, args=(entry, location), daemon=True).start()
 
     def get(self):
         url = urlsplit(self.path)

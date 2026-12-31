@@ -493,6 +493,21 @@ class SharedCacheTests(unittest.TestCase):
         # This PC runs Companion too, and its copy is from before the last images arrived.
         shutil.copytree(copy, self.folder / "data" / "Companion" / "Studies" / copy.relative_to(gateway.companion_root()))
         entries = [{"study": study, "cache": key}]
+        opened, _ = self.open(study)
+        self.assertEqual(opened["cache"], key)
+        # An open study stays readable when Companion clears it, and goes when it is closed.
+        held = self.folder / "session" / key / study
+        deadline = time.monotonic() + 10
+        while not held.is_dir():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.05)
+        self.assertEqual(next(held.rglob("*.dcm")).stat().st_nlink, 2)  # It takes no space of its own.
+        here = self.folder / "data" / "Companion" / "Studies" / copy.relative_to(gateway.companion_root())
+        cleared = here.with_name("cleared")
+        here.rename(cleared)
+        self.check_pixels(study, key)
+        self.assertEqual(json.loads(self.call("/api/downloads")), [])
+        cleared.rename(here)
         self.assertEqual(json.loads(self.call("/api/downloads/newer", {"entries": entries})), [])
         STUDIES[study].append(ct(study, 21))
         newer = json.loads(self.call("/api/downloads/newer", {"entries": entries}))

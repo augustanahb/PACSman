@@ -278,10 +278,7 @@ class GatewayTests(unittest.TestCase):
                 "server": "demo", "temporary": True, "progressive": True,
                 "studies": [{"study": study, "patient": "DEMO"}]}).splitlines()]
             self.assertLess(time.monotonic() - started, 2)
-            # A study that was only opened is kept as well, and can then open from that copy.
-            self.assertIn(3, [event.get("instances") for event in events])
-            if not temporary:
-                self.assertIn({"instances": 3, "cache": first["cache"], "index": 0}, events)
+            self.assertIn({"instances": 3, "cache": first["cache"], "index": 0}, events)
             self.assertFalse(any("preview" in event for event in events), events)
             del FIND_DELAY[study]
             newer = json.loads(self.call("/api/downloads/newer", {"entries": [{"study": study, "cache": first["cache"]}]}))
@@ -302,36 +299,31 @@ class GatewayTests(unittest.TestCase):
                     reads += 1
             self.assertEqual(update.result()[0]["instances"], 21)
             self.assertGreater(reads, 20)
-            self.assertGreater(len(self.image(study, update.result()[0]["cache"], 21)), 512)
+            self.assertGreater(len(self.image(study, first["cache"], 21)), 512)
         self.assertEqual(list((self.folder / "session").rglob("replaced-*")), [])
 
-    def test_opened_studies_are_kept_until_space_is_needed(self):
+    def test_only_downloaded_studies_are_kept_until_space_is_needed(self):
         folder = self.folder / "temp" / "PACSman Desktop"
         limit = self.folder / "data" / "download-limit.json"
         saved = lambda: {item["study"] for item in json.loads(self.call("/api/downloads"))}
-
-        def wait(check):
-            deadline = time.monotonic() + 10
-            while not check():
-                self.assertLess(time.monotonic(), deadline, saved())
-                time.sleep(.05)
 
         def summary(study):
             return next(path for path in folder.rglob("download-summary-v1.json") if json.loads(path.read_text())["study"] == study)
 
         self.call("/api/downloads/delete", {"all": True})
         studies = [f"{ROOT_UID}.{number}" for number in range(40, 44)]
-        opened = {}
         for study in studies:
             STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
-            opened[study] = self.retrieve(study)[0]["cache"]
-            wait(lambda: study in saved())
-        session = next((self.folder / "session").rglob(studies[0]))
-        image = next(session.rglob("*.dcm"))
-        self.assertEqual(image.stat().st_nlink, 2)  # The kept copy takes no space while the study is open.
+            self.retrieve(study, temporary=False)
+        only_opened = ROOT_UID + ".44"
+        STUDIES[only_opened] = [instance(only_opened, 1, 1)]
+        for study in (only_opened, studies[0]):
+            self.retrieve(study)
         for path in (self.folder / "session").glob("*/*"):
             shutil.rmtree(path)  # The app does this when the studies are closed.
-        # They open again without the PACS, also when the PACS no longer has them.
+        self.assertEqual(saved(), set(studies))
+        self.assertFalse(any(only_opened in path.read_text() for path in folder.rglob("download-summary-v1.json")))
+        # The downloaded ones open again without the PACS, also when the PACS no longer has them.
         del STUDIES[studies[0]]
         self.assertEqual(self.retrieve(studies[0])[0]["instances"], 3)
         self.assertEqual(json.loads(self.call("/api/download-location"))["limit"], 50)

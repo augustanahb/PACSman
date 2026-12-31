@@ -238,7 +238,7 @@
             </div>
           </div>
           <label class="settings-row">
-            <span><strong>Storage limit (GB)</strong><small>PACSman keeps the studies you open or download. When they need more space than this, it removes the ones you haven't used for the longest time. They stay on the PACS. <output id="download-used"></output></small></span>
+            <span><strong>Storage limit (GB)</strong><small>For the studies you download. When they need more space than this, it removes the ones you haven't used for the longest time. They stay on the PACS. <output id="download-used"></output></small></span>
             <input type="number" id="download-limit" min="1" max="100000" step="1" required>
           </label>
         </div>
@@ -263,7 +263,7 @@
             <select id="companion-server"></select>
           </label>
           <label class="settings-row">
-            <span><strong>Storage limit (GB)</strong><small>The oldest studies make room for new ones. Studies you open are kept under Downloads, so they are not affected.</small></span>
+            <span><strong>Storage limit (GB)</strong><small>The oldest studies make room for new ones. Studies you download yourself have their own limit.</small></span>
             <input type="number" id="companion-storage" min="1" max="100000" step="any" required>
           </label>
           <label class="settings-row">
