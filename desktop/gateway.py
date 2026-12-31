@@ -108,6 +108,7 @@ SETTINGS_FILE = DATA / "pacs.json"
 DOWNLOAD_LOCATION_FILE = DATA / "download-location.json"
 DOWNLOAD_LOCATION = (None, ())
 DOWNLOAD_LIMIT_FILE = DATA / "download-limit.json"
+LINKS_FILE = DATA / "added-studies.json"
 GIB = 1024 ** 3
 DEFAULT_DOWNLOAD_LIMIT = 50
 # Opened studies are only kept while the drive has this much room left.
@@ -133,6 +134,8 @@ READ_STUDIES = {}
 READ_RECORD_SECONDS = 600
 # Studies opened from Companion's folder, which PACSman holds in the session cache because Companion can clear them.
 HELD_STUDIES = set()
+# Studies added from Other Studies since PACSman started: the main studies they were added to, and where they were opened.
+ADDED_STUDIES = {}
 CLEAR_LOCK = Lock()
 # Active C-MOVE destinations keyed by the incoming study UID.
 ACTIVE = {}
@@ -1575,7 +1578,7 @@ def newer_studies(body):
             raise Problem(400, "Choose downloaded studies.")
         directory = cached_directory(study, cache)
         # Companion keeps its copies under a name of its own.
-        companion = (study, cache) in HELD_STUDIES or (
+        companion = (cache not in servers and (study, cache) in HELD_STUDIES) or (
             companion_root() is not None and directory.is_relative_to(companion_root()))
         server = pick_server() if companion and CONFIG["servers"] else servers.get(cache)
         if not server or server["id"] in unreachable or not extended_io_path(directory).is_dir():
@@ -1910,7 +1913,7 @@ def run_download_job(job):
             with DOWNLOAD_LOCK:
                 if job["state"] in ("running", "finished"):
                     job.update(state="finished", cache=cache, completed=count, total=count)
-            Thread(target=clear_unused_studies, daemon=True).start()
+            Thread(target=study_downloaded, args=(job["study"], cache), daemon=True).start()
         except Exception as error:
             with DOWNLOAD_LOCK:
                 if job["state"] == "running":
@@ -2301,35 +2304,112 @@ def saved_studies():
     return result
 
 
+def load_links():
+    """Return the studies that stay only because of the main studies they were added to: {(study, cache): main studies}."""
+    try:
+        saved = json.loads(LINKS_FILE.read_text(encoding="utf-8"))
+        return {(uid(entry["study"]), str(entry["cache"])): {uid(main) for main in entry["with"]} for entry in saved}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError, Problem):
+        return {}  # Studies whose main study is not known stay, like any other download.
+
+
+def save_links(links):
+    temporary = LINKS_FILE.with_suffix("." + uuid4().hex + ".tmp")
+    temporary.write_text(json.dumps([{"study": study, "cache": cache, "with": sorted(mains)}
+                                     for (study, cache), mains in links.items()]), encoding="utf-8")
+    os.replace(temporary, LINKS_FILE)
+
+
+def reachable(links, mains):
+    """Return the linked studies that these main studies keep, directly or through another linked study."""
+    found, mains = set(), set(mains)
+    while new := {key for key, needed in links.items() if key not in found and needed & mains}:
+        found |= new
+        mains |= {study for study, _ in new}
+    return found
+
+
+def remove_saved_study(directory):
+    """Delete a saved study that nobody asked to delete by name. One that is still on screen stays readable until it is closed."""
+    study, cache = study_key(directory)
+    if directory.resolve() != directory:
+        return False
+    if directory in READ_STUDIES:
+        hold_study(study, cache, directory)
+    with TRANSFER_LOCK:
+        wait_for_stage_reads(directory)
+        forget_study(directory, study, cache)
+    discard_replaced(directory)
+    if directory.exists():
+        return False
+    with TRANSFER_LOCK:  # A new download can use the folder of this patient at any moment.
+        patient, marker = directory.parent, directory.parent / ".pacsman-patient"
+        try:
+            if marker.is_file() and list(patient.iterdir()) == [marker]:
+                marker.unlink()
+                patient.rmdir()
+        except OSError:
+            pass
+    return True
+
+
+def remove_linked_studies(gone):
+    """Delete the studies that stayed only because of these removed ones. Call with CLEAR_LOCK held."""
+    links = load_links()
+    if not links:
+        return []
+    before = dict(links)
+    links = {key: mains for key, mains in links.items() if key not in gone}
+    # The same study can be saved from another PACS as well.
+    saved = {study_key(directory) for directory in cache_study_directories()}
+    lost = {study for study, _ in gone} - {study for study, _ in saved}
+    links = {key: mains - lost for key, mains in links.items()}
+    linked = {study for study, _ in links}
+    kept = reachable(links, {main for mains in links.values() for main in mains} - linked
+                     | {study for study, cache in saved if (study, cache) not in links})
+    removed = []
+    for key in set(links) - kept:
+        directory = persistent_study_directory(*key)
+        if not directory or remove_saved_study(directory):
+            removed.append(key)
+            del links[key]
+        # One that could not be removed stays without a main study, and goes at the next chance.
+    if links != before:
+        save_links(links)
+    return removed
+
+
 def clear_unused_studies():
-    """Make saved studies fit the limit again. The study that was not opened or downloaded for the longest time goes first."""
+    """Make saved studies fit the limit again. The study that was not opened or downloaded for the longest time goes first.
+
+    Studies that were added to it from Other Studies go with it, so using one of them counts for all.
+    """
     with CLEAR_LOCK:
-        studies = saved_studies()
-        used = sum(size for _, size, _ in studies)
+        studies = {study_key(directory): (last_use, size, directory) for last_use, size, directory in saved_studies()}
+        used = sum(size for _, size, _ in studies.values())
         excess = used - download_limit(used) * GIB
-        for last_use, size, directory in sorted(studies):
+        if excess <= 0:
+            return
+        links = load_links()
+        present = {study for study, _ in studies}
+        choices = []
+        for key, (last_use, _, directory) in studies.items():
+            if links.get(key, set()) & present:
+                continue  # It goes when its main study does.
+            group = [studies[other] for other in reachable(links, {key[0]}) if other in studies] + [studies[key]]
+            choices.append((max(entry[0] for entry in group), key, [entry[2] for entry in group]))
+        for last_use, key, group in sorted(choices, key=lambda choice: choice[:2]):
             if excess <= 0:
                 break
             # After a restart of this gateway, a viewer can still show a study that it has not read again yet.
-            if directory in READ_STUDIES or time.time() - last_use < 3600 or directory.resolve() != directory:
+            if time.time() - last_use < 3600 or any(directory in READ_STUDIES for directory in group):
                 continue
-            with TRANSFER_LOCK:
-                wait_for_stage_reads(directory)
-                if directory in READ_STUDIES:
-                    continue
-                forget_study(directory, *study_key(directory))
-            discard_replaced(directory)
-            if directory.exists():
+            if not remove_saved_study(studies[key][2]):
                 continue
-            excess -= size
-            with TRANSFER_LOCK:  # A new download can use the folder of this patient at any moment.
-                patient, marker = directory.parent, directory.parent / ".pacsman-patient"
-                try:
-                    if marker.is_file() and list(patient.iterdir()) == [marker]:
-                        marker.unlink()
-                        patient.rmdir()
-                except OSError:
-                    pass
+            for gone in [key, *remove_linked_studies({key})]:
+                excess -= studies[gone][1] if gone in studies else 0
 
 
 def link_or_copy(source, target):
@@ -2343,37 +2423,91 @@ def link_or_copy(source, target):
     return shutil.copy2(source, target)
 
 
-def hold_opened_study(study, cache):
-    """Keep a study that was opened from Companion's folder readable until it is closed, even if Companion clears it.
+def hold_study(study, cache, source):
+    """Copy a study into the session cache. The app removes it from there when the study is closed."""
+    if SESSION_CACHE is None:
+        return
+    root = SESSION_CACHE / cache
+    root.mkdir(parents=True, exist_ok=True)
+    count = count_objects(source)
+    held = root / study
+    if shutil.disk_usage(root).free < KEEP_FREE_SPACE or (held.is_dir() and count_objects(held) >= count):
+        return
+    with tempfile.TemporaryDirectory(prefix="hold-", dir=root) as folder:
+        staged = Path(folder) / study
+        shutil.copytree(source, staged, copy_function=link_or_copy)
+        if not count or count_objects(staged) != count:
+            return  # Companion cleared it during the copy.
+        with TRANSFER_LOCK:
+            if held.is_dir():
+                wait_for_stage_reads(held)
+                held.rename(Path(folder) / "replaced")
+            staged.rename(held)
+            HELD_STUDIES.add((study, cache))
 
-    The app removes the session cache of a study when it is closed, so nothing stays on the PC that was not downloaded.
-    """
+
+def hold_opened_study(study, cache):
+    """Keep a study that was opened from Companion's folder readable until it is closed, even if Companion clears it."""
     try:
         with study_access(study):
             source = persistent_study_directory(study, cache)
-            if SESSION_CACHE is None or not source or companion_root() is None or not source.is_relative_to(companion_root()):
-                return
-            root = SESSION_CACHE / cache
-            root.mkdir(parents=True, exist_ok=True)
-            if shutil.disk_usage(root).free < KEEP_FREE_SPACE:
-                return
-            count = count_objects(source)
-            held = root / study
-            if held.is_dir() and count_objects(held) >= count:
-                return
-            with tempfile.TemporaryDirectory(prefix="hold-", dir=root) as folder:
-                staged = Path(folder) / study
-                shutil.copytree(source, staged, copy_function=link_or_copy)
-                if not count or count_objects(staged) != count:
-                    return  # Companion cleared it during the copy.
-                with TRANSFER_LOCK:
-                    if held.is_dir():
-                        wait_for_stage_reads(held)
-                        held.rename(Path(folder) / "replaced")
-                    staged.rename(held)
-                    HELD_STUDIES.add((study, cache))
+            if source and companion_root() is not None and source.is_relative_to(companion_root()):
+                hold_study(study, cache, source)
     except (Problem, OSError, ValueError, shutil.Error) as error:
         print(f"Opened study not held: {type(error).__name__}", flush=True)
+
+
+def keep_with_main_study(study):
+    """Keep a study that was added from Other Studies for as long as a main study that was downloaded."""
+    added = ADDED_STUDIES.get(study)
+    if not added or not added["cache"]:
+        return
+    try:
+        with CLEAR_LOCK, study_access(study):
+            mains = added["with"] & {study_key(directory)[0] for directory in cache_study_directories()} - {study}
+            if not mains:
+                return
+            root = cache_root(added["server"])
+            key = study, root.name
+            links = load_links()
+            if persistent_study_directory(*key):
+                if key in links and not mains <= links[key]:  # Otherwise it was downloaded itself, or is linked already.
+                    links[key] |= mains
+                    save_links(links)
+                return
+            source = cached_directory(study, added["cache"])
+            if not source.is_dir() or shutil.disk_usage(root.parent).free < KEEP_FREE_SPACE:
+                return
+            root.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="keep-", dir=root) as folder:
+                staged = Path(folder) / study
+                shutil.copytree(source, staged, copy_function=link_or_copy)
+                (staged / DOWNLOAD_SUMMARY_NAME).unlink(missing_ok=True)
+                if count_objects(staged) != count_objects(source):
+                    return  # It was closed during the copy.
+                # Saved first, so that the copy never looks like a download of its own.
+                links[key] = mains
+                save_links(links)
+                with TRANSFER_LOCK:
+                    commit_download(staged, study, root.name)
+        clear_unused_studies()
+    except (Problem, OSError, ValueError, shutil.Error) as error:
+        print(f"Added study not kept: {type(error).__name__}", flush=True)
+
+
+def study_downloaded(study, cache):
+    """A study that was downloaded stays for itself, and so do the open ones that were added to it."""
+    try:
+        with CLEAR_LOCK:
+            links = load_links()
+            if links.pop((study, cache), None):
+                save_links(links)
+    except OSError as error:
+        print(f"Download still linked to a main study: {type(error).__name__}", flush=True)
+    for other, added in list(ADDED_STUDIES.items()):
+        if study in added["with"]:
+            keep_with_main_study(other)
+    clear_unused_studies()
 
 
 def export_study_labels(path, compact=False):
@@ -2579,6 +2713,17 @@ def forget_study(directory, study, key):
 
 
 def delete_downloads(body):
+    with CLEAR_LOCK:
+        result = delete_selected_downloads(body)
+        try:
+            linked = remove_linked_studies({(entry["study"], entry["cache"]) for entry in result["deleted"]})
+        except OSError:
+            linked = []
+        result["deleted"] += [{"study": study, "cache": cache} for study, cache in linked]
+        return result
+
+
+def delete_selected_downloads(body):
     if set(body) == {"all"} and body["all"] is True:
         targets = list(cache_study_directories())
     else:
@@ -2859,6 +3004,10 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem(400, "Select between 1 and 30 studies.")
         if not isinstance(temporary, bool):
             raise Problem(400, "Invalid download mode.")
+        mains = body.get("with", [])
+        if not isinstance(mains, list) or len(mains) > 100 or not all(isinstance(main, str) for main in mains):
+            raise Problem(400, "Invalid main study.")
+        mains = {uid(main) for main in mains}
         targets = []
         for entry in entries:
             if not isinstance(entry, dict) or not isinstance(entry.get("study"), str) or \
@@ -2866,6 +3015,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(400, "Invalid study in the download list.")
             targets.append((uid(entry["study"]), entry.get("patient", "")))
         server = pick_server(server_id)
+        if temporary and mains:
+            for study, _ in targets:
+                ADDED_STUDIES[study] = {"with": mains, "server": server, "cache": None}
         cached_results = cached_search_results([study for study, _ in targets], server) if temporary else {}
         for study, patient in targets:
             if progressive:
@@ -2937,9 +3089,17 @@ class Handler(BaseHTTPRequestHandler):
             for _ in pool.map(retrieve_target, enumerate(targets)):
                 pass
         emit({"finished": True})
-        if temporary:
-            for entry, location in opened:
-                Thread(target=hold_opened_study, args=(entry, location), daemon=True).start()
+        def settle():
+            for study, cache in opened:
+                if not temporary:
+                    study_downloaded(study, cache)
+                    continue
+                hold_opened_study(study, cache)
+                # Trying a failed transfer again does not repeat the main study, so it is remembered here.
+                if (added := ADDED_STUDIES.get(study)) and not added["cache"]:
+                    added["cache"] = cache
+                    keep_with_main_study(study)
+        Thread(target=settle, daemon=True).start()
 
     def get(self):
         url = urlsplit(self.path)

@@ -348,6 +348,98 @@ class GatewayTests(unittest.TestCase):
             caught.exception.close()
         limit.unlink()
 
+    def test_added_studies_stay_as_long_as_their_main_study(self):
+        saved = lambda: {item["study"] for item in json.loads(self.call("/api/downloads"))}
+        caches = lambda: {item["study"]: item["cache"] for item in json.loads(self.call("/api/downloads"))}
+
+        def wait(expected):
+            deadline = time.monotonic() + 10
+            while saved() != expected:
+                self.assertLess(time.monotonic(), deadline, saved())
+                time.sleep(.05)
+
+        def add(study, *mains):
+            events = [json.loads(line) for line in self.call("/api/retrieve", {
+                "server": "demo", "temporary": True, "with": mains,
+                "studies": [{"study": study, "patient": "DEMO"}]}).splitlines()]
+            return next(event["cache"] for event in events if "cache" in event)
+
+        def delete(study):
+            return {item["study"] for item in json.loads(self.call("/api/downloads/delete", {
+                "study": study, "cache": caches()[study]}))["deleted"]}
+
+        def close():
+            for path in (self.folder / "session").glob("*/*"):
+                shutil.rmtree(path)
+
+        self.call("/api/downloads/delete", {"all": True})
+        main, other, prior, second, own = studies = [f"{ROOT_UID}.{number}" for number in range(60, 65)]
+        for study in studies:
+            STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+        # Both were only opened, so both go when they are closed.
+        self.retrieve(main)
+        add(prior, main)
+        time.sleep(.3)
+        self.assertEqual(saved(), set())
+        # Downloading the main study while they are open keeps both.
+        self.retrieve(main, temporary=False)
+        wait({main, prior})
+        image = next(path for path in (self.folder / "session").rglob("*.dcm") if prior in str(path))
+        self.assertEqual(image.stat().st_nlink, 2)
+        close()
+        # A study added to a study that was added, one that was also downloaded, and one with two main studies.
+        self.retrieve(other, temporary=False)
+        self.retrieve(own, temporary=False)
+        add(second, prior)
+        add(own, main)
+        wait({main, prior, other, own, second})
+        add(prior, other)
+        time.sleep(.3)
+        close()
+        self.assertEqual(delete(main), {main})
+        self.assertEqual(saved(), {prior, other, own, second})
+        # The prior is on screen when its last main study goes. It stays readable until it is closed.
+        cache = caches()[prior]
+        self.image(prior, cache, 1)
+        self.assertEqual(delete(other), {other, prior, second})
+        self.assertEqual(saved(), {own})
+        self.assertGreater(len(self.image(prior, cache, 2)), 512)
+        close()
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.image(prior, cache, 2)
+        caught.exception.close()
+        # Downloading an added study makes it stay for itself.
+        self.retrieve(main, temporary=False)
+        add(prior, main)
+        wait({own, main, prior})
+        self.retrieve(prior, temporary=False)
+        time.sleep(.3)
+        self.assertEqual(delete(main), {main})
+        self.assertEqual(saved(), {own, prior})
+        # A full disk clears an added study with its main study, and using either one counts for both.
+        self.call("/api/downloads/delete", {"all": True})
+        for study in (main, other):
+            self.retrieve(study, temporary=False)
+        add(prior, main)
+        wait({main, other, prior})
+        close()
+        folder = self.folder / "temp" / "PACSman Desktop"
+        for path in folder.rglob("download-summary-v1.json"):
+            item = json.loads(path.read_text())
+            hours = {main: 9, prior: 2, other: 5}.get(item["study"])
+            if hours:
+                path.write_text(json.dumps({**item, "size": 2 ** 29}))
+                os.utime(path, (time.time() - hours * 3600,) * 2)
+        self.call("/api/download-limit", {"gigabytes": 1})
+        self.assertEqual(saved(), {main, prior})
+        for path in folder.rglob("download-summary-v1.json"):
+            item = json.loads(path.read_text())
+            path.write_text(json.dumps({**item, "size": 2 ** 30}))
+            os.utime(path, (time.time() - 5 * 3600,) * 2)
+        self.call("/api/download-limit", {"gigabytes": 1})
+        self.assertEqual(saved(), set())
+        (self.folder / "data" / "download-limit.json").unlink()
+
     def test_progressive_open_serves_every_image(self):
         study = ROOT_UID + ".8"
         STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]

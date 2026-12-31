@@ -67,7 +67,8 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
     const repeated = [running, ...waiting].some(task =>
       task?.action === action && task.entry.study === entry.study && task.session === session);
     if (repeated && action !== "export") return;
-    waiting.push({ action, entry, options, session });
+    // An added study stays on this PC for as long as the ones it was added to.
+    waiting.push({ action, entry, options, session, main: action === "add" ? [...first] : [] });
     paint();
     if (running) return;
     while ((running = waiting.shift())) {
@@ -100,7 +101,7 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
     }
   }
 
-  async function retrieve({ action, entry, options, session: requested }) {
+  async function retrieve({ action, entry, options, main, session: requested }) {
     const { study, patient, server } = entry;
     const progress = { message: entry.title, patient: entry.name, detail: entry.date, state: "Opening",
       total: entry.instances > 0 ? entry.instances : undefined };
@@ -110,7 +111,7 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
     try {
       onStatus("Opening study…");
       showTransfer(progress);
-      const response = await desktop.request("/api/retrieve", post({ server, temporary: true, progressive, studies: [{ study, patient }] }));
+      const response = await desktop.request("/api/retrieve", post({ server, temporary: true, progressive, with: main, studies: [{ study, patient }] }));
       if (!response.ok) throw Error((await response.json()).error || "Could not retrieve the study.");
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffered = "", result, finished = false, failure;
