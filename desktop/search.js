@@ -1,6 +1,22 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
+const startPage = window.parent === window ? undefined : window.parent.pacsmanStartPage;
+if (startPage) {
+  document.body.classList.add("start-page");
+  for (const button of document.querySelectorAll("[data-choose]")) button.onclick = () => startPage.choose(button.dataset.choose);
+  for (const type of ["dragover", "dragleave", "drop"]) {
+    window.addEventListener(type, event => {
+      if (event.dataTransfer?.types.includes("Files")) {
+        event.preventDefault();
+        startPage.drag(type, event.dataTransfer);
+      }
+    });
+  }
+  window.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open], .study-menu:not([hidden])")) startPage.leave();
+  }, true);
+}
 const studies = byId("studies");
 const status = byId("status");
 const searchButton = byId("search").querySelector("button[type=submit]");
@@ -113,7 +129,7 @@ const searchResults = createStudyTable(studies, studyColumns(), {
 });
 
 
-const refreshShown = () => { if (!document.hidden && studies.tBodies[0].rows.length) void refreshStored(); };
+const refreshShown = () => { if (!document.hidden && !window.frameElement?.inert && studies.tBodies[0].rows.length) void refreshStored(); };
 window.addEventListener("focus", refreshShown);
 setInterval(refreshShown, 15000);
 
@@ -205,6 +221,7 @@ function dateQuery() {
 function showNote(note) {
   byId("search-progress").hidden = note !== "searching";
   byId("no-studies").hidden = note !== "empty";
+  byId("no-pacs").hidden = true;
 }
 function searchedFor() {
   const chosen = modalityFilters.filter(input => input.checked).map(input => input.value);
@@ -281,7 +298,7 @@ async function findRisStudy(accession, current) {
   await window.pacsSettingsReady();
   if (searchButton.dataset.noServers) {
     throw Error("No PACS server is configured. " +
-      "Open Search and click the gear to add a server, then open the study from the RIS again.");
+      "Open the patient list and click the gear to add a server, then open the study from the RIS again.");
   }
   const picker = byId("pacs-server");
   const server = picker.value;
