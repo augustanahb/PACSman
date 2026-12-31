@@ -59,6 +59,11 @@
 
   dialog[open] { animation: dialog-in var(--spring-time) var(--spring); }
   dialog[open]::backdrop { animation: fade-in .2s; }
+  /* Closing takes 75 ms, as in Google's guide. The dialog no longer takes clicks by then. */
+  dialog { transition: opacity .075s linear, scale .075s linear, overlay .075s allow-discrete, display .075s allow-discrete; }
+  dialog::backdrop { transition: opacity .075s linear, overlay .075s allow-discrete, display .075s allow-discrete; }
+  dialog:not([open]) { opacity: 0; scale: .95; pointer-events: none; }
+  dialog:not([open])::backdrop { opacity: 0; }
   .settings-content > section:not([hidden]) { animation: section-in var(--spring-time) var(--spring); }
   #update-notice:not([hidden]) { animation: notice-in var(--spring-time) var(--spring); }
   #pacs-transfer:not([hidden]), #sidebar-transfers:not([hidden]) { animation: fade-in .2s; }
