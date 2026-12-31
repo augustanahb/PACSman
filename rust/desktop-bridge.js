@@ -99,9 +99,6 @@
     },
     showDownloads: () => invoke("pacs_show_tool", { tool: "downloads" }),
     saveSnapshot: png => invoke("save_snapshot", png),
-    // Nothing in the app opens the Worklist window now: the patient list took its place.
-    showCompanionStudies: /Windows|Linux/.test(navigator.userAgent)
-      ? () => invoke("pacs_show_tool", { tool: "companion" }) : undefined,
     setDownloadLocation: reset => invoke("pacs_set_download_location", { reset }),
     setCompanionFolder: reset => invoke("pacs_set_companion_folder", { reset }),
     companionService: enable => invoke("pacs_companion_service", { enable }),

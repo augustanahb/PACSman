@@ -54,6 +54,7 @@ MOVE_PORT = []
 
 def ct(study, number):
     ds = instance(study, 1, number)
+    ds.PatientBirthDate, ds.PatientSex, ds.AccessionNumber = "19700101", "F", "A1"
     ds.StudyDate = date.today().strftime("%Y%m%d")
     ds.ImageOrientationPatient, ds.ImagePositionPatient = [1, 0, 0, 0, 1, 0], [0, 0, number]
     ds.Rows = ds.Columns = 64
@@ -438,7 +439,7 @@ class SharedCacheTests(unittest.TestCase):
     def test_companion_knows_when_another_pc_reads_a_study(self):
         study = self.cache_study(36)
         self.share.used_at = None
-        self.call("/api/companion/studies")
+        self.call("/api/stored-studies")
         self.assertFalse(self.share.used_within(60))
         self.open(study)
         self.assertTrue(self.share.used_within(60))
@@ -543,8 +544,7 @@ class SharedCacheTests(unittest.TestCase):
         settings.parent.mkdir(exist_ok=True)
         settings.write_text(json.dumps(updated))
         self.addCleanup(settings.unlink)
-        listed = [item["study"] for item in json.loads(self.call("/api/companion/studies"))]
-        self.assertIn(study, listed)
+        self.assertIn(study, json.loads(self.call("/api/stored-studies")))
 
         for bad in (str(location), str(chosen / "missing"), "relative"):
             with self.assertRaises((OSError, ValueError)):
@@ -585,7 +585,12 @@ class SharedCacheTests(unittest.TestCase):
         self.open(study)  # Opening keeps only a temporary copy.
         self.assertNotIn(study, json.loads(self.call("/api/stored-studies")))
         self.call("/api/retrieve", {"server": "demo", "studies": [{"study": study, "patient": "DEMO"}]})
-        self.assertEqual(json.loads(self.call("/api/stored-studies"))[study], 20)
+        stored = json.loads(self.call("/api/stored-studies"))[study]
+        self.assertEqual(stored["instances"], 20)
+        # The patient list shows a stored study with the same columns when the PACS cannot be reached.
+        [shared] = [item for item in json.loads(self.call("/api/shared-cache/studies"))["studies"] if item["study"] == study]
+        for item in (stored, shared):
+            self.assertLessEqual({"00080020", "00080050", "00100020", "00100030", "00100040", "modalities"}, item.keys())
 
     def test_worklist_explains_an_old_companion(self):
         read = self.share.read

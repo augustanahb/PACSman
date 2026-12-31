@@ -408,7 +408,8 @@ def use_shared_cache():
     SHARED_CACHE = shared_cache.SharedCache(**saved) if saved.get("host") and not COMPANION_MODE else None
 
 
-SHARED_STUDY_FIELDS = ("00080020", "00080030", "00081030", "00100010", "00100020", "instances", "size", "modalities")
+SHARED_STUDY_FIELDS = ("00080020", "00080030", "00080050", "00081030", "00100010", "00100020", "00100030", "00100040",
+                       "instances", "size", "modalities")
 
 
 def shared_studies(retry=False):
@@ -2326,6 +2327,7 @@ def cache_download_summary(directory, study, cache):
             if path.parent not in series_seen:
                 ds = dcmread(path, stop_before_pixels=True, specific_tags=[
                     "PatientName", "PatientID", "StudyDescription", "StudyDate", "StudyTime", "Modality",
+                    "PatientBirthDate", "PatientSex", "AccessionNumber",
                 ])
                 series_seen.add(path.parent)
                 if ds.get("Modality"):
@@ -2351,10 +2353,10 @@ def cache_download_summary(directory, study, cache):
     return item
 
 
-def downloaded_studies(*, companion=False):
+def downloaded_studies():
     result = []
     seen = set()
-    for directory in cache_study_directories(companion=companion):
+    for directory in cache_study_directories():
         key = stored_study_key(directory) if not re.fullmatch(UID_PATTERN, directory.name, re.ASCII) else (directory.name, directory.parent.name)
         if key in seen:
             continue
@@ -2365,9 +2367,9 @@ def downloaded_studies(*, companion=False):
     return sorted(result, key=study_order, reverse=True)
 
 
-def stored_counts():
-    """The number of images in the largest copy of each study that Downloads or Companion keeps on this PC."""
-    counts = {}
+def stored_studies():
+    """Describe the largest copy of each study that Downloads or Companion keeps on this PC, by study."""
+    largest = {}
     for companion in (False, True):
         for directory in cache_study_directories(companion=companion):
             if directory.name.startswith("incoming-"):
@@ -2375,9 +2377,9 @@ def stored_counts():
             key = (directory.name, directory.parent.name) if re.fullmatch(
                 UID_PATTERN, directory.name, re.ASCII) else stored_study_key(directory)
             summary = cache_download_summary(directory, *key)
-            if summary:
-                counts[key[0]] = max(counts.get(key[0], 0), summary["instances"])
-    return counts
+            if summary and summary["instances"] > largest.get(key[0], {"instances": 0})["instances"]:
+                largest[key[0]] = summary
+    return largest
 
 
 def saved_studies():
@@ -3271,11 +3273,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/companion":
             self.json(200, companion_settings.describe(sys.modules[__name__]))
             return
-        if url.path == "/api/companion/studies":
-            self.json(200, downloaded_studies(companion=True))
-            return
         if url.path == "/api/stored-studies":
-            self.json(200, stored_counts())
+            self.json(200, stored_studies())
             return
         if url.path == "/api/shared-cache/studies":
             self.json(200, shared_studies(parse_qs(url.query).get("retry") == ["1"]))

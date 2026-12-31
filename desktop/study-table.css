@@ -38,7 +38,7 @@ svg.symbol { width: 18px; height: 18px; flex: none; fill: currentColor; stroke: 
 .study-menu svg { color: var(--muted); }
 .study-menu hr { width: 100%; margin: 2px 0; border: 0; border-top: 1px solid var(--line); }
 
-/* The Worklist window and the patient list have a row of filters under the column names. */
+/* The patient list has a row of filters under the column names. */
 .study-table thead:has(.study-filters) { position: sticky; top: 0; z-index: 1; }
 .study-table thead:has(.study-filters) th { position: static; }
 .study-filters td { padding: 0 0 2px; background: var(--bg); box-shadow: 0 -3px var(--bg); }
