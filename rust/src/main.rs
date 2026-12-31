@@ -318,6 +318,18 @@ async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<S
     validate_entries(&entries)?;
     let progressive = progressive.unwrap_or(false);
     let destination = match target.as_str() {
+        // A newer copy of a study that this viewer already shows. It is only kept until the viewer closes it.
+        "update" if from_viewer => {
+            let studies = app.state::<OpenStudies>();
+            let mut studies = studies.0.lock().map_err(message)?;
+            let open = studies.entry(owner.into()).or_default();
+            for entry in entries {
+                if !open.contains(&entry) {
+                    open.push(entry);
+                }
+            }
+            return Ok(());
+        }
         "new" => {
             let label = format!("viewer-{}", NEXT_VIEWER.fetch_add(1, Ordering::Relaxed));
             let pending = app.state::<PendingStudies>();

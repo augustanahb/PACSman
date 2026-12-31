@@ -11,6 +11,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 
@@ -27,6 +28,7 @@ STUDIES = {}
 FAILING = set()
 PARTIAL = {}  # Study UID: images sent before the transfer fails
 SLOW = {}  # Study UID: seconds between images
+FIND_DELAY = {}  # Study UID: seconds before the PACS answers a query
 
 
 def instance(study, series, number, storage=sop.CTImageStorage):
@@ -50,6 +52,7 @@ def instance(study, series, number, storage=sop.CTImageStorage):
 
 def find(event):
     study = event.identifier.StudyInstanceUID
+    time.sleep(FIND_DELAY.get(study, 0))
     if event.identifier.QueryRetrieveLevel == "SERIES":
         series = [str(ds.SeriesInstanceUID) for ds in STUDIES.get(study, [])]
         for uid in dict.fromkeys(series):
@@ -250,15 +253,54 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(final.get("instances"), 3, final)
         self.assertEqual(set(ROGUE), {0x0124})
 
-    def test_downloads_list_refresh(self):
+    def test_newer_images_of_a_download(self):
         study = ROOT_UID + ".7"
         STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
         first, _ = self.retrieve(study, False)
         entries = [{"study": study, "cache": first["cache"]}]
+        self.assertEqual(json.loads(self.call("/api/downloads/newer", {"entries": entries})), [])
         STUDIES[study] += [instance(study, 1, n) for n in range(4, 7)]
-        result = json.loads(self.call("/api/downloads/refresh", {"entries": entries}))
-        self.assertEqual(result, {"warnings": [], "replacements": []})
+        newer = json.loads(self.call("/api/downloads/newer", {"entries": entries}))
+        self.assertEqual(newer, [{"study": study, "server": "demo", "images": 3}])
+        final, warnings = self.retrieve(study)
+        self.assertEqual((final["instances"], final["cache"], warnings), (6, first["cache"], []))
         self.assertEqual(self.images(study, first["cache"]), 6)
+
+    def test_saved_study_opens_without_waiting_for_the_pacs(self):
+        for number, temporary in ((20, False), (21, True)):
+            study = f"{ROOT_UID}.{number}"
+            STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+            first, _ = self.retrieve(study, temporary)
+            STUDIES[study].append(instance(study, 1, 4))
+            FIND_DELAY[study] = 3
+            started = time.monotonic()
+            events = [json.loads(line) for line in self.call("/api/retrieve", {
+                "server": "demo", "temporary": True, "progressive": True,
+                "studies": [{"study": study, "patient": "DEMO"}]}).splitlines()]
+            self.assertLess(time.monotonic() - started, 2)
+            self.assertIn({"instances": 3, "cache": first["cache"], "index": 0}, events)
+            self.assertFalse(any("preview" in event for event in events), events)
+            del FIND_DELAY[study]
+            newer = json.loads(self.call("/api/downloads/newer", {"entries": [{"study": study, "cache": first["cache"]}]}))
+            self.assertEqual(newer, [{"study": study, "server": "demo", "images": 1}])
+
+    def test_saved_images_can_be_read_while_newer_ones_arrive(self):
+        for number, temporary in ((22, False), (23, True)):
+            study = f"{ROOT_UID}.{number}"
+            STUDIES[study] = [instance(study, 1, n) for n in range(1, 21)]
+            first, _ = self.retrieve(study, temporary)
+            STUDIES[study].append(instance(study, 1, 21))
+            SLOW[study] = 0.03
+            with ThreadPoolExecutor(1) as pool:
+                update = pool.submit(self.retrieve, study)
+                reads = 0
+                while not update.done():
+                    self.assertGreater(len(self.image(study, first["cache"], reads % 20 + 1)), 512)
+                    reads += 1
+            self.assertEqual(update.result()[0]["instances"], 21)
+            self.assertGreater(reads, 20)
+            self.assertGreater(len(self.image(study, first["cache"], 21)), 512)
+        self.assertEqual(list((self.folder / "session").rglob("replaced-*")), [])
 
     def test_progressive_open_serves_every_image(self):
         study = ROOT_UID + ".8"
