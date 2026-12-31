@@ -20,7 +20,7 @@
   .toolbar .window-preset-control > button:enabled:active,
   #open-viewer-settings:active,
   .reference-menu > summary:active,
-  .series-actions button:enabled:active,
+  .series-actions.series-actions button:enabled:active,
   .series-view-controls button:enabled:active,
   .close-button:enabled:active,
   .volume-group > button:enabled:active,
