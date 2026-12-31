@@ -14,7 +14,7 @@ if (startPage) {
     });
   }
   window.addEventListener("keydown", event => {
-    if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open], .study-menu:not([hidden])")) startPage.leave();
+    if (event.key === "Escape" && !event.defaultPrevented && !(event.target.type === "search" && event.target.value) && !document.querySelector("dialog[open], .study-menu:not([hidden])")) startPage.leave();
   }, true);
 }
 const studies = byId("studies");
@@ -83,6 +83,7 @@ const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), action => {
   } else if (action === "patient") {
     const [study] = searchResults.selection();
     if (!study?.patient) return;
+    for (const input of listFilters) input.value = "";
     byId("worklist-patient").value = "id:" + study.patient;
     searchAllDates();
   } else retrieveSelected(action);
@@ -116,6 +117,7 @@ async function refreshStored() {
 
 const searchResults = createStudyTable(studies, studyColumns(), {
   sortable: true,
+  filters: Boolean(startPage),
   defaultSort: { id: "date", direction: -1 },
   openSelection: true,
   mark: storedMark,
@@ -128,6 +130,12 @@ const searchResults = createStudyTable(studies, studyColumns(), {
   },
 });
 
+// The boxes under the column names narrow the studies that are already listed.
+const listFilters = [...studies.querySelectorAll(".study-filters input")];
+let showCount = () => {};
+for (const input of listFilters) {
+  input.addEventListener("input", () => showCount());
+}
 
 const refreshShown = () => { if (!document.hidden && !window.frameElement?.inert && studies.tBodies[0].rows.length) void refreshStored(); };
 window.addEventListener("focus", refreshShown);
@@ -263,9 +271,14 @@ byId("search").addEventListener("submit", async (event) => {
   try {
     const result = await json("/dicomweb/studies?" + query);
     if (run !== searchRun) return;
-    status.textContent = result.length ? result.length + " matching studies" : "No matching studies.";
     const server = query.get("server") || "";
     searchResults.setItems(searchEntries(result, server));
+    showCount = () => {
+      const filtered = listFilters.some(input => input.value.trim());
+      status.textContent = !result.length ? "No matching studies." : filtered
+        ? `${studies.tBodies[0].rows.length} of ${result.length} studies match the filters` : result.length + " matching studies";
+    };
+    showCount();
     showNote(result.length ? "" : "empty");
     void refreshStored();
   } catch (error) {

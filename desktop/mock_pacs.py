@@ -44,6 +44,8 @@ def make_images(study, accession, description):
             ds.FrameOfReferenceUID = f"{study}.99"
             ds.PatientName = "SYNTHETIC^DEMO"
             ds.PatientID = "DEMO001"
+            ds.PatientBirthDate = "19720615"
+            ds.PatientSex = "F"
             ds.Modality = "CT"
             ds.StudyDate = date.today().strftime("%Y%m%d")
             ds.StudyTime = "120000"

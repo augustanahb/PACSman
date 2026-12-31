@@ -21,6 +21,12 @@
   message.setAttribute("role", "status");
   document.querySelector("main").append(message);
 
+  // The name of the app, where the image tools are while a study is open.
+  const title = document.createElement("div");
+  title.id = "app-title";
+  title.innerHTML = '<img src="/desktop/icons/pacsman.png" width="20" height="20" alt="">PACSman';
+  document.querySelector("header").append(title);
+
   const studiesOnScreen = () => new Set([...seriesList.querySelectorAll("[data-study]")].map(heading => heading.dataset.study));
   const refresh = () => frame?.contentWindow.dispatchEvent(new frame.contentWindow.Event("pacs-search-refresh"));
   const isShown = () => root.classList.contains("show-study-list");
