@@ -59,10 +59,21 @@
 
   dialog[open] { animation: dialog-in var(--spring-time) var(--spring); }
   dialog[open]::backdrop { animation: fade-in .2s; }
+  /* Closing takes 75 ms, as in Google's guide. The dialog no longer takes clicks by then. */
+  dialog { transition: opacity .075s linear, scale .075s linear, overlay .075s allow-discrete, display .075s allow-discrete; }
+  dialog::backdrop { transition: opacity .075s linear, overlay .075s allow-discrete, display .075s allow-discrete; }
+  dialog:not([open]) { opacity: 0; scale: .95; pointer-events: none; }
+  dialog:not([open])::backdrop { opacity: 0; }
+  /* Search and Downloads are windows of their own, so their contents move and the frame stays. show_tool and close_tool
+     in rust/src/main.rs set the class. A closed window stays empty, so it never shows its old contents when it opens. */
+  /* No bounce and no slide, so the page never outgrows the window and flashes a scroll bar. */
+  .tool-window:not(.is-closed) body { transform-origin: 50% 100%; animation: window-in .3s cubic-bezier(.05, .7, .1, 1); }
+  .tool-window.is-closed body { opacity: 0; scale: .97; pointer-events: none; transition: opacity .075s linear, scale .075s linear; }
   .settings-content > section:not([hidden]) { animation: section-in var(--spring-time) var(--spring); }
   #update-notice:not([hidden]) { animation: notice-in var(--spring-time) var(--spring); }
   #pacs-transfer:not([hidden]), #sidebar-transfers:not([hidden]) { animation: fade-in .2s; }
   @keyframes dialog-in { from { opacity: 0; scale: .9; translate: 0 16px; } 40% { opacity: 1; } }
+  @keyframes window-in { from { opacity: 0; scale: .94; } 50% { opacity: 1; } }
   @keyframes section-in { from { opacity: 0; translate: 0 14px; } 60% { opacity: 1; } }
   @keyframes notice-in { from { opacity: 0; translate: 0 32px; } 40% { opacity: 1; } }
   @keyframes fade-in { from { opacity: 0; } }
