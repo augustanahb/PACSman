@@ -1600,7 +1600,27 @@ function start() {
     return new Set(groups.map(items => value(items[0], "0020000D")));
   }
 
-  async function displayCachedStudies(entries, append, signal) {
+  // Whether the person went on with something else after they asked for these studies. They then stay off the screen.
+  async function movedOn(request) {
+    return Boolean(request?.requested && await window.pacsmanDesktop.movedOn?.(request.requested));
+  }
+
+  // Tells the person when studies that stayed off the screen have arrived.
+  async function announceStudies(entries, name) {
+    try {
+      for (const { study, cache } of entries) {
+        // Reading it from the end leaves out the images.
+        let state;
+        while (!(state = await json(studyUrl(study, cache) + "/progress?offset=999999999")).finished) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        if (state.error) return;
+      }
+      window.dispatchEvent(new CustomEvent("pacsman-study-ready", { detail: { entries, name } }));
+    } catch (error) { console.warn(error); }
+  }
+
+  async function displayCachedStudies(entries, append, signal, request) {
     const loaded = [];
     const imageItems = [];
     const existing = append ? studiesOnScreen() : new Set();
@@ -1626,6 +1646,11 @@ function start() {
       }
     }
     if (loaded.length) {
+      if (!append && await movedOn(request)) {
+        window.dispatchEvent(new CustomEvent("pacsman-study-ready", { detail: { entries, name: request.name } }));
+        return loaded.length;
+      }
+      if (signal.aborted) return 0;
       if (!append) {
         gridLayout = "";
 
@@ -1733,7 +1758,7 @@ function start() {
     try {
       const response = await window.pacsmanDesktop.request("/api/retrieve", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ server: details.server, temporary: true, progressive: true,
+        body: JSON.stringify({ server: details.server, temporary: true, progressive: true, viewer: window.pacsmanDesktop.viewer,
           studies: [{ study, patient: String(value(item, "00100020") || "") }] }),
       });
       if (!response.ok) throw new Error((await response.json()).error || "The PACS transfer could not be retried.");
@@ -1835,7 +1860,7 @@ function start() {
       const item = groups.find(items => value(items[0], "0020000D") === study)[0];
       const response = await window.pacsmanDesktop.request("/api/retrieve", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ server, temporary: true, studies: [{ study, patient: String(value(item, "00100020") || "") }] }),
+        body: JSON.stringify({ server, temporary: true, viewer: window.pacsmanDesktop.viewer, studies: [{ study, patient: String(value(item, "00100020") || "") }] }),
       });
       if (!response.ok) throw new Error((await response.json()).error || "The PACS transfer could not be started.");
       const events = (await response.text()).split("\n").filter(Boolean).map(line => JSON.parse(line));
@@ -1870,7 +1895,7 @@ function start() {
     if (shown || incompleteStudies.has(study)) showIncompleteStudies();
   }
 
-  async function browsePacsTransfer(entries, append, retry = false) {
+  async function browsePacsTransfer(entries, append, retry = false, request) {
     if (append && pacsTransfer) {
       // Another study is still arriving. Follow both, or the first one would stay incomplete.
       const known = new Set([...studiesOnScreen(), ...pacsTransfer.states.map(state => state.study)]);
@@ -1882,6 +1907,7 @@ function start() {
       }
       return;
     }
+    const interrupted = append ? undefined : pacsTransfer;
     const transfer = { states: [],
       order: [...new Set([...(append ? studiesOnScreen() : []), ...entries.map(entry => entry.study)])] };
     pacsTransfer = transfer;
@@ -1955,6 +1981,16 @@ function start() {
           await new Promise(resolve => setTimeout(resolve, 100));
           if (pacsTransfer !== transfer) return;
         }
+        if (additions.size && !displayed && await movedOn(request)) {
+          if (pacsTransfer !== transfer) return;
+          pacsTransfer = undefined;
+          void announceStudies(entries, request.name);
+          // The study that stays on screen can have stopped halfway. Following it again says so and offers to retry.
+          const left = interrupted?.states.filter(state => !state.finished) ?? [];
+          if (left.length) await browsePacsTransfer(left.map(({ study, cache }) => ({ study, cache })), true, true);
+          return;
+        }
+        if (pacsTransfer !== transfer) return;
         if (additions.size && !displayed) {
           gridLayout = "";
 
@@ -2090,10 +2126,14 @@ function start() {
   byId("close-ris-status").onclick = () => showRisStatus("");
   window.pacsmanDesktop?.onRisStatus?.(showRisStatus)?.catch(console.error);
 
-  window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
+  window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive, request) => {
     window.dispatchEvent(new CustomEvent("pacsman-opening-studies", { detail: entries.map(entry => entry.study) }));
     const session = append ? openingSession : ++openingSession;
-    if (!append) showUpdateNotice("");
+    if (!append) {
+      showUpdateNotice("");
+      // What was still on its way to this window is not wanted anymore.
+      window.pacsmanDesktop.stopOpening?.(entries.map(entry => entry.study)).catch(console.error);
+    }
     if (append) {
       // Let a study that is being indexed get on screen first. Closing the viewer cancels both.
       while (cachedOpen) await cachedOpen.settled;
@@ -2104,8 +2144,8 @@ function start() {
       otherStudies?.show("", []);
     }
     try {
-      if (progressive) await browsePacsTransfer(entries, append);
-      else await openCached(entries, append);
+      if (progressive) await browsePacsTransfer(entries, append, false, request);
+      else await openCached(entries, append, request);
     } catch (error) {
       imageStatus.textContent = error.message;
     }
@@ -2114,7 +2154,7 @@ function start() {
     if (session === openingSession) void updateSavedStudies(entries);
   });
 
-  async function openCached(entries, append) {
+  async function openCached(entries, append, request) {
     const controller = new AbortController();
     cachedOpen = controller;
     let settle;
@@ -2126,7 +2166,7 @@ function start() {
         pacsTransfer = undefined;
         pacsLoadingStudies.clear();
       }
-      if (!await displayCachedStudies(entries, append, controller.signal) && !append && !controller.signal.aborted) {
+      if (!await displayCachedStudies(entries, append, controller.signal, request) && !append && !controller.signal.aborted) {
         imageStatus.textContent = "No supported images in the selected studies.";
       }
     } catch (error) {
@@ -2149,6 +2189,7 @@ function start() {
     importStatus.textContent = "";
     imageStatus.textContent = "";
     updateLayoutChoice();
+    window.pacsmanDesktop?.stopOpening?.().catch(console.error);
     window.pacsmanDesktop?.closeCachedStudies?.().catch(error => {
       importStatus.textContent = error.message;
     });

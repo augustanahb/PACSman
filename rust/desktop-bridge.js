@@ -61,6 +61,7 @@
     return zipStorage;
   }
 
+  const windowLabel = window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? "";
   window.pacsmanDesktop = Object.freeze({
     diskBackedZip: typeof navigator.storage?.getDirectory === "function",
     prepareZipStorage,
@@ -110,7 +111,24 @@
     managedDownloads: true,
     reportTransferProgress: progress => invoke("pacs_transfer_progress", { progress }),
     onTransferProgress: callback => listen("pacsman-transfer-progress", event => callback(event.payload)),
-    openCachedStudies: (entries, target, progressive = false) => invoke("pacs_open_studies", { entries, target, progressive }),
+    // Resolves to false if the person moved on after they asked for the studies, at `requested`. Once they
+    // have arrived, the viewer then says that they are ready, by this `name`.
+    openCachedStudies: (entries, target, progressive = false, { requested = Date.now(), name } = {}) =>
+      invoke("pacs_open_studies", { entries, target, progressive, requested, name: name?.slice(0, 250) }),
+    // The person looked at something else at this time. `changed` if the study on screen went away too.
+    browsed: (at = Date.now(), changed = false) => invoke("pacs_browsed", { at, changed }),
+    // Whether they did so after they asked for a study at this time.
+    movedOn: requested => invoke("pacs_moved_on", { requested }),
+    // The viewer window that this page belongs to. Studies on their way to it stop when another one replaces them.
+    viewer: windowLabel.slice(Math.max(0, windowLabel.indexOf("viewer-"))),
+    async stopOpening(studies = []) {
+      const response = await window.pacsmanDesktop.request("/api/retrieve/stop", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ viewer: window.pacsmanDesktop.viewer, studies }),
+      });
+      if (!response.ok) throw Error((await response.json()).error);
+    },
+    onStudyReady: callback => listen("pacsman-study-ready", event => callback(event.payload)),
     onOpenedFiles: callback => listen("pacsman-opened-files", callback).then(callback),
     takeOpenedFiles: () => invoke("pacs_take_files"),
     filesBeside: () => invoke("pacs_files_beside"),
@@ -123,7 +141,7 @@
     closeCachedStudies: () => invoke("pacs_close_studies"),
     exportStudies: (entries, zip, format) => invoke("pacs_export", { entries, zip, format }),
     onCachedStudies(callback) {
-      const receive = ({ entries, append, progressive }) => callback(entries, append, progressive);
+      const receive = ({ entries, append, progressive, requested, name }) => callback(entries, append, progressive, { requested, name });
       listen("pacsman-cached-studies", event => receive(event.payload))
         .then(() => invoke("pacs_take_studies"))
         .then(payload => { if (payload) receive(payload); })

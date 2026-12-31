@@ -22,7 +22,7 @@ from io import BytesIO
 from itertools import batched, groupby
 from pathlib import Path
 from queue import Empty
-from threading import Barrier, BoundedSemaphore, BrokenBarrierError, Condition, Event, Lock, RLock, Thread
+from threading import Barrier, BoundedSemaphore, BrokenBarrierError, Condition, Event, Lock, RLock, Thread, local as ThreadLocal
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -160,6 +160,12 @@ DOWNLOAD_SLOTS = BoundedSemaphore(DOWNLOAD_LIMIT)
 # Background downloads leave one transfer slot free for the study being opened.
 JOB_SLOTS = BoundedSemaphore(DOWNLOAD_LIMIT - 1)
 DOWNLOAD_RETRY_LOCK = Lock()
+# Studies being fetched for a viewer. A study that replaces them stops them, and downloads give way to them.
+OPENINGS = []
+OPENINGS_LOCK = Lock()
+CURRENT_OPENING = ThreadLocal()
+# While a study is being opened, a download takes one image in this many seconds, so that the PACS does not give up on it.
+GIVE_WAY_SECONDS = 2
 LISTENER = {"server": None, "state": "off", "message": "Not started."}
 TRANSFER_LOG_NAME = "transfer-errors.log"
 SHARED_LOG_NAME = "shared-cache.log"
@@ -171,6 +177,12 @@ class Problem(Exception):
     def __init__(self, status, message):
         super().__init__(message)
         self.status = status
+
+
+class OpeningStopped(Problem):
+    """The person chose another study while this one was still on its way."""
+    def __init__(self):
+        super().__init__(409, "Stopped, because another study was opened.")
 
 
 class TransferUnavailable(Problem):
@@ -755,6 +767,7 @@ def listener_store(event):
 
 
 def store_received(event, study, stage, receipt):
+    give_way(receipt)
     if receipt is not None:
         with receipt.store_lock:
             if receipt.stopped.is_set():
@@ -781,6 +794,69 @@ def record_received(event, study, stage, receipt):
     return status
 
 
+class Opening:
+    """The transfer of the studies that a person wants to see in one viewer."""
+    def __init__(self, viewer, studies):
+        self.viewer = viewer
+        self.studies = set(studies)
+        self.lock = Lock()
+        self.stopped = Event()
+        self.done = Event()
+        self.transferring = False
+        self.receipts = []
+        self.associations = []
+
+    def check(self):
+        if self.stopped.is_set():
+            raise OpeningStopped()
+
+    def follow(self, receipt=None, assoc=None):
+        with self.lock:
+            if receipt is not None:
+                self.receipts.append(receipt)
+            if assoc is not None:
+                self.associations.append(assoc)
+            stopped = self.stopped.is_set()
+        if stopped:
+            self.stop()
+            raise OpeningStopped()
+
+    def stop(self):
+        with self.lock:
+            self.stopped.set()
+            receipts, associations = list(self.receipts), list(self.associations)
+        for receipt in receipts:
+            receipt.stopped.set()
+        for assoc in associations:
+            if assoc.is_established:
+                assoc.abort(block=False)
+
+
+def stop_openings(viewer, studies):
+    """Stop what is still on its way to this viewer, except these studies."""
+    if not viewer:
+        return
+    with OPENINGS_LOCK:
+        replaced = [opening for opening in OPENINGS
+                    if opening.viewer == viewer and not opening.studies <= set(studies)]
+    for opening in replaced:
+        opening.stop()
+    # A PACS can refuse a second connection until the first one has closed.
+    deadline = time.monotonic() + 1
+    for opening in replaced:
+        opening.done.wait(max(0, deadline - time.monotonic()))
+
+
+def give_way(receipt):
+    """Let a download wait for the study that a person is opening now."""
+    if receipt is None or not receipt.gives_way:
+        return
+    deadline = time.monotonic() + GIVE_WAY_SECONDS
+    while any(opening.transferring for opening in list(OPENINGS)) and time.monotonic() < deadline:
+        if receipt.stopped.wait(.05):
+            return
+
+
 class TransferStats:
     def __init__(self, progress, index_images=False, received_instances=None, receive_limit=None):
         self.progress = progress
@@ -790,6 +866,7 @@ class TransferStats:
         self.last_report = None
         self.last_received = None
         self.stopped = Event()
+        self.gives_way = False
         self.store_lock = Lock()
         self.image_index = {} if index_images else None
         self.received_instances = received_instances
@@ -1243,6 +1320,7 @@ def copy_shared_files(cache, study, copies, stage, receipt):
             try:
                 while not receipt.stopped.is_set() and (file := copies.next(spare)):
                     try:
+                        give_way(receipt)
                         copy_file(connection, *file)
                     finally:
                         copies.done(file)
@@ -1512,6 +1590,8 @@ def retrieve(study, patient, server, progress=lambda _: None, temporary=False, j
     with (DOWNLOAD_SLOTS if job is None else nullcontext()), study_access(study):
         if job is not None and job["state"] != "running":
             raise Problem(409, "Download interrupted.")
+        if opening := getattr(CURRENT_OPENING, "opening", None):
+            opening.check()
         return retrieve_study(study, patient, server, progress, temporary, job)
 
 
@@ -1618,6 +1698,8 @@ def retrieve_study(study, patient, server, progress, temporary, job, *, receive_
             return fetch_study(study, patient, server, progress, temporary, job,
                                replacing=directory, expected=expected, **options)
         except (Problem, OSError):
+            if opening := getattr(CURRENT_OPENING, "opening", None):
+                opening.check()
             if job is not None:
                 raise
             STUDY_DIRS[study] = directory
@@ -1685,6 +1767,10 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
         received = {path.stem for path in stage.glob("*/*.dcm")}
         receipt = TransferStats(progress, index_images=True, received_instances=received,
                                 receive_limit=receive_limit)
+        receipt.gives_way = job is not None
+        if opening := getattr(CURRENT_OPENING, "opening", None):
+            CURRENT_OPENING.receipt = receipt
+            opening.follow(receipt)
         if job is not None:
             with DOWNLOAD_LOCK:
                 if job["state"] != "running":
@@ -1775,12 +1861,16 @@ def discard_download_stage(stage, receipt=None):
 
 
 def bind_download_association(job, assoc):
-    if not job:
+    opening = getattr(CURRENT_OPENING, "opening", None)
+    if not job and not opening:
         return
+    if opening:
+        opening.follow(assoc=assoc)
     with DOWNLOAD_LOCK:
-        if job["state"] == "running":
-            job["association"] = assoc
-            receipt = job["receipt"]
+        if not job or job["state"] == "running":
+            if job:
+                job["association"] = assoc
+            receipt = job["receipt"] if job else CURRENT_OPENING.receipt
             get_message = assoc.dimse.get_msg
 
             def get_until_stopped(block=False):
@@ -2939,6 +3029,13 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/downloads/open-folder":
             open_download_folder(self.read_json(1024))
             self.json(200, {"opened": True})
+        elif self.path == "/api/retrieve/stop":
+            body = self.read_json(1048576)
+            viewer, studies = body.get("viewer"), body.get("studies")
+            if not isinstance(viewer, str) or not isinstance(studies, list) or not all(isinstance(s, str) for s in studies):
+                raise Problem(400, "Invalid retrieval request.")
+            stop_openings(viewer, studies)
+            self.json(200, {"ok": True})
         elif self.path == "/api/retrieve":
             body = self.read_json(8192)
             if "studies" in body:
@@ -3015,6 +3112,24 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(400, "Invalid study in the download list.")
             targets.append((uid(entry["study"]), entry.get("patient", "")))
         server = pick_server(server_id)
+        viewer, opening = body.get("viewer"), None
+        if viewer is not None:
+            if not isinstance(viewer, str) or len(viewer) > 64:
+                raise Problem(400, "Invalid viewer.")
+            opening = Opening(viewer, (study for study, _ in targets))
+            if body.get("replace") is True:
+                stop_openings(viewer, opening.studies)
+            with OPENINGS_LOCK:
+                OPENINGS.append(opening)
+        try:
+            self.retrieve_targets(targets, server, temporary, progressive, mains, opening)
+        finally:
+            if opening:
+                with OPENINGS_LOCK:
+                    OPENINGS.remove(opening)
+                opening.done.set()
+
+    def retrieve_targets(self, targets, server, temporary, progressive, mains, opening):
         if temporary and mains:
             for study, _ in targets:
                 ADDED_STUDIES[study] = {"with": mains, "server": server, "cache": None}
@@ -3055,20 +3170,30 @@ class Handler(BaseHTTPRequestHandler):
                 total = total or event.get("total")
                 emit({**event, "index": index})
             failure = None
+            CURRENT_OPENING.opening = opening
             try:
+                if opening:
+                    opening.check()
                 if study in cached_results:
                     instances, cache = cached_results[study]
                     report({"phase": "cached"})
                 else:
+                    if opening:
+                        opening.transferring = True
                     report({"started": True})
                     instances, cache = retrieve(study, patient, server, report, temporary)
                 report({"instances": instances, "cache": cache})
                 opened.append((study, cache))
-            except Problem as error:
-                log_transfer_error(server, error, received, total)
-                failure = str(error)
-                report({"error": failure})
             except Exception as error:
+                if opening and opening.stopped.is_set():
+                    failure = str(OpeningStopped())
+                    report({"error": failure, "stopped": True})
+                    return
+                if isinstance(error, Problem):
+                    log_transfer_error(server, error, received, total)
+                    failure = str(error)
+                    report({"error": failure})
+                    return
                 log_transfer_error(server, error, received, total)
                 print(f"Batch retrieval error: {type(error).__name__}", flush=True)
                 failure = "Unexpected retrieval error."

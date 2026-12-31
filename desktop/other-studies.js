@@ -67,8 +67,21 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
     const repeated = [running, ...waiting].some(task =>
       task?.action === action && task.entry.study === entry.study && task.session === session);
     if (repeated && action !== "export") return;
+    const requested = Date.now();
     // An added study stays on this PC for as long as the ones it was added to.
-    waiting.push({ action, entry, options, session, main: action === "add" ? [...first] : [] });
+    const task = { action, entry, options, session, requested, main: action === "add" ? [...first] : [] };
+    if (action === "parent") {
+      // It replaces the studies in this window, so what was still on its way to them is not wanted anymore.
+      desktop.browsed(requested).catch(console.error);
+      const kept = waiting.filter(other => ["new", "export"].includes(other.action));
+      waiting.splice(0, waiting.length, task, ...kept);
+      if (running && !["new", "export"].includes(running.action)) {
+        desktop.stopOpening([entry.study]).catch(console.error);
+      } else if (running) {
+        await retrieve(waiting.shift());
+        return;
+      }
+    } else waiting.push(task);
     paint();
     if (running) return;
     while ((running = waiting.shift())) {
@@ -101,17 +114,21 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
     }
   }
 
-  async function retrieve({ action, entry, options, main, session: requested }) {
+  async function retrieve({ action, entry, options, main, session: asked, requested }) {
     const { study, patient, server } = entry;
     const progress = { message: entry.title, patient: entry.name, detail: entry.date, state: "Opening",
       total: entry.instances > 0 ? entry.instances : undefined };
     const progressive = Boolean(desktop.progressivePacs) && action !== "export";
-    const unwanted = () => action === "add" && session !== requested;
+    const unwanted = () => action === "add" && session !== asked;
+    const request = { requested, name: [entry.name, entry.title].filter(Boolean).join(" · ") };
     let previewOpened = false;
+    let stopped = false; // Another study was opened instead.
     try {
       onStatus("Opening study…");
       showTransfer(progress);
-      const response = await desktop.request("/api/retrieve", post({ server, temporary: true, progressive, with: main, studies: [{ study, patient }] }));
+      const response = await desktop.request("/api/retrieve", post({ server, temporary: true, progressive, with: main,
+        // Without an id nothing stops it: it does not belong to what this viewer shows.
+        ...(action !== "export" && { viewer: action === "new" ? "" : desktop.viewer, replace: action === "parent" }), studies: [{ study, patient }] }));
       if (!response.ok) throw Error((await response.json()).error || "Could not retrieve the study.");
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffered = "", result, finished = false, failure;
@@ -126,9 +143,8 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
             const event = JSON.parse(line);
             if (event.preview && !previewOpened && !unwanted()) {
               // The viewer follows the transfer from here and shows each image as it arrives.
-              await desktop.openCachedStudies(event.preview, action, true);
-              previewOpened = true;
-              onStatus("");
+              previewOpened = await desktop.openCachedStudies(event.preview, action, true, request) !== false;
+              if (previewOpened) onStatus("");
             }
             if (event.started) progress.state = "Contacting PACS…";
             if (event.phase === "downloading") progress.state = "Downloading";
@@ -139,6 +155,7 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
             if (event.total > 0 && !progress.total) progress.total = event.total;
             if (Number.isInteger(event.instances) && event.cache) result = event;
             if (event.error) failure = event.error;
+            if (event.stopped) stopped = true;
             if (event.warning) window.alert(event.warning);
             if (event.finished) finished = true;
             showTransfer(progress);
@@ -155,15 +172,15 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
       if (action === "export") {
         onStatus(exportStatus(await desktop.exportStudies(ready, options.zip, options.format), options.format));
       } else if (!previewOpened && !unwanted()) {
-        await desktop.openCachedStudies(ready, action);
+        await desktop.openCachedStudies(ready, action, false, request);
         onStatus("");
       }
     } catch (error) {
-      showTransfer({ ...progress, state: "Failed", finished: true });
+      showTransfer({ ...progress, state: stopped ? "Stopped" : "Failed", finished: true });
       if (!previewOpened) placed.delete(study);
       if (placing === study && !previewOpened) placeStudy(placing = undefined);
       // Once a study is on screen, the viewer reports what is missing and offers to retry.
-      if (!previewOpened) onStatus(error.message);
+      if (!previewOpened) onStatus(stopped ? "" : error.message);
     }
   }
 

@@ -538,6 +538,73 @@ class GatewayTests(unittest.TestCase):
         # Anything that changes data still needs the header, which other pages cannot send.
         self.assertEqual(request("POST", "/api/retrieve", {"Accept": accept + TOKEN}, "{}")[0], 403)
 
+    def open_study(self, study, **options):
+        """Open a study as a viewer does. Return its events, once it has ended."""
+        output = self.call("/api/retrieve", {"server": "demo", "temporary": True, "progressive": True,
+                                             "studies": [{"study": study, "patient": "DEMO"}], **options})
+        return [json.loads(line) for line in output.splitlines()]
+
+    def test_the_newest_study_stops_the_one_it_replaces(self):
+        given_up, other_window, wanted = ROOT_UID + ".81", ROOT_UID + ".82", ROOT_UID + ".83"
+        for study, delay in ((given_up, .5), (other_window, .02), (wanted, 0)):
+            STUDIES[study] = [instance(study, 1, n) for n in range(1, 61)]
+            SLOW[study] = delay
+        with ThreadPoolExecutor() as pool:
+            first = pool.submit(self.open_study, given_up, viewer="viewer-1", replace=True)
+            separate = pool.submit(self.open_study, other_window, viewer="")
+            time.sleep(1)
+            started = time.monotonic()
+            events = self.open_study(wanted, viewer="viewer-1", replace=True)
+            self.assertLess(time.monotonic() - started, 15)  # The one given up on takes 30 seconds.
+            self.assertEqual([event["instances"] for event in events if "instances" in event], [60])
+            self.assertTrue(any(event.get("stopped") for event in first.result(timeout=2)))
+            self.assertIn(60, [event.get("instances") for event in separate.result()])
+        # It can be opened again, and the same study is not stopped by asking for it twice.
+        SLOW[given_up] = .01
+        with ThreadPoolExecutor() as pool:
+            twice = [pool.submit(self.open_study, given_up, viewer="viewer-1", replace=True) for _ in range(2)]
+            for task in twice:
+                self.assertIn(60, [event.get("instances") for event in task.result()])
+
+    def test_a_viewer_can_stop_what_is_on_its_way(self):
+        study = ROOT_UID + ".84"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 61)]
+        SLOW[study] = .1
+        with ThreadPoolExecutor() as pool:
+            opening = pool.submit(self.open_study, study, viewer="viewer-3")
+            time.sleep(.5)
+            self.call("/api/retrieve/stop", {"viewer": "viewer-3", "studies": [study]})
+            self.call("/api/retrieve/stop", {"viewer": "viewer-4", "studies": []})
+            time.sleep(.5)
+            self.assertFalse(opening.done())
+            self.call("/api/retrieve/stop", {"viewer": "viewer-3", "studies": []})
+            self.assertTrue(any(event.get("stopped") for event in opening.result(timeout=2)))
+        # The images it had received stay readable, until it is opened again.
+        SLOW[study] = 0
+        self.assertIn(60, [event.get("instances") for event in self.open_study(study, viewer="viewer-3")])
+
+    def test_a_download_gives_way_to_a_study_being_opened(self):
+        background, wanted = ROOT_UID + ".85", ROOT_UID + ".86"
+        for study, count in ((background, 100), (wanted, 40)):
+            STUDIES[study] = [instance(study, 1, n) for n in range(1, count + 1)]
+            SLOW[study] = .05
+        job = lambda: next(job for job in json.loads(self.call("/api/download-jobs")) if job["study"] == background)
+        self.call("/api/download-jobs", {"server": "demo", "studies": [{"study": background, "patient": "DEMO"}]})
+        while not job()["completed"]:
+            time.sleep(.05)
+        with ThreadPoolExecutor() as pool:
+            opening = pool.submit(self.open_study, wanted, viewer="viewer-1", replace=True)
+            time.sleep(.5)
+            before = job()["completed"]
+            time.sleep(1)
+            self.assertLessEqual(job()["completed"] - before, 2)
+            self.assertIn(40, [event.get("instances") for event in opening.result()])
+        for _ in range(150):
+            if job()["state"] != "running":
+                break
+            time.sleep(.1)
+        self.assertEqual((job()["state"], job()["completed"]), ("finished", 100))
+
     def test_transfer_errors_are_logged_without_patient_details(self):
         study = ROOT_UID + ".11"
         STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
