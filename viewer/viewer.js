@@ -1275,6 +1275,7 @@ function start() {
     if (importing) return;
     cancelCachedOpen();
     importing = true;
+    window.dispatchEvent(new CustomEvent("pacsman-opening-studies", { detail: [] }));
     if (fresh) {
       openedLocalStudies.clear();
       gridLayout = "";
@@ -1539,7 +1540,6 @@ function start() {
   }
 
   if (window.pacsmanDesktop) {
-    searchMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showSearch);
     downloadsMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showDownloads);
     if (window.pacsmanDesktop.showCompanionStudies) {
       const button = byId("worklist-menu");
@@ -2091,6 +2091,7 @@ function start() {
   window.pacsmanDesktop?.onRisStatus?.(showRisStatus)?.catch(console.error);
 
   window.pacsmanDesktop?.onCachedStudies(async (entries, append, progressive) => {
+    window.dispatchEvent(new CustomEvent("pacsman-opening-studies", { detail: entries.map(entry => entry.study) }));
     const session = append ? openingSession : ++openingSession;
     if (!append) showUpdateNotice("");
     if (append) {

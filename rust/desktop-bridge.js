@@ -1,6 +1,11 @@
 "use strict";
 
 (() => {
+  // The patient list is the Search page inside the viewer window, and works through the viewer.
+  if (window.parent !== window) {
+    window.pacsmanDesktop = window.parent.pacsmanStartPage.desktop;
+    return;
+  }
   const invoke = (command, args) => window.__TAURI__.core.invoke(command, args)
     .catch(error => { throw new Error(String(error)); });
   const { listen } = window.__TAURI__.event;
@@ -91,7 +96,6 @@
         return { "X-PACSman-Session": connection.token };
       }
     },
-    showSearch: () => invoke("pacs_show_tool", { tool: "search" }),
     showDownloads: () => invoke("pacs_show_tool", { tool: "downloads" }),
     saveSnapshot: png => invoke("save_snapshot", png),
     showCompanionStudies: /Windows|Linux/.test(navigator.userAgent)

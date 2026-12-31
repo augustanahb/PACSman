@@ -66,8 +66,9 @@
   dialog:not([open])::backdrop { opacity: 0; }
   /* Search and Downloads are windows of their own, so their contents move and the frame stays. show_tool and close_tool
      in rust/src/main.rs set the class. A closed window stays empty, so it never shows its old contents when it opens. */
+  /* The patient list is the Search page inside the viewer, not a window, so it stays still. */
   /* No bounce and no slide, so the page never outgrows the window and flashes a scroll bar. */
-  .tool-window:not(.is-closed) body { transform-origin: 50% 100%; animation: window-in .3s cubic-bezier(.05, .7, .1, 1); }
+  .tool-window:not(.is-closed) body:not(.start-page) { transform-origin: 50% 100%; animation: window-in .3s cubic-bezier(.05, .7, .1, 1); }
   .tool-window.is-closed body { opacity: 0; scale: .97; pointer-events: none; transition: opacity .075s linear, scale .075s linear; }
   .settings-content > section:not([hidden]) { animation: section-in var(--spring-time) var(--spring); }
   #update-notice:not([hidden]) { animation: notice-in var(--spring-time) var(--spring); }

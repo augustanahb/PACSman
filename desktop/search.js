@@ -1,6 +1,22 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
+const startPage = window.parent === window ? undefined : window.parent.pacsmanStartPage;
+if (startPage) {
+  document.body.classList.add("start-page");
+  for (const button of document.querySelectorAll("[data-choose]")) button.onclick = () => startPage.choose(button.dataset.choose);
+  for (const type of ["dragover", "dragleave", "drop"]) {
+    window.addEventListener(type, event => {
+      if (event.dataTransfer?.types.includes("Files")) {
+        event.preventDefault();
+        startPage.drag(type, event.dataTransfer);
+      }
+    });
+  }
+  window.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.defaultPrevented && !(event.target.type === "search" && event.target.value) && !document.querySelector("dialog[open], .study-menu:not([hidden])")) startPage.leave();
+  }, true);
+}
 const studies = byId("studies");
 const status = byId("status");
 const searchButton = byId("search").querySelector("button[type=submit]");
@@ -67,6 +83,7 @@ const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), action => {
   } else if (action === "patient") {
     const [study] = searchResults.selection();
     if (!study?.patient) return;
+    for (const input of listFilters) input.value = "";
     byId("worklist-patient").value = "id:" + study.patient;
     searchAllDates();
   } else retrieveSelected(action);
@@ -100,6 +117,7 @@ async function refreshStored() {
 
 const searchResults = createStudyTable(studies, studyColumns(), {
   sortable: true,
+  filters: Boolean(startPage),
   defaultSort: { id: "date", direction: -1 },
   openSelection: true,
   mark: storedMark,
@@ -112,8 +130,14 @@ const searchResults = createStudyTable(studies, studyColumns(), {
   },
 });
 
+// The boxes under the column names narrow the studies that are already listed.
+const listFilters = [...studies.querySelectorAll(".study-filters input")];
+let showCount = () => {};
+for (const input of listFilters) {
+  input.addEventListener("input", () => showCount());
+}
 
-const refreshShown = () => { if (!document.hidden && studies.tBodies[0].rows.length) void refreshStored(); };
+const refreshShown = () => { if (!document.hidden && !window.frameElement?.inert && studies.tBodies[0].rows.length) void refreshStored(); };
 window.addEventListener("focus", refreshShown);
 setInterval(refreshShown, 15000);
 
@@ -205,6 +229,7 @@ function dateQuery() {
 function showNote(note) {
   byId("search-progress").hidden = note !== "searching";
   byId("no-studies").hidden = note !== "empty";
+  byId("no-pacs").hidden = true;
 }
 function searchedFor() {
   const chosen = modalityFilters.filter(input => input.checked).map(input => input.value);
@@ -246,9 +271,14 @@ byId("search").addEventListener("submit", async (event) => {
   try {
     const result = await json("/dicomweb/studies?" + query);
     if (run !== searchRun) return;
-    status.textContent = result.length ? result.length + " matching studies" : "No matching studies.";
     const server = query.get("server") || "";
     searchResults.setItems(searchEntries(result, server));
+    showCount = () => {
+      const filtered = listFilters.some(input => input.value.trim());
+      status.textContent = !result.length ? "No matching studies." : filtered
+        ? `${studies.tBodies[0].rows.length} of ${result.length} studies match the filters` : result.length + " matching studies";
+    };
+    showCount();
     showNote(result.length ? "" : "empty");
     void refreshStored();
   } catch (error) {
@@ -281,7 +311,7 @@ async function findRisStudy(accession, current) {
   await window.pacsSettingsReady();
   if (searchButton.dataset.noServers) {
     throw Error("No PACS server is configured. " +
-      "Open Search and click the gear to add a server, then open the study from the RIS again.");
+      "Open the patient list and click the gear to add a server, then open the study from the RIS again.");
   }
   const picker = byId("pacs-server");
   const server = picker.value;
