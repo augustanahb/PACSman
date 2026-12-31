@@ -198,7 +198,8 @@
 }
 .windows-titlebar .sidebar-edge:focus-visible { background: var(--accent); }
 @media (max-width: 780px) {
-  .windows-titlebar { --series-width: 218px; }
+  :root.windows-titlebar { --series-width: 218px; }
+  .windows-titlebar .series-actions:not(.series-footer) svg { display: none; }
   .windows-titlebar body { height: 100dvh; min-height: 0; }
   .windows-titlebar main { height: auto; grid-template-columns: var(--series-width) minmax(0, 1fr); }
   .windows-titlebar .worklist { max-height: none; }
