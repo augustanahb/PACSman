@@ -278,7 +278,10 @@ class GatewayTests(unittest.TestCase):
                 "server": "demo", "temporary": True, "progressive": True,
                 "studies": [{"study": study, "patient": "DEMO"}]}).splitlines()]
             self.assertLess(time.monotonic() - started, 2)
-            self.assertIn({"instances": 3, "cache": first["cache"], "index": 0}, events)
+            # A study that was only opened is kept as well, and can then open from that copy.
+            self.assertIn(3, [event.get("instances") for event in events])
+            if not temporary:
+                self.assertIn({"instances": 3, "cache": first["cache"], "index": 0}, events)
             self.assertFalse(any("preview" in event for event in events), events)
             del FIND_DELAY[study]
             newer = json.loads(self.call("/api/downloads/newer", {"entries": [{"study": study, "cache": first["cache"]}]}))
@@ -299,8 +302,59 @@ class GatewayTests(unittest.TestCase):
                     reads += 1
             self.assertEqual(update.result()[0]["instances"], 21)
             self.assertGreater(reads, 20)
-            self.assertGreater(len(self.image(study, first["cache"], 21)), 512)
+            self.assertGreater(len(self.image(study, update.result()[0]["cache"], 21)), 512)
         self.assertEqual(list((self.folder / "session").rglob("replaced-*")), [])
+
+    def test_opened_studies_are_kept_until_space_is_needed(self):
+        folder = self.folder / "temp" / "PACSman Desktop"
+        limit = self.folder / "data" / "download-limit.json"
+        saved = lambda: {item["study"] for item in json.loads(self.call("/api/downloads"))}
+
+        def wait(check):
+            deadline = time.monotonic() + 10
+            while not check():
+                self.assertLess(time.monotonic(), deadline, saved())
+                time.sleep(.05)
+
+        def summary(study):
+            return next(path for path in folder.rglob("download-summary-v1.json") if json.loads(path.read_text())["study"] == study)
+
+        self.call("/api/downloads/delete", {"all": True})
+        studies = [f"{ROOT_UID}.{number}" for number in range(40, 44)]
+        opened = {}
+        for study in studies:
+            STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
+            opened[study] = self.retrieve(study)[0]["cache"]
+            wait(lambda: study in saved())
+        session = next((self.folder / "session").rglob(studies[0]))
+        image = next(session.rglob("*.dcm"))
+        self.assertEqual(image.stat().st_nlink, 2)  # The kept copy takes no space while the study is open.
+        for path in (self.folder / "session").glob("*/*"):
+            shutil.rmtree(path)  # The app does this when the studies are closed.
+        # They open again without the PACS, also when the PACS no longer has them.
+        del STUDIES[studies[0]]
+        self.assertEqual(self.retrieve(studies[0])[0]["instances"], 3)
+        self.assertEqual(json.loads(self.call("/api/download-location"))["limit"], 50)
+        hour = 3600
+        for age, study in enumerate(reversed(studies), 2):
+            os.utime(summary(study), (time.time() - age * hour,) * 2)
+        kept = self.retrieve(studies[0])[0]["cache"]
+        self.image(studies[0], kept, 1)
+        self.assertLess(time.time() - summary(studies[0]).stat().st_mtime, hour)
+        # Room for two of the four: the two that were not used for the longest time go, also from disk.
+        size = json.loads(summary(studies[1]).read_text())["size"]
+        padding = summary(studies[3])
+        padding.write_text(json.dumps({**json.loads(padding.read_text()), "size": 1024 ** 3 - size}))
+        os.utime(padding, (time.time() - 2 * hour,) * 2)
+        patient = summary(studies[1]).parent
+        self.call("/api/download-limit", {"gigabytes": 1})
+        self.assertEqual(saved(), {studies[0], studies[3]})
+        self.assertFalse(patient.exists())
+        for wrong in (0, 1.5, "20", None):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.call("/api/download-limit", {"gigabytes": wrong})
+            caught.exception.close()
+        limit.unlink()
 
     def test_progressive_open_serves_every_image(self):
         study = ROOT_UID + ".8"

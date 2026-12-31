@@ -21,7 +21,7 @@ import win32ts
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "desktop"))
-import companion  # noqa: E402
+import companion_settings  # noqa: E402
 import companion_service as service  # noqa: E402
 import shared_cache  # noqa: E402
 import study_share  # noqa: E402
@@ -135,13 +135,13 @@ def main(executable):
     wait("Windows starts it again after a crash", lambda: shared_studies() == 3, 120)
     win32service.CloseServiceHandle(handle)
 
-    # The tray icon's settings window does this when the cache folder changes.
+    # PACSman does this when the cache folder changes.
     folder = Path(tempfile.mkdtemp()).resolve() / "PACSman Companion Studies"
     folder.mkdir()
     shutil.rmtree(private.parent)
     service.open_folder(folder, [service.account_sid(), service.user_sid()])
     settings.update(folder=str(folder), previous_folders=[str(DATA / "Studies")])
-    companion.write_json(DATA / "settings.json", settings)
+    companion_settings.write_json(DATA / "settings.json", settings)
     images = wait("it moves the studies to another folder",
                   lambda: status().startswith("Idle") and not (DATA / "Studies").exists() and [*folder.glob("*/*/*/*.dcm")])
     require("the person signed in can open the moved images", len(images) == 48 and all(

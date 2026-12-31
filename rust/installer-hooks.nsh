@@ -43,7 +43,19 @@ Var BraveExtensionId
   !insertmacro RefreshFileTypes
 !macroend
 
+; The Companion service runs from Program Files, so removing it needs an administrator. Its settings and studies stay.
+!macro RemoveCompanionService
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\PACSmanCompanion" "ImagePath"
+  ${If} $0 != ""
+  ${AndIfNot} ${Silent}
+    DetailPrint "Removing the PACSman Companion service"
+    ExecShellWait "runas" "$INSTDIR\companion\PACSman-Companion.exe" '--remove-service "$LOCALAPPDATA\PACSman\Companion"'
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
+  ; Versions before 0.2.113 also installed the gateway that the viewer already contains.
+  RMDir /r "$INSTDIR\gateway"
   ${GetOptions} $CMDLINE "/BRAVEEXTENSION=" $BraveExtensionId
   !insertmacro RunNativeHost "register $BraveExtensionId"
   DetailPrint "$1"
@@ -62,5 +74,6 @@ Var BraveExtensionId
       !insertmacro RunNativeHost "unregister"
     ${EndIf}
     !insertmacro UnregisterDicomFiles
+    !insertmacro RemoveCompanionService
   ${EndIf}
 !macroend

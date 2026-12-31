@@ -66,7 +66,7 @@ function worklistStatus(items) {
   const remote = items.filter(item => item.shared).length;
   const count = items.length + (items.length === 1 ? " cached study" : " cached studies");
   const text = !items.length ? (shared.configured ? "No cached studies yet." : "No cached studies. To list the studies of a cache PC, " +
-      "set it up in Settings > PACS connection. Or run PACSman Companion on this PC.")
+      "set it up in Settings > PACS connection. Or turn on background downloads in Settings > Companion.")
     : remote === items.length ? count + " on the cache PC" : count + (remote ? ` · ${remote} on the cache PC` : "");
   return shared.error ? (items.length ? count + " · " : "") + shared.error : text;
 }

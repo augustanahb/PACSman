@@ -107,6 +107,11 @@ SESSION_CACHE = Path(os.environ["PACSMAN_SESSION_CACHE"]).resolve() if os.enviro
 SETTINGS_FILE = DATA / "pacs.json"
 DOWNLOAD_LOCATION_FILE = DATA / "download-location.json"
 DOWNLOAD_LOCATION = (None, ())
+DOWNLOAD_LIMIT_FILE = DATA / "download-limit.json"
+GIB = 1024 ** 3
+DEFAULT_DOWNLOAD_LIMIT = 50
+# Opened studies are only kept while the drive has this much room left.
+KEEP_FREE_SPACE = 5 * GIB
 PROTOCOLS = ("C-GET", "C-MOVE")
 MAX_SERVERS = 30
 HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
@@ -122,6 +127,13 @@ LISTED_IMAGE_TIMEOUT = 60
 # Where each study was last cached, so cached routes find it whichever server it came from.
 STUDY_DIRS = {}
 STUDY_LOCATIONS = {}
+STUDY_FOLDER_IDS = {}
+# Saved studies that a viewer has read since PACSman started, with the time that was last recorded. These are never cleared.
+READ_STUDIES = {}
+READ_RECORD_SECONDS = 600
+# Where PACSman keeps its own copy of a study that was opened from Companion's folder, which Companion can clear.
+KEPT_COPIES = {}
+CLEAR_LOCK = Lock()
 # Active C-MOVE destinations keyed by the incoming study UID.
 ACTIVE = {}
 ACTIVE_LOCK = Lock()
@@ -208,7 +220,41 @@ def download_roots():
 
 
 def download_location():
-    return {"path": str(download_roots()[0]), "custom": DOWNLOAD_LOCATION[0] is not None}
+    used = sum(size for _, size, _ in saved_studies())
+    return {"path": str(download_roots()[0]), "custom": DOWNLOAD_LOCATION[0] is not None,
+            "limit": download_limit(used), "used": used}
+
+
+def download_limit(used):
+    """The most space for saved studies, in GiB. Studies from before there was a limit all fit in the first one."""
+    try:
+        limit = json.loads(DOWNLOAD_LIMIT_FILE.read_text(encoding="utf-8"))["gigabytes"]
+        if type(limit) is int and limit >= 1:
+            return limit
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    limit = max(DEFAULT_DOWNLOAD_LIMIT, used // GIB + 10)
+    save_download_limit(limit)
+    return limit
+
+
+def save_download_limit(limit):
+    try:
+        temporary = DOWNLOAD_LIMIT_FILE.with_suffix("." + uuid4().hex + ".tmp")
+        temporary.write_text(json.dumps({"gigabytes": limit}), encoding="utf-8")
+        os.replace(temporary, DOWNLOAD_LIMIT_FILE)
+    except OSError:
+        return False
+    return True
+
+
+def set_download_limit(limit):
+    if type(limit) is not int or not 1 <= limit <= 100000:
+        raise Problem(400, "Enter a storage limit from 1 to 100000 GB.")
+    if not save_download_limit(limit):
+        raise Problem(400, "PACSman could not save the storage limit.")
+    clear_unused_studies()
+    return download_location()
 
 
 def set_download_location(folder):
@@ -337,7 +383,7 @@ def clean_shared_cache(raw):
         return {"host": "", "port": shared_cache.DEFAULT_PORT, "code": ""}
     code = shared_cache.clean_code(raw.get("code"))
     if code is None:
-        raise Problem(400, f"{label}: enter the 32-character pairing code shown in Companion's settings.")
+        raise Problem(400, f"{label}: enter the 32-character pairing code shown under Settings > Companion there.")
     return {"host": host_name(raw["host"], label), "port": port_number(raw.get("port"), label), "code": code}
 
 
@@ -361,7 +407,7 @@ def shared_studies(retry=False):
         with closing(cache.connection()) as connection:
             listed = cache.studies(connection)
         if listed is None:
-            raise shared_cache.SharedCacheError("Update PACSman Companion on the cache PC to see its studies here.")
+            raise shared_cache.SharedCacheError("Update PACSman on the cache PC to see its studies here.")
         own = {stored_study_key(directory)[0] for directory in cache_study_directories(companion=True)}
         studies = [{"study": uid(str(item.get("study", ""))), "shared": True,
                     **{key: item[key] for key in SHARED_STUDY_FIELDS if key in item}}
@@ -1633,7 +1679,7 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
     try:
         run = retrieve_move if server["retrieve"] == "C-MOVE" else retrieve_get
         received = {path.stem for path in stage.glob("*/*.dcm")}
-        receipt = TransferStats(progress, index_images=root == persistent_root, received_instances=received,
+        receipt = TransferStats(progress, index_images=True, received_instances=received,
                                 receive_limit=receive_limit)
         if job is not None:
             with DOWNLOAD_LOCK:
@@ -1863,6 +1909,7 @@ def run_download_job(job):
             with DOWNLOAD_LOCK:
                 if job["state"] in ("running", "finished"):
                     job.update(state="finished", cache=cache, completed=count, total=count)
+            Thread(target=clear_unused_studies, daemon=True).start()
         except Exception as error:
             with DOWNLOAD_LOCK:
                 if job["state"] == "running":
@@ -1944,20 +1991,33 @@ def study_directory(study):
     return CACHE_BASE / "none" / study
 
 
+def folder_id(directory):
+    """Tell a folder from a later one with the same path. A removed study's name can go to another study."""
+    try:
+        return extended_io_path(directory).stat().st_ino
+    except OSError:
+        return None
+
+
+def remember_study(study, cache_key, directory):
+    STUDY_FOLDER_IDS[study, cache_key] = folder_id(directory)
+    STUDY_LOCATIONS[study, cache_key] = directory
+
+
 def persistent_study_directory(study, cache_key):
     key = (study, cache_key)
     known = STUDY_LOCATIONS.get(key)
-    if known and extended_io_path(known).is_dir():
+    if known and (found := folder_id(known)) is not None and found == STUDY_FOLDER_IDS.get(key):
         return known
     for base in download_roots():
         path = base / cache_key / study
         if extended_io_path(path).is_dir():
-            STUDY_LOCATIONS[key] = path
+            remember_study(study, cache_key, path)
             return path
         for marker in base.glob("*/*/" + DOWNLOAD_SUMMARY_NAME):
             directory = marker.parent
             if stored_study_key(directory) == (study, cache_key) and directory.resolve() == directory:
-                STUDY_LOCATIONS[key] = directory
+                remember_study(study, cache_key, directory)
                 return directory
     return None
 
@@ -1965,7 +2025,8 @@ def persistent_study_directory(study, cache_key):
 def cached_directory(study, cache_key):
     if SESSION_CACHE is not None and (session := SESSION_CACHE / cache_key / study).is_dir():
         return session
-    return persistent_study_directory(study, cache_key) or (SESSION_CACHE or download_roots()[0]) / cache_key / study
+    kept = KEPT_COPIES.get((study, cache_key))
+    return persistent_study_directory(study, cache_key) or (kept and persistent_study_directory(study, kept)) or (SESSION_CACHE or download_roots()[0]) / cache_key / study
 
 
 def arriving_file(study, series, instance, cache_key):
@@ -2006,12 +2067,24 @@ def arriving_file(study, series, instance, cache_key):
             time.sleep(.1)  # The cache PC did not deliver it, so the PACS sends it.
 
 
+def note_read(directory):
+    """Remember that a saved study is in use. The one that was not used for the longest time is cleared first."""
+    now = time.monotonic()
+    if now - READ_STUDIES.get(directory, -READ_RECORD_SECONDS) >= READ_RECORD_SECONDS:
+        READ_STUDIES[directory] = now
+        try:
+            os.utime(extended_io_path(directory / DOWNLOAD_SUMMARY_NAME))
+        except OSError:
+            pass
+
+
 def saved_image(study, series, instance, cache_key):
     """Read an image of a saved study. Its folder stays in place meanwhile, as a newer copy can replace it."""
     study = uid(study)
     with TRANSFER_LOCK:
         directory = cached_directory(study, cache_key) if cache_key else study_directory(study)
         hold_stage(directory)
+    note_read(directory)
     try:
         return extended_io_path(cached(study, series, instance, directory=directory)[0]).read_bytes()
     finally:
@@ -2214,6 +2287,91 @@ def stored_counts():
     return counts
 
 
+def saved_studies():
+    """List the studies that PACSman itself keeps, as (time of last use, size, folder). Companion clears its own."""
+    result = []
+    for directory in cache_study_directories():
+        key = study_key(directory)
+        try:
+            if key[0] and (summary := cache_download_summary(directory, *key)):
+                used = extended_io_path(directory / DOWNLOAD_SUMMARY_NAME).stat().st_mtime
+                result.append((used, summary["size"], directory))
+        except (OSError, KeyError):
+            continue
+    return result
+
+
+def clear_unused_studies():
+    """Make saved studies fit the limit again. The study that was not opened or downloaded for the longest time goes first."""
+    with CLEAR_LOCK:
+        studies = saved_studies()
+        used = sum(size for _, size, _ in studies)
+        excess = used - download_limit(used) * GIB
+        for last_use, size, directory in sorted(studies):
+            if excess <= 0:
+                break
+            # After a restart of this gateway, a viewer can still show a study that it has not read again yet.
+            if directory in READ_STUDIES or time.time() - last_use < 3600 or directory.resolve() != directory:
+                continue
+            with TRANSFER_LOCK:
+                wait_for_stage_reads(directory)
+                if directory in READ_STUDIES:
+                    continue
+                forget_study(directory, *study_key(directory))
+            discard_replaced(directory)
+            if directory.exists():
+                continue
+            excess -= size
+            with TRANSFER_LOCK:  # A new download can use the folder of this patient at any moment.
+                patient, marker = directory.parent, directory.parent / ".pacsman-patient"
+                try:
+                    if marker.is_file() and list(patient.iterdir()) == [marker]:
+                        marker.unlink()
+                        patient.rmdir()
+                except OSError:
+                    pass
+
+
+def link_or_copy(source, target):
+    """An image never changes, so on the same drive the second copy takes no space."""
+    if str(source).endswith(".dcm"):
+        try:
+            os.link(source, target)
+            return target
+        except OSError:
+            pass
+    return shutil.copy2(source, target)
+
+
+def keep_opened_study(study, cache, server):
+    """Keep a study that was opened from the PACS or from Companion, so that it opens at once the next time."""
+    try:
+        root = cache_root(server)
+        with study_access(study):
+            source = cached_directory(study, cache)
+            companion = companion_root() is not None and source.is_relative_to(companion_root())
+            if not companion and (SESSION_CACHE is None or not source.is_relative_to(SESSION_CACHE)):
+                return  # It is a saved study already.
+            if persistent_study_directory(study, root.name):
+                return
+            root.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(root).free < KEEP_FREE_SPACE:
+                return
+            with tempfile.TemporaryDirectory(prefix="keep-", dir=root) as folder:
+                staged = Path(folder) / study
+                shutil.copytree(source, staged, copy_function=link_or_copy)
+                (staged / DOWNLOAD_SUMMARY_NAME).unlink(missing_ok=True)
+                if count_objects(staged) != count_objects(source):
+                    return  # The viewer closed it, or Companion cleared it, during the copy.
+                with TRANSFER_LOCK:
+                    commit_download(staged, study, root.name)
+            if companion:
+                KEPT_COPIES[study, cache] = root.name
+        clear_unused_studies()
+    except (Problem, OSError, ValueError, shutil.Error) as error:
+        print(f"Opened study not kept: {type(error).__name__}", flush=True)
+
+
 def export_study_labels(path, compact=False):
     dataset = dcmread(path, stop_before_pixels=True, specific_tags=[
         "PatientName", "PatientID", "IssuerOfPatientID", "PatientBirthDate", "StudyInstanceUID", "StudyDate", "StudyTime",
@@ -2264,7 +2422,7 @@ def commit_download(stage, study, cache):
         suffix += 1
         destination = patient / f"{timestamp} ({suffix})"
     extended_io_path(stage).rename(extended_io_path(destination))
-    STUDY_LOCATIONS[study, cache] = destination
+    remember_study(study, cache, destination)
     return destination
 
 
@@ -2398,6 +2556,24 @@ def move_export(source, destination, name, extension=""):
     return output
 
 
+def study_key(directory):
+    """Return the study and cache of a saved study's folder, or None for both if it is not one."""
+    if re.fullmatch(UID_PATTERN, directory.name, re.ASCII):
+        return directory.name, directory.parent.name
+    return stored_study_key(directory)
+
+
+def forget_study(directory, study, key):
+    if STUDY_DIRS.get(study) == directory:
+        STUDY_DIRS.pop(study)
+    STUDY_LOCATIONS.pop((study, key), None)
+    READ_STUDIES.pop(directory, None)
+    with DOWNLOAD_LOCK:
+        for job in DOWNLOAD_JOBS.values():
+            if job["study"] == study and job.get("cache") == key:
+                job.pop("cache", None)
+
+
 def delete_downloads(body):
     if set(body) == {"all"} and body["all"] is True:
         targets = list(cache_study_directories())
@@ -2410,7 +2586,7 @@ def delete_downloads(body):
         targets = [directory] if directory else []
     deleted, failed = [], 0
     for directory in targets:
-        study, key = stored_study_key(directory) if not re.fullmatch(UID_PATTERN, directory.name, re.ASCII) else (directory.name, directory.parent.name)
+        study, key = study_key(directory)
         try:
             if directory.resolve() != directory or directory.is_symlink() or directory.parent.is_symlink():
                 raise OSError("Cache directory redirects outside its expected location.")
@@ -2420,13 +2596,7 @@ def delete_downloads(body):
         except OSError:
             failed += 1
             continue
-        if STUDY_DIRS.get(study) == directory:
-            STUDY_DIRS.pop(study)
-        STUDY_LOCATIONS.pop((study, key), None)
-        with DOWNLOAD_LOCK:
-            for job in DOWNLOAD_JOBS.values():
-                if job["study"] == study and job.get("cache") == key:
-                    job.pop("cache", None)
+        forget_study(directory, study, key)
         deleted.append({"study": study, "cache": key})
     return {"deleted": deleted, "failed": failed}
 
@@ -2589,6 +2759,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/companion/new-code":
             self.read_json(1024)
             self.json(200, companion_settings.new_code(sys.modules[__name__]))
+        elif self.path == "/api/download-limit":
+            self.json(200, set_download_limit(self.read_json(1024).get("gigabytes")))
         elif self.path == "/api/download-jobs":
             self.json(202, queue_downloads(self.read_json(32768)))
         elif self.path == "/api/download-jobs/control":
@@ -2716,6 +2888,7 @@ class Handler(BaseHTTPRequestHandler):
                         "partial": False, "total": None, "server": server["id"],
                     }
             emit({"preview": manifest})
+        opened = []
         def retrieve_target(target):
             index, (study, patient) = target
             received = total = None
@@ -2734,6 +2907,7 @@ class Handler(BaseHTTPRequestHandler):
                     report({"started": True})
                     instances, cache = retrieve(study, patient, server, report, temporary)
                 report({"instances": instances, "cache": cache})
+                opened.append((study, cache))
             except Problem as error:
                 log_transfer_error(server, error, received, total)
                 failure = str(error)
@@ -2759,6 +2933,9 @@ class Handler(BaseHTTPRequestHandler):
             for _ in pool.map(retrieve_target, enumerate(targets)):
                 pass
         emit({"finished": True})
+        if temporary:
+            for entry, location in opened:
+                Thread(target=keep_opened_study, args=(entry, location, server), daemon=True).start()
 
     def get(self):
         url = urlsplit(self.path)
@@ -2861,6 +3038,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == "/metadata" and not series and viewer in (["1"], ["stream"]):
                 study = uid(study)
                 directory = cached_directory(study, cache_key) if cache_key else study_directory(study)
+                note_read(directory)
                 if viewer == ["1"] or (directory / VIEWER_INDEX_NAME).is_file():
                     self.reply(200, "application/dicom+json", viewer_metadata(directory))
                 else:

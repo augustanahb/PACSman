@@ -101,6 +101,8 @@
     showCompanionStudies: /Windows|Linux/.test(navigator.userAgent)
       ? () => invoke("pacs_show_tool", { tool: "companion" }) : undefined,
     setDownloadLocation: reset => invoke("pacs_set_download_location", { reset }),
+    setCompanionFolder: reset => invoke("pacs_set_companion_folder", { reset }),
+    companionService: enable => invoke("pacs_companion_service", { enable }),
     portableUpdate: navigator.userAgent.includes("Windows") ? full => invoke("pacs_portable_update", { full }) : undefined,
     relaunchUpdate: () => invoke("pacs_relaunch_update"),
     checkUpdate: navigator.userAgent.includes("Windows") ? () => invoke("pacs_check_update") : undefined,

@@ -250,7 +250,7 @@ def register(executable, data):
             "ResetPeriod": 86400, "RebootMsg": None, "Command": None,
             "Actions": [(win32service.SC_ACTION_RESTART, 60000)] * 3})
         change(service, win32service.SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, True)
-        # The service starts itself again after an update, and the tray icon can start it. Neither can change it.
+        # The service starts itself again after an update, and PACSman can start it. Neither can change it.
         security = win32service.QueryServiceObjectSecurity(service, win32security.DACL_SECURITY_INFORMATION)
         dacl = security.GetSecurityDescriptorDacl()
         for sid in (account_sid(), win32security.CreateWellKnownSid(win32security.WinInteractiveSid)):

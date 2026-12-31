@@ -17,11 +17,22 @@ from urllib.request import Request, urlopen
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-VERSION = "0.2.48"
 REPOSITORY = "augustanahb/PACSman"
 PRODUCT = "PACSman-Companion"
 PUBLIC_KEY = bytes.fromhex("85803375868f247c7af4ad94e1a9bf9973f8a22e48fdda58a259f4a0d1642446")
 MAX_EXE = 512 * 1024 * 1024
+
+
+def own_version():
+    """Companion is a part of PACSman, with the same version and the same releases."""
+    folder = Path(__file__).resolve().parent
+    config = folder / "tauri.conf.json"  # The packaged program has it beside its own files.
+    if not config.is_file():
+        config = folder.parent / "rust" / "tauri.conf.json"
+    return json.loads(config.read_text(encoding="utf-8"))["version"]
+
+
+VERSION = own_version()
 
 
 def fetch(url):
@@ -60,24 +71,16 @@ def verify_file(executable, details):
 
 
 def prepare_update(root, target, status):
-    releases = json.loads(read_asset(f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100", 16 * 1024 * 1024))
-    tags = []
-    for release in releases:
-        match = re.fullmatch(r"companion-v([0-9]+)\.([0-9]+)\.([0-9]+)", release.get("tag_name", ""))
-        assets = {asset["name"] for asset in release.get("assets", [])}
-        if (match and not release["draft"] and not release["prerelease"]
-                and {f"{PRODUCT}.{extension}" for extension in ("exe", "json", "sig")} <= assets):
-            tags.append((tuple(map(int, match.groups())), release["tag_name"]))
-    if not tags or max(tags)[0] <= tuple(map(int, VERSION.split("."))):
-        return None
-    _, tag = max(tags)
-    url = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{PRODUCT}"
-    data, signature = read_asset(url + ".json", 4096), read_asset(url + ".sig", 64)
+    releases = f"https://github.com/{REPOSITORY}/releases"
+    latest = f"{releases}/latest/download/{PRODUCT}"
+    data, signature = read_asset(latest + ".json", 4096), read_asset(latest + ".sig", 64)
     details = manifest(data, signature)
-    if "companion-v" + details["version"] != tag:
-        raise ValueError("The signed Companion version did not match the release.")
+    if tuple(map(int, details["version"].split("."))) <= tuple(map(int, VERSION.split("."))):
+        return None
+    # By its version, because a newer release can appear at any moment.
+    url = f"{releases}/download/v{details['version']}/{PRODUCT}"
 
-    # Verify write access to the portable app's folder before asking it to close.
+    # Verify write access to the program's folder before stopping.
     with TemporaryDirectory(prefix="companion-probe-", dir=target.parent):
         pass
     root.mkdir(parents=True, exist_ok=True)
@@ -111,18 +114,9 @@ def spawn(executable, *arguments):
                             creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-def start_install(stage, target, *options):
+def start_install(stage, target):
     # The one-file bootloader parent releases the executable after its Python child exits.
-    spawn(stage / "update.exe", "--apply-companion-update", target, os.getppid(), *options)
-
-
-def start_tray(target, *arguments):
-    process = spawn(target, *arguments)
-    try:
-        code = process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        return
-    raise OSError(f"Updated Companion closed during startup ({code}).")
+    spawn(stage / "update.exe", "--apply-companion-update", target, os.getppid())
 
 
 def replace_program(replacement, target):
@@ -175,7 +169,7 @@ def install(target, parent_pid, start):
             raise
 
 
-def apply_update(target, parent_pid, start=start_tray):
+def apply_update(target, parent_pid, start):
     try:
         install(target, parent_pid, start)
     except (OSError, ValueError) as error:
@@ -183,8 +177,7 @@ def apply_update(target, parent_pid, start=start_tray):
             start(target, "--cleanup-companion-update", Path(sys.executable).parent.name,
                   "--companion-update-error", str(error)[:300])
         except OSError:
-            if start is start_tray:  # Nobody can see a message from the service.
-                ctypes.windll.user32.MessageBoxW(None, f"Companion could not update. {error}", PRODUCT, 0x10)
+            pass  # PACSman starts a service that stays stopped.
 
 
 def clean_stage(root, name):

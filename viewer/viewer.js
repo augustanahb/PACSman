@@ -6713,6 +6713,7 @@ function start() {
     }
     if (name === "downloads") void updateDownloadLocation();
     if (name === "pacs") void window.pacsSettings.show();
+    if (name === "companion") void window.companionSettings.show();
   }
 
   if (version) {
@@ -6720,6 +6721,7 @@ function start() {
     settingsSection("updates").hidden = false;
   }
   if (window.pacsSettings) settingsSection("pacs").hidden = false;
+  window.companionSettings?.available.then(available => { settingsSection("companion").hidden = !available; }).catch(console.error);
   if (window.pacsmanDesktop?.portableUpdate) {
     settingsSection("updates").hidden = false;
     byId("update-buttons").hidden = byId("full-download").hidden = false;
@@ -6733,16 +6735,18 @@ function start() {
     const updateBars = [notice, settings.querySelector('section[data-section="updates"]')].map(place => place.querySelector("progress-bar"));
     let updating = false;
     let ready = false;
+    let automatic = false;
     function setReady(value) {
       ready = value;
       check.hidden = value;
       now.textContent = noticeNow.textContent = value ? "Relaunch" : "Update now";
       byId("update-later").textContent = value ? "Later" : "Update later";
     }
-    async function applyUpdate() {
+    async function applyUpdate(quiet = false) {
       if (updating) return;
       updating = now.disabled = check.disabled = noticeActions.hidden = true;
       for (const bar of updateBars) bar.hidden = false;
+      now.hidden = false;
       status.textContent = noticeStatus.textContent = ready ? "Relaunching..." : "Downloading update...";
       try {
         if (ready) {
@@ -6752,14 +6756,15 @@ function start() {
         }
         await window.pacsmanDesktop.portableUpdate(false);
         setReady(true);
-        status.textContent = noticeStatus.textContent = "Update ready. Relaunch PACSman to finish. Open studies will close.";
+        status.textContent = noticeStatus.textContent = "Update ready. Relaunch PACSman to finish. Open studies will close."
+          + (automatic ? " Or it installs the next time you open PACSman." : "");
         notice.hidden = settings.open;
       } catch (error) {
         // The verified download is kept, so updating again after a failed relaunch is quick.
         setReady(false);
         status.textContent = noticeStatus.textContent = error.message;
-        // Report the failure even if the notice was closed during the download.
-        notice.hidden = settings.open;
+        // Report the failure even if the notice was closed during the download. One that nobody asked for can wait.
+        notice.hidden = settings.open || quiet;
       }
       updating = now.disabled = check.disabled = noticeActions.hidden = false;
       for (const bar of updateBars) bar.hidden = true;
@@ -6772,11 +6777,14 @@ function start() {
         const available = await window.pacsmanDesktop.checkUpdate();
         if (updating) return;
         if (available) {
-          noticeStatus.textContent = status.textContent = `PACSman ${available} is available.`;
+          automatic = available.automatic;
+          noticeStatus.textContent = status.textContent = `PACSman ${available.version} is available.`;
           for (const button of [settingsButton, settingsSection("updates")]) button.setAttribute("data-update-available", "");
           settingsButton.setAttribute("aria-label", "Settings, update available");
           now.hidden = false;
-          if (!manual) notice.hidden = false;
+          // An installed copy downloads the update in the background and only says when it is ready.
+          if (automatic) void applyUpdate(!manual);
+          else if (!manual) notice.hidden = false;
         } else if (manual) {
           status.textContent = "PACSman is up to date.";
         }
@@ -6786,15 +6794,18 @@ function start() {
         check.disabled = updating;
       }
     }
-    noticeNow.onclick = now.onclick = applyUpdate;
+    noticeNow.onclick = now.onclick = () => applyUpdate();
     byId("update-later").onclick = byId("update-notice-close").onclick = () => { notice.hidden = true; };
     check.onclick = () => checkForUpdate(true);
-    void checkForUpdate();
+    // The first study opens without a download beside it, and a viewer that stays open for days finds updates too.
+    setTimeout(checkForUpdate, 60 * 1000);
+    setInterval(checkForUpdate, 3 * 60 * 60 * 1000);
     byId("download-full-exe").onclick = () => window.pacsmanDesktop.portableUpdate(true).catch(showSettingsError);
   }
   const downloadLocationPath = byId("download-location-path");
   const chooseDownloadLocation = byId("choose-download-location");
   const resetDownloadLocation = byId("reset-download-location");
+  const downloadLimit = byId("download-limit");
   let downloadLocationBusy = false;
   let downloadLocationCustom = false;
 
@@ -6805,10 +6816,14 @@ function start() {
     showSettingsError();
     try {
       const location = change === undefined ? await json("/api/download-location")
+        : typeof change === "number" ? await json("/api/download-limit", { method: "POST",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ gigabytes: change }) })
         : await window.pacsmanDesktop.setDownloadLocation(change === "reset");
       if (location) {
         downloadLocationPath.textContent = location.path;
         downloadLocationCustom = location.custom;
+        if (document.activeElement !== downloadLimit) downloadLimit.value = location.limit;
+        byId("download-used").textContent = `In use now: ${(location.used / 2 ** 30).toFixed(1)} GB.`;
       }
     } catch (error) {
       showSettingsError(error);
@@ -6822,6 +6837,9 @@ function start() {
   if (window.pacsmanDesktop?.setDownloadLocation) {
     settingsSection("downloads").hidden = false;
     chooseDownloadLocation.onclick = () => updateDownloadLocation("choose");
+    downloadLimit.onchange = () => {
+      if (downloadLimit.reportValidity()) void updateDownloadLocation(downloadLimit.valueAsNumber);
+    };
     resetDownloadLocation.onclick = () => updateDownloadLocation("reset");
   }
   window.pacsmanDesktop?.defaultApp?.().then(registered => {
@@ -6883,6 +6901,7 @@ function start() {
     fillPreferences();
     showSettingsSection(settingsNav.querySelector("[aria-current]").dataset.section);
     settings.showModal();
+    if (settingsNav.querySelector("[aria-current]").dataset.section === "companion") void window.companionSettings.show();
     settingsNav.querySelector("[aria-current]").focus();
   };
   settingsNav.onclick = event => {

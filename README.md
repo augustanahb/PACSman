@@ -28,28 +28,45 @@ Use Node.js 24, Rust (stable, with the `x86_64-pc-windows-msvc` target on Window
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt
 npm run bundle:gateway
+npm run bundle:companion
 node rust/stage-viewer.mjs
 cargo build --manifest-path rust/Cargo.toml --release --locked
 ```
 
-The release executable is `rust/target/release/pacsman-rust.exe`. If Python is configured elsewhere, run the PyInstaller step with that interpreter.
+The release executable is `rust/target/release/pacsman-rust.exe`. If Python is configured elsewhere, run the PyInstaller steps with that interpreter. The setup package also contains `dist/PACSman-Companion.exe`, which `bundle:companion` builds.
 
 ## Search and Downloads
 
 Open **Settings > PACS connection**, or use the cog in **Search**, to enter the PACS host, port, remote AE Title, workstation AE Title, and retrieval protocol. Use **Verify** to test the connection. C-MOVE requires a return destination registered on the PACS for this workstation and an available listener port. The app stores its own settings and cache. **Downloads** reopens cached studies and manages that cache.
 
+PACSman keeps the studies you open or download, so they open at once next time. **Settings > Downloads > Storage limit** sets how much space they may take. Above it, PACSman removes the studies you have not used for the longest time, whatever their study date. Opening a study counts as using it. A study that is open or still arriving is never removed, and studies on the PACS are not touched. The first limit is 50 GB, or 10 GB more than the studies already there. PACSman keeps no copy of an opened study while the drive has less than 5 GB free.
+
+## Download studies in the background
+
+PACSman Companion downloads the CT and MR studies of today and yesterday, so they are ready before you open them. It comes with the installed Windows version and is off until you turn on **Settings > Companion > Download studies in the background**. Windows asks for an administrator when you turn it on or off. The portable EXE and the Mac version do not have it.
+
+Companion runs as a Windows service, without a window or a tray icon. It starts about two minutes after the PC does, before anyone signs in, and Windows starts it again if it stops unexpectedly. The PC must be on and awake. All its settings are in **Settings > Companion**, which also shows what it is doing.
+
+Companion has a storage limit of its own, so background downloads never push out the studies you opened. When it is full, the oldest studies make room for newer ones. A study you open from it is kept under **Downloads** as well.
+
+**Folder** chooses the drive or folder for its studies, in a subfolder named `PACSman Companion Studies`. Companion moves the studies it already has. The folder must be on a drive of the PC itself, not a network drive.
+
+The service is a copy of Companion in `Program Files\PACSman Companion`. It has an account of its own, `NT SERVICE\PACSmanCompanion`, without administrator rights or other special privileges. That account gets access to Companion's data folder and its study folder only, and a firewall rule lets other PCs reach the program when sharing is on. Uninstalling PACSman removes the service.
+
+Companion has PACSman's version number and is published with it. It looks for a new release a minute after it starts and then every 3 hours, and installs it by itself without asking for an administrator again. It lets its own downloads finish and waits until no other PC has read a study for a minute. Its settings, pairing code and studies stay.
+
+Earlier versions of Companion were a separate program with a tray icon. Turning Companion on in PACSman replaces it and keeps its settings, pairing code and studies. The old EXE can then be deleted.
+
 ## Share one study cache on the network
 
-PACSman Companion keeps recent CT and MR studies on one PC. PACSman on other PCs can copy them from there.
+One PC with Companion can share its studies. PACSman on other PCs copies them from there.
 
-1. On the cache PC, open Companion's **Settings**, turn on **Share cached studies with PACSman on this network** and save. If Windows asks, allow Companion on private networks. Other PCs must be able to reach its sharing port, normally TCP 11114.
-2. On each other PC, open **Settings > PACS connection > Cache PC**. Enter the computer name, port and pairing code that Companion shows, use **Verify**, and save.
+1. On the cache PC, turn on Companion, then **Share these studies on this network** in **Settings > Companion**. Other PCs must be able to reach its sharing port, normally TCP 11114.
+2. On each other PC, open **Settings > PACS connection > Cache PC**. Enter the computer name, port and pairing code that the cache PC shows, use **Verify**, and save.
 
 A study on the cache PC opens at once, with every image listed. PACSman copies the original files in the background and fetches the image you scroll to first. The rest of that image's series is copied next, before other series, and MPR starts when its series has been copied. This needs Companion 0.2.45 or later on the cache PC; with an older one, images appear as they are copied.
 
 PACSman also asks the PACS how many images the study has, and gets only the missing ones from there. If the cache PC is turned off while you read, the remaining images come from the PACS. The whole study comes from the PACS if the cache PC does not have it. If the PACS cannot be asked, PACSman opens the copy and says so.
-
-**Cache folder** in Companion's settings chooses the drive or folder for its studies, in a subfolder named `PACSman Companion Studies`. Companion moves the studies it already has. PACSman on the same PC finds the new folder by itself.
 
 On a slow network, images are compressed without any loss on the way and checked after they arrive, so a 100 Mbit network carries them two to three times as fast. PACSman times both ways and leaves compression out where it does not help. This needs Companion 0.2.47 or later on the cache PC.
 
@@ -59,15 +76,7 @@ On a slow network, images are compressed without any loss on the way and checked
 
 In **Search**, a filled dot marks a study that is stored on this PC or the cache PC with at least as many images as the PACS lists. A hollow dot means some images are missing there and come from the PACS. Point at a dot for the counts.
 
-Sharing is off by default and read-only. Connections are encrypted. The pairing code holds an access key and identifies the cache PC, so keep it private. **New code** in Companion shuts out every PC that has the old one.
-
-### Keep sharing while nobody is signed in
-
-Turn on **Keep running while nobody is signed in (Windows service)** in Companion's **Settings** and save. Windows asks for an administrator once. Companion then caches and shares from about two minutes after the PC starts, before anyone signs in, and Windows starts it again if it stops unexpectedly. The PC must be on and awake. Settings, pairing code and cached studies stay where they are, and the tray icon still shows the status and changes the settings. Turning the option off removes the service and gives the work back to the tray icon. Turn it off before you delete Companion from the PC.
-
-The service is a copy of Companion in `Program Files\PACSman Companion`. It has an account of its own, `NT SERVICE\PACSmanCompanion`, without administrator rights or other special privileges. That account gets access to Companion's data folder and the cache folder only, and a firewall rule lets other PCs reach the program. The cache folder must be on a drive of the PC itself, not a network drive. The service and the tray icon each install their own updates, without asking for an administrator again.
-
-Companion is released on its own, as `companion-v…`. Raise `VERSION` in `desktop/companion_update.py` to publish one when the change reaches `rust`. Companion looks for one a minute after it starts and then every 3 hours, and installs it by itself. It lets its own downloads finish, waits until no other PC has read a study for a minute and Settings is closed, and then restarts. Its settings, pairing code and cached studies stay. **Automatically update** in the tray menu turns this off, and **Check for updates** looks at once. The Companion you open yourself must be in a folder that Windows lets you change, not in Program Files. Versions before 0.2.46 only do this if **Automatically update** was turned on.
+Sharing is off by default and read-only. Connections are encrypted. The pairing code holds an access key and identifies the cache PC, so keep it private. **New code** in **Settings > Companion** shuts out every PC that has the old one.
 
 ## Open a study from the RIS
 
@@ -139,3 +148,8 @@ Publish the Windows NSIS package as `PACSman-Windows-x64-Setup.exe`. Run the
 same signing script with `-Installer`, the target version, installer path, and
 output directory. Publish the generated installer manifest and signature beside
 the setup EXE. Installed copies use the signed setup package for updates.
+
+An installed copy looks for an update a minute after it starts and then every 3 hours,
+downloads it in the background and says when it is ready. **Relaunch** installs it at
+once. Otherwise PACSman installs it the next time you open it from Windows. Opening a
+study from the RIS or a DICOM file never waits for an update. The portable EXE asks first.

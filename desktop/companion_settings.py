@@ -1,4 +1,4 @@
-"""Companion's settings and status: what Companion itself and the settings screen in PACSman both need.
+"""Companion's settings and status: what the service and the settings screen in PACSman both need.
 
 PACSman and the Companion service share only the files in Companion's data folder. The service follows them by itself.
 """
@@ -16,18 +16,16 @@ import time
 from shared_cache import SECRET_BYTES, pairing_code
 
 SETTINGS_NAME = "settings.json"
-# The tray icon and the service talk through files in Companion's data folder, which no other account may open.
+# PACSman and the service talk through files in Companion's data folder, which no other account may open.
 STATUS_FILE = "service-status.json"
 CHECK_REQUEST = "service-check"
 UPDATE_REQUEST = "service-update"
 # Longer than an update of the service takes.
 SERVICE_RESTART_SECONDS = 180
-COUNTS = (50, 100, 200, 500, 1000)
 MIB = 1024 ** 2
 DEFAULTS = {
-    # Replaces "automatically_update", which was off by default and is saved as off on PCs that never chose it.
     "auto_update": True,
-    "count": 200, "storage": 50, "interval": 15, "speed": 0, "host": "",
+    "storage": 50, "interval": 15, "speed": 0, "host": "",
     "port": 104, "ae_title": "", "local_ae": "", "listener_port": 11113,
     "retrieve": "C-GET", "model": "study", "share": False, "share_port": 11114,
     "folder": "", "previous_folders": [],
@@ -50,7 +48,7 @@ def write_json(path, content):
         try:
             temporary.replace(path)
             return
-        except PermissionError:  # The service or the tray icon can be reading the file at this moment.
+        except PermissionError:  # The service or PACSman can be reading the file at this moment.
             if attempt == 19:
                 raise
             time.sleep(.05)
@@ -78,12 +76,10 @@ def checked_settings(gateway, updated):
     gateway.ae_title(updated["local_ae"], "Local AE")
     for key in ("port", "listener_port", "share_port"):
         updated[key] = gateway.port_number(updated[key], key)
-    for key in ("interval", "count"):
-        updated[key] = int(updated[key])
+    updated["interval"] = int(updated["interval"])
     for key in ("storage", "speed"):
         updated[key] = float(updated[key])
-    if (updated["count"] not in COUNTS or not 1 <= updated["interval"] <= 1440
-            or not .1 <= updated["storage"] <= 100000 or not 0 <= updated["speed"] <= 10000):
+    if (not 1 <= updated["interval"] <= 1440 or not .1 <= updated["storage"] <= 100000 or not 0 <= updated["speed"] <= 10000):
         raise ValueError("Use 1–1440 minutes, 0.1–100000 GiB, and 0–10000 MiB/s.")
     if updated["share"] and updated["retrieve"] == "C-MOVE" and updated["share_port"] == updated["listener_port"]:
         raise ValueError("The sharing port must differ from the local listener port.")
@@ -122,7 +118,7 @@ def choose_folder(gateway, settings, selection):
 
 IDENTITY = "share.pem"
 # What the settings screen may change. The rest comes from the PACS connection that PACSman already has.
-FIELDS = {"count", "storage", "interval", "speed", "local_ae", "listener_port", "share", "share_port"}
+FIELDS = {"storage", "interval", "speed", "local_ae", "listener_port", "share", "share_port"}
 stopped_at = None
 
 
@@ -169,7 +165,7 @@ def keep_running(service):
 
 
 def tray_at_work(gateway):
-    """Tell whether a Companion with a tray icon is working with the studies."""
+    """Tell whether an older Companion, with a tray icon, is working with the studies."""
     lock = data_folder(gateway) / "companion.lock"
     try:
         with open(lock, "r+b") as stream:
@@ -236,7 +232,7 @@ def describe(gateway):
         "address": f"{settings['ae_title']} @ {settings['host']}:{settings['port']}" if settings["host"] else "",
         "servers": [{"id": server["id"], "name": server["description"] or server["ae_title"]}
                     for server in gateway.CONFIG["servers"]],
-        "counts": COUNTS, "folder": settings["folder"] or str(gateway.COMPANION_DEFAULT),
+        "folder": settings["folder"] or str(gateway.COMPANION_DEFAULT),
         "custom_folder": bool(settings["folder"]), "computer": socket.gethostname(), "code": code(gateway),
         "service": state, "tray": state == "off" and tray_at_work(gateway), "status": status,
         # What Windows needs to know to install the service for this person.
@@ -254,7 +250,7 @@ def change(gateway, body):
     if not settings["host"] and "server" not in body and "folder" not in body:
         raise gateway.Problem(400, "Add your PACS server under PACS connection first.")
     try:
-        # Updates install by themselves, because no tray icon is left to turn that on.
+        # An older Companion with a tray icon could turn this off.
         updated = {**settings, "auto_update": True, **{key: body[key] for key in FIELDS & body.keys()}}
         if not isinstance(updated["share"], bool) or not isinstance(updated["local_ae"], str):
             raise ValueError("Invalid Companion settings.")

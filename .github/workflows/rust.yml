@@ -41,23 +41,7 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt -r desktop/companion-requirements.txt
-      - run: python -m PyInstaller --noconfirm --windowed --onefile --name PACSman-Companion --icon desktop/icons/pacsman.ico --add-data "desktop/icons/pacsman.ico:icons" --hidden-import win32timezone desktop/companion.py
-      - name: Check that Companion starts and shares studies
-        timeout-minutes: 3
-        run: |
-          $data = Join-Path $env:LOCALAPPDATA 'PACSman\Companion'
-          New-Item -ItemType Directory -Force $data | Out-Null
-          Set-Content (Join-Path $data 'settings.json') '{"share": true}' -Encoding ascii
-          Start-Process dist/PACSman-Companion.exe
-          $reply = $null
-          foreach ($attempt in 1..60) {
-            $reply = curl.exe --silent --insecure --output NUL --write-out '%{http_code}' https://127.0.0.1:11114/v1/status
-            if ($reply -eq '403') { break }
-            Start-Sleep 1
-          }
-          Stop-Process -Name PACSman-Companion -Force
-          if ($reply -ne '403') { throw "Companion did not start sharing ($reply)" }
-          exit 0
+      - run: npm run bundle:companion
       - name: Check that Companion works as a Windows service
         timeout-minutes: 10
         run: python tests/check_companion_service.py dist/PACSman-Companion.exe
@@ -68,6 +52,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   package:
+    needs: companion
     strategy:
       fail-fast: false
       matrix:
@@ -92,6 +77,11 @@ jobs:
           architecture: ${{ matrix.arch }}
       - run: python -m pip install -r desktop/requirements.txt -r desktop/build-requirements.txt
       - run: npm run bundle:gateway
+      # The installer carries the Companion that was tested as a service.
+      - uses: actions/download-artifact@v7
+        with:
+          name: PACSman-Companion-Windows-x64
+          path: dist
       - run: node rust/stage-viewer.mjs
       - run: rustup target add ${{ matrix.target }}
       # Compiled libraries are reused until a dependency or the compiler changes. PACSman's own version is left out of the key.
@@ -167,6 +157,19 @@ jobs:
           if ("$origins" -ne "chrome-extension://$extension/") { throw "The Brave extension is not registered: $origins" }
           $installed = Get-Content -LiteralPath (Join-Path $location 'extension/manifest.json') -Raw
           if ($installed -ne (Get-Content extension/manifest.json -Raw)) { throw 'Setup did not install the current RIS extension' }
+          if (!(Test-Path -LiteralPath (Join-Path $location 'companion/PACSman-Companion.exe'))) { throw 'Setup did not install Companion' }
+          if (Test-Path -LiteralPath (Join-Path $location 'gateway')) { throw 'Setup left the second copy of the gateway' }
+          # An update that waited for the next start is installed by a copy of the viewer, with a progress bar.
+          $helper = Join-Path $env:RUNNER_TEMP 'PACSman-update-helper.exe'
+          Copy-Item -LiteralPath $original $helper
+          Remove-Item -LiteralPath (Join-Path $location 'companion') -Recurse
+          $process = Start-Process $helper -ArgumentList '--pacsman-apply-update', '999999', "`"$original`"", "`"$($setup.FullName)`"", '--visible' -PassThru
+          if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) { throw 'The update helper failed' }
+          if (!(Test-Path -LiteralPath (Join-Path $location 'companion/PACSman-Companion.exe'))) { throw 'The update helper did not install the update' }
+          Start-Sleep 5
+          $reopened = Get-Process -Name 'pacsman-rust' -ErrorAction SilentlyContinue | Where-Object Path -eq $original
+          if (!$reopened) { throw 'The viewer did not reopen after the update' }
+          $reopened | Stop-Process
           Write-Output "Windows Setup installed $previous, silently upgraded it to $version, and reopened the viewer."
       - name: Check that Windows opens DICOM files in the installed app
         if: runner.os == 'Windows'
@@ -215,60 +218,10 @@ jobs:
             rust/target
           key: ${{ steps.libraries-key.outputs.key }}
 
-  # Companion has its own releases, which its updater looks for. One is published when VERSION in companion_update.py is new.
-  companion-release:
-    if: github.ref == 'refs/heads/rust'
-    needs: [test, companion]
-    runs-on: ubuntu-24.04
-    environment: release
-    permissions:
-      contents: write
-      actions: read
-    concurrency: companion-release
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - id: compare
-        run: |
-          version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' desktop/companion_update.py)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          if ! gh api "repos/$GH_REPO/git/matching-refs/tags/companion-v$version" --jq '.[].ref' | grep -qx "refs/tags/companion-v$version"; then
-            echo "new=true" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.compare.outputs.new == 'true'
-        run: gh run download "$GITHUB_RUN_ID" --name PACSman-Companion-Windows-x64 --dir companion
-      - if: steps.compare.outputs.new == 'true'
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
-      - name: Sign the update files
-        if: steps.compare.outputs.new == 'true'
-        env:
-          SIGNING_KEY: ${{ secrets.PACSMAN_SIGNING_KEY }}
-        run: |
-          printf '%s' "$SIGNING_KEY" | node rust/make-portable-update.mjs --companion "$VERSION" - companion/PACSman-Companion.exe companion
-          python -m pip install --quiet -r desktop/companion-requirements.txt
-          PYTHONPATH=desktop python -c "
-          from pathlib import Path
-          from companion_update import manifest, verify_file
-          prefix = Path('companion/PACSman-Companion')
-          verify_file(prefix.with_suffix('.exe'), manifest(prefix.with_suffix('.json').read_bytes(), prefix.with_suffix('.sig').read_bytes()))"
-      - name: Publish the release
-        if: steps.compare.outputs.new == 'true'
-        run: |
-          gh release create "companion-v$VERSION" companion/PACSman-Companion.exe companion/PACSman-Companion.json companion/PACSman-Companion.sig \
-            --target "$GITHUB_SHA" --latest=false --title "PACSman Companion $VERSION" \
-            --notes "Since 0.2.46, installs its own updates while nobody is copying a study. Automatically update in the tray menu turns that off. Shares its cached studies, and since 0.2.44 their list, with PACSman on other PCs, when you turn that on. Can keep them in a folder you choose. Can keep running while nobody is signed in, as a Windows service, when you turn that on in Settings. Not yet tested between two real PCs, so check image counts."
-
   # A test release is a pre-release, so neither updater offers it. It can be downloaded without signing in.
   test-release:
     if: github.event_name == 'workflow_dispatch' && startsWith(inputs.test_release, 'test-')
-    needs: [test, package, companion]
+    needs: [test, package]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -280,7 +233,6 @@ jobs:
     steps:
       - run: |
           gh run download "$GITHUB_RUN_ID" --name PACSman-Rust-Windows-x64 --dir files
-          gh run download "$GITHUB_RUN_ID" --name PACSman-Companion-Windows-x64 --dir files
           (cd files && sha256sum *.exe)
           gh release create "$TAG" files/*.exe --target "$GITHUB_SHA" --prerelease --latest=false --title "PACSman test version ($TAG)" \
             --notes "For testing only. The MP4 encoder includes FFmpeg 7.1. Its source is in the latest PACSman release."
@@ -332,10 +284,12 @@ jobs:
             { echo "::error::$version is not newer than $from."; exit 1; }
           gh run download "$GITHUB_RUN_ID" --name PACSman-Rust-Windows-x64 --dir portable
           gh run download "$GITHUB_RUN_ID" --name PACSman-Rust-Windows-Installer --dir installer
+          gh run download "$GITHUB_RUN_ID" --name PACSman-Companion-Windows-x64 --dir companion
           gh release download "$previous" --dir previous --pattern PACSman-Windows-x64-Portable.exe --pattern FFmpeg-7.1-source.tar.xz
           mkdir release
           cp portable/PACSman-Windows-x64-Portable.exe release/
           cp installer/*-setup.exe release/PACSman-Windows-x64-Setup.exe
+          cp companion/PACSman-Companion.exe release/
           cp previous/FFmpeg-7.1-source.tar.xz release/
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "FROM=$from" >> "$GITHUB_ENV"
@@ -345,6 +299,7 @@ jobs:
         run: |
           printf '%s' "$SIGNING_KEY" | node rust/make-portable-update.mjs "$FROM" "$VERSION" previous/PACSman-Windows-x64-Portable.exe release/PACSman-Windows-x64-Portable.exe release
           printf '%s' "$SIGNING_KEY" | node rust/make-portable-update.mjs --installer "$VERSION" - release/PACSman-Windows-x64-Setup.exe release
+          printf '%s' "$SIGNING_KEY" | node rust/make-portable-update.mjs --companion "$VERSION" - release/PACSman-Companion.exe release
           node rust/verify-update.mjs release
       - name: Publish the release
         run: |

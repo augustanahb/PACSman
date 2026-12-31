@@ -44,7 +44,7 @@
   </fieldset>
   <fieldset>
     <legend>Cache PC</legend>
-    <p class="hint">Optional. PACSman copies studies from this computer when it has them, and gets everything else from the PACS. Turn on sharing in PACSman Companion's settings there, and copy its name and pairing code.</p>
+    <p class="hint">Optional. PACSman copies studies from this computer when it has them, and gets everything else from the PACS. In PACSman there, open Settings > Companion, turn on sharing, and copy its name and pairing code.</p>
     <div class="server-editor">
       <div class="field-row">
         <label class="grow">Computer name or IP address <input id="cache-host" maxlength="253" autocomplete="off" spellcheck="false"></label>
@@ -278,7 +278,7 @@
     if (!validHost(host)) return { text: "Cache PC: enter its name or IP address.", input: cacheField.host };
     if (!validPort(port)) return { text: "Cache PC: port must be a number from 1 to 65535.", input: cacheField.port };
     if (!/^[A-Za-z0-9]{32}$/.test(code.replace(/[\s-]/g, ""))) {
-      return { text: "Cache PC: enter the 32-character pairing code shown in Companion's settings.", input: cacheField.code };
+      return { text: "Cache PC: enter the 32-character pairing code shown under Settings > Companion there.", input: cacheField.code };
     }
     return null;
   }
