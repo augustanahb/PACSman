@@ -12,7 +12,7 @@ mod performance;
 use gateway::{Connection, GatewayState, message};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::{Mutex, atomic::{AtomicU32, Ordering}}, time::Duration};
+use std::{collections::{BTreeSet, HashMap}, sync::{Mutex, atomic::{AtomicU32, Ordering}}, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 static NEXT_VIEWER: AtomicU32 = AtomicU32::new(2);
@@ -248,8 +248,29 @@ fn show_tool(window: &WebviewWindow, tool_window: &WebviewWindow) -> Result<(), 
         y = y.clamp(area.position.y, area.position.y + area.size.height.saturating_sub(tool_size.height) as i32);
     }
     tool_window.set_position(PhysicalPosition::new(x, y)).map_err(message)?;
+    CLOSING_TOOLS.lock().map_err(message)?.remove(tool_window.label());
     tool_window.show().map_err(message)?;
+    // After the window is visible, so its contents are seen coming in.
+    tool_window.eval("document.documentElement.classList.remove('is-closed')").map_err(message)?;
     tool_window.set_focus().map_err(message)
+}
+
+/// Tool windows whose contents are fading out. Opening one again in that moment keeps it open.
+static CLOSING_TOOLS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Hides a tool window once its contents have faded out (viewer/motion.css, 75 ms).
+fn close_tool(window: &WebviewWindow) {
+    let _ = window.eval("document.documentElement.classList.add('is-closed')");
+    if let Ok(mut closing) = CLOSING_TOOLS.lock() {
+        closing.insert(window.label().into());
+    }
+    let window = window.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        if CLOSING_TOOLS.lock().is_ok_and(|mut closing| closing.remove(window.label())) {
+            let _ = window.hide();
+        }
+    });
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, serde::Serialize)]
@@ -370,7 +391,7 @@ async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<S
             .insert(window.label().into(), destination.label().into());
     }
     if !from_viewer {
-        window.hide().map_err(message)?;
+        close_tool(&window);
     }
     destination.show().map_err(message)?;
     destination.set_focus().map_err(message)
@@ -594,7 +615,9 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label().split_once('-').is_some_and(|(tool, _)| PACS_TOOLS.contains(&tool)) {
                     api.prevent_close();
-                    let _ = window.hide();
+                    if let Some(tool) = window.app_handle().get_webview_window(window.label()) {
+                        close_tool(&tool);
+                    }
                 }
             }
             if matches!(event, WindowEvent::Destroyed) && viewer_label(window.label()) {
