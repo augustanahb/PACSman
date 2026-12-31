@@ -17,6 +17,7 @@ const windowPresets = new Map([
   ["8", { name: "Liver", center: 100, width: 200 }],
   ["9", { name: "Cardiac", center: 90, width: 750 }],
   ["0", { name: "Colon", center: 0, width: 2000 }],
+  ["brain-cta", { name: "Brain CTA", center: 150, width: 250 }],
   ["cta", { name: "CTA", center: 370, width: 1400 }],
   ["subdural", { name: "Subdural", center: 50, width: 350 }],
 ]);
