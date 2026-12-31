@@ -297,7 +297,8 @@ struct TransferProgress {
 
 #[tauri::command]
 fn pacs_transfer_progress(window: WebviewWindow, app: AppHandle, progress: TransferProgress) -> Result<(), String> {
-    let owner = owner_label(&window)?;
+    // The patient list runs in the viewer window itself.
+    let owner = if viewer_label(window.label()) { window.label() } else { owner_label(&window)? };
     if progress.message.len() > 256 || progress.detail.len() > 1024 {
         return Err("Invalid transfer status.".into());
     }
@@ -360,6 +361,9 @@ async fn pacs_open_studies(window: WebviewWindow, app: AppHandle, entries: Vec<S
     }
     if target != "new" {
         app.emit_to(destination.label(), "pacsman-cached-studies", json!({ "entries": entries, "append": target == "add", "progressive": progressive })).map_err(message)?;
+    }
+    if target != "new" {
+        app.state::<TransferViewers>().0.lock().map_err(message)?.remove(window.label());
     }
     if progressive && target == "new" {
         app.state::<TransferViewers>().0.lock().map_err(message)?

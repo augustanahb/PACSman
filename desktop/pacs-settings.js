@@ -108,7 +108,7 @@
   function fillPicker(selectedId) {
     if (!select) return;
     const search = byId("search").querySelector("button[type=submit]");
-    if (saved.servers.length && search.dataset.noServers) { search.disabled = false; delete search.dataset.noServers; }
+    if (saved.servers.length && search.dataset.noServers) { search.disabled = false; delete search.dataset.noServers; byId("no-pacs").hidden = true; byId("studies").tHead.hidden = false; }
     select.replaceChildren();
     for (const server of saved.servers) {
       const option = document.createElement("option");
@@ -124,6 +124,7 @@
       search.disabled = true;
       search.dataset.noServers = "1";
       byId("status").textContent = "No PACS server is configured. Click the gear to add one.";
+      byId("studies").tHead.hidden = !(byId("no-pacs").hidden = window.parent === window);
     }
     window.dispatchEvent(new Event("pacs-search-refresh"));
   }

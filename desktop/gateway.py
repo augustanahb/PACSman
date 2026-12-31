@@ -91,6 +91,8 @@ MODELS = {
 }
 KEYS = ("StudyInstanceUID", "PatientID", "PatientName", "StudyDate", "StudyTime",
         "AccessionNumber", "StudyDescription", "ModalitiesInStudy", "StudyID")
+# Asked for in every search, but not searched by.
+RETURN_KEYS = ("PatientBirthDate", "PatientSex")
 UID_PATTERN = r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+"
 LEGACY_CACHE_BASE = Path(tempfile.gettempdir()).resolve() / "PACSman Desktop" / sha256(str(DATA).encode()).hexdigest()[:16] / "cache"
 CACHE_BASE = (Path(os.environ.get("LOCALAPPDATA", DATA.parent)) / "PACSman" / "Studies").resolve() if sys.platform == "win32" else LEGACY_CACHE_BASE
@@ -582,7 +584,7 @@ def query(filters, limit, server, weekdays=False, newest=False):
     request = Dataset()
     request.QueryRetrieveLevel = "STUDY"
     request.NumberOfStudyRelatedInstances = ""
-    for key in KEYS:
+    for key in KEYS + RETURN_KEYS:
         setattr(request, key, filters.get(key, ""))
     result = []
     recent = {}

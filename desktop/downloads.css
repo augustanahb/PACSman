@@ -60,13 +60,6 @@ main { overflow: auto; border-radius: 0 0 14px 14px; }
 :is(#downloads, #transfer-table) td:nth-child(2) { font-weight: 600; }
 #downloads tr:not([aria-selected="true"]) td:is(:nth-child(1), :nth-child(3), :nth-child(6), :nth-child(7)), #transfer-table td:is(:nth-child(1), :nth-child(3)) { color: var(--muted); }
 
-/* The Worklist window has a row of filters under the column names. */
-[data-companion] .study-table thead { position: sticky; top: 0; z-index: 1; }
-[data-companion] .study-table th { position: static; }
-.study-filters td { padding: 0 0 4px; background: var(--bg); }
-.study-filters td + td { padding-left: 4px; }
-.study-filters input { width: 100%; min-width: 0; height: 30px; padding: 0 12px; border: 0; border-radius: 15px; background: var(--control); color: inherit; font: inherit; }
-
 #transfers { min-height: 0; max-height: 45vh; margin-top: 6px; overflow: auto; }
 .transfer-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px; min-height: 34px; padding-left: 14px; background: var(--bg); }
 h2 { flex: 1; margin: 0; font-size: 14px; font-weight: 650; }
