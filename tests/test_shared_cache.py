@@ -474,10 +474,11 @@ class SharedCacheTests(unittest.TestCase):
         kept = self.share.directory(newest)
         self.assertIsNotNone(kept)
         self.assertIsNone(self.share.directory(older))
-        # The older one is tried once more, and then not again while it cannot fit.
+        # The older one is tried once more at most, and then not again while it cannot fit.
         self.assertIn("storage limit reached", self.sync())
         with mock.patch.object(gateway, "retrieve_study") as retrieve:
-            self.assertIn("storage limit reached", self.sync())
+            for _ in range(2):
+                self.assertIn("storage limit reached", self.sync())
         retrieve.assert_not_called()
         self.assertEqual(self.share.directory(newest), kept)
         # It comes back when there is room.

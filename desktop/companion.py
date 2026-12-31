@@ -237,7 +237,8 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
 
         def reserve(size):
             nonlocal full
-            used = sum(amount for uid, amount in reservations.items() if uid != study)
+            # Older studies that arrive at the same time give way to newer ones, and stop at their next image.
+            used = sum(amount for uid, amount in reservations.items() if wanted[uid] < wanted[study])
             if size > limit or used + size > limit:
                 full = True
                 return False
@@ -294,6 +295,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
             if study in needs and not reserve(needs[study]):
                 queue[study].update(state="storage limit", needs=needs[study])
                 storage_blocked += 1
+                save_queue()
                 return
             downloading[study] = download_label(items[study])
             queue[study]["state"] = "downloading"
