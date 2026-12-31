@@ -306,6 +306,8 @@ def install(data, user):
 def remove(data):
     """Runs as administrator. The settings, pairing code and studies stay."""
     data = Path(data)
+    if data_folder() not in (None, data):
+        raise ValueError("Another Windows account on this PC runs the Companion service.")
     service = open_service(win32service.SERVICE_STOP | win32service.SERVICE_QUERY_STATUS | 0x00010000)  # DELETE
     if service is not None:
         try:
@@ -366,7 +368,7 @@ def run_as_administrator(*arguments):
 
 
 def administer(action, *arguments):
-    """The part that runs as administrator. It shows its own errors, and the exit code tells the tray icon."""
+    """The part that runs as administrator. It shows its own errors, and the exit code tells the program that asked."""
     try:
         problem = {"--install-service": install, "--remove-service": remove}[action](*arguments)
     except Exception as error:

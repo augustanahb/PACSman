@@ -16,26 +16,17 @@ from threading import Event, RLock, Thread
 import time
 from uuid import uuid4
 
+from companion_settings import (CHECK_REQUEST, COUNTS, MIB, SERVICE_RESTART_SECONDS, SETTINGS_NAME, STATUS_FILE,
+                                UPDATE_REQUEST, checked_settings, choose_folder, claim, load_settings, write_json)
+
 APP = "PACSman Companion"
 APP_DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PACSman" / "Companion"
-SETTINGS = APP_DATA / "settings.json"
+SETTINGS = APP_DATA / SETTINGS_NAME
 UPDATE_INTERVAL_MS = 3 * 60 * 60 * 1000
 FIRST_UPDATE_MS = 60 * 1000
 FAILED_UPDATE_MS = 24 * 60 * 60 * 1000
 SHARE_QUIET_SECONDS = 60
-# Longer than an update of the service takes.
-SERVICE_RESTART_SECONDS = 180
 STARTUP_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-COUNTS = (50, 100, 200, 500, 1000)
-MIB = 1024 ** 2
-DEFAULTS = {
-    # Replaces "automatically_update", which was off by default and is saved as off on PCs that never chose it.
-    "auto_update": True,
-    "count": 200, "storage": 50, "interval": 15, "speed": 0, "host": "",
-    "port": 104, "ae_title": "", "local_ae": "", "listener_port": 11113,
-    "retrieve": "C-GET", "model": "study", "share": False, "share_port": 11114,
-    "folder": "", "previous_folders": [],
-}
 
 
 def tag(item, identifier):
@@ -86,34 +77,6 @@ def recent_studies(gateway, server, count):
             if f"{yesterday:%Y%m%d}" <= tag(item, "00080020") <= f"{today:%Y%m%d}":
                 studies[gateway.uid(tag(item, "0020000D"))] = item
     return studies
-
-
-FOLDER_NAME = "PACSman Companion Studies"
-
-
-def choose_folder(gateway, settings, selection):
-    """Check a new location for the studies and return the settings to save. An empty selection means the default."""
-    current = Path(settings["folder"] or gateway.COMPANION_DEFAULT)
-    if selection:
-        parent = Path(selection)
-        if not parent.is_absolute():
-            raise ValueError("Choose a full folder path.")
-        parent = parent.resolve(strict=True)
-        # Selecting the study folder itself means that folder, not another one inside it.
-        folder = parent if parent.name == FOLDER_NAME else (parent / FOLDER_NAME).resolve()
-        if folder.name != FOLDER_NAME or "PACSman Studies" in folder.parts:
-            raise ValueError("Choose a folder outside PACSman's other study folders.")
-    else:
-        folder = gateway.COMPANION_DEFAULT
-    known = [current, *map(Path, settings["previous_folders"])]
-    if any(folder != other and (folder.is_relative_to(other) or other.is_relative_to(folder)) for other in known):
-        raise ValueError("Choose a folder outside the current study folder.")
-    folder.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=folder) as probe:
-        probe.write(b"pacsman")
-        probe.flush()
-    return {"folder": str(folder) if selection else "",
-            "previous_folders": [str(path) for path in dict.fromkeys(known) if path != folder]}
 
 
 def move_studies(gateway, source, target, interrupted, status, *, prepare=lambda _: None):
@@ -401,43 +364,6 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
     status(f"Idle · {len(cached)} studies ready{detail}")
 
 
-def load_settings(data):
-    settings = DEFAULTS.copy()
-    try:
-        settings.update(json.loads((data / SETTINGS.name).read_text(encoding="utf-8")))
-    except (OSError, ValueError, TypeError):
-        pass
-    return settings
-
-
-def write_json(path, content):
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(content, indent=2), encoding="utf-8")
-    for attempt in range(20):
-        try:
-            temporary.replace(path)
-            return
-        except PermissionError:  # The service or the tray icon can be reading the file at this moment.
-            if attempt == 19:
-                raise
-            time.sleep(.05)
-
-
-def claim(lock):
-    """Take the lock that lets only one process at a time work with the studies."""
-    try:
-        if os.name == "nt":
-            import msvcrt
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
-    return True
-
-
 class Engine:
     """Caches and shares studies, without any window. The tray icon and the Windows service both use it."""
 
@@ -531,10 +457,6 @@ def load_gateway(data):
 
 
 NOT_CONFIGURED = "Stopped · PACS server not configured"
-# The tray icon and the service talk through files in Companion's data folder, which no other account may open.
-STATUS_FILE = "service-status.json"
-CHECK_REQUEST = "service-check"
-UPDATE_REQUEST = "service-update"
 
 
 def serve(data, stopping, arguments=(), *, prepare=lambda _: None, prepare_update=None, start_install=None, poll=1):
@@ -568,7 +490,7 @@ def serve(data, stopping, arguments=(), *, prepare=lambda _: None, prepare_updat
             return False
         return True
 
-    seen = signature(SETTINGS.name), signature("share.pem")
+    seen = signature(SETTINGS_NAME), signature("share.pem")
     engine = Engine(gateway, data, load_settings(data), lambda text: show(sync=text), prepare=prepare)
     (data / STATUS_FILE).unlink(missing_ok=True)
     show(sync="Starting")
@@ -586,7 +508,7 @@ def serve(data, stopping, arguments=(), *, prepare=lambda _: None, prepare_updat
     asked = False
     try:
         while not stopping.wait(poll) and engine.thread.is_alive():
-            now = signature(SETTINGS.name), signature("share.pem")
+            now = signature(SETTINGS_NAME), signature("share.pem")
             if now != seen and now[0] is not None:
                 settings = load_settings(data)
                 sharing = settings["share"], settings["share_port"], now[1]
@@ -994,20 +916,7 @@ def run():
             nonlocal settings
             try:
                 updated = {key: value.get().strip() for key, value in fields.items()}
-                gateway.clean_server(updated)
-                gateway.ae_title(updated["local_ae"], "Local AE")
-                for key in ("port", "listener_port", "share_port"):
-                    updated[key] = gateway.port_number(updated[key], key)
-                for key in ("interval", "count"):
-                    updated[key] = int(updated[key])
-                for key in ("storage", "speed"):
-                    updated[key] = float(updated[key])
-                if (updated["count"] not in COUNTS or not 1 <= updated["interval"] <= 1440
-                        or not .1 <= updated["storage"] <= 100000 or not 0 <= updated["speed"] <= 10000):
-                    raise ValueError("Use 1–1440 minutes, 0.1–100000 GiB, and 0–10000 MiB/s.")
-                updated["share"] = sharing.get()
-                if updated["share"] and updated["retrieve"] == "C-MOVE" and updated["share_port"] == updated["listener_port"]:
-                    raise ValueError("The sharing port must differ from the local listener port.")
+                updated = checked_settings(gateway, {**updated, "share": sharing.get()})
                 change = service.get() != (engine is None)
                 if change and service.get() and companion_service.data_folder() is not None:
                     raise ValueError("Another Windows account on this PC already runs Companion as a service.")

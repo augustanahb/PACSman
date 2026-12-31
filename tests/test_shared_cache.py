@@ -34,6 +34,7 @@ ENVIRONMENT = dict(os.environ)
 os.environ.update(PACSMAN_COMPANION="1", PACSMAN_DATA=str(COMPANION_DATA), LOCALAPPDATA=str(COMPANION_DATA),
                   PACSMAN_GATEWAY_TOKEN="c" * 32, PACSMAN_SESSION_CACHE="")
 import companion  # noqa: E402
+import companion_settings  # noqa: E402
 import gateway  # noqa: E402
 import shared_cache  # noqa: E402
 import study_share  # noqa: E402
@@ -152,7 +153,7 @@ class SharedCacheTests(unittest.TestCase):
         MOVE_PORT.append(free_port())
         cls.pacs = pacs.start_server(("127.0.0.1", cls.pacs_port), block=False, evt_handlers=[
             (evt.EVT_C_FIND, find), (evt.EVT_C_GET, get), (evt.EVT_C_MOVE, move)])
-        cls.settings = {**companion.DEFAULTS, "host": "127.0.0.1", "port": cls.pacs_port, "ae_title": "DEMO_PACS",
+        cls.settings = {**companion_settings.DEFAULTS, "host": "127.0.0.1", "port": cls.pacs_port, "ae_title": "DEMO_PACS",
                         "local_ae": "CACHE"}
         cls.share = study_share.StudyShare(gateway, COMPANION_DATA / "share.pem")
         cls.share.start(cls.share_port, "127.0.0.1")
@@ -191,7 +192,7 @@ class SharedCacheTests(unittest.TestCase):
         self.addCleanup(NO_INVENTORY.clear)
 
     def call(self, path, body=None):
-        request = urllib.request.Request(self.origin + path, data=json.dumps(body).encode() if body else None, headers={
+        request = urllib.request.Request(self.origin + path, data=json.dumps(body).encode() if body is not None else None, headers={
             "X-PACSman-Session": TOKEN, "Origin": "https://tauri.localhost", "Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=60) as response:
             return response.read()
@@ -486,7 +487,7 @@ class SharedCacheTests(unittest.TestCase):
         type(self).settings = {**original, **updated}
         self.sync()
         location = self.share.directory(study)
-        self.assertTrue(location.is_relative_to(chosen / companion.FOLDER_NAME))
+        self.assertTrue(location.is_relative_to(chosen / companion_settings.FOLDER_NAME))
         # Moved, not downloaded again, and nothing else in the old folder was touched.
         self.assertEqual((SENT, list(old.iterdir())), ([], [keep]))
         final, _ = self.open(study)
@@ -505,11 +506,11 @@ class SharedCacheTests(unittest.TestCase):
             with self.assertRaises((OSError, ValueError)):
                 companion.choose_folder(gateway, self.settings, bad)
         back = companion.choose_folder(gateway, self.settings, "")
-        self.assertEqual((back["folder"], back["previous_folders"]), ("", [str(chosen / companion.FOLDER_NAME)]))
+        self.assertEqual((back["folder"], back["previous_folders"]), ("", [str(chosen / companion_settings.FOLDER_NAME)]))
         type(self).settings = {**original, **back}
         self.sync()
         self.assertTrue(self.share.directory(study).is_relative_to(old))
-        self.assertFalse((chosen / companion.FOLDER_NAME).exists())
+        self.assertFalse((chosen / companion_settings.FOLDER_NAME).exists())
         self.assertEqual(SENT, [])
         keep.unlink()
         type(self).settings = original
@@ -677,6 +678,54 @@ class SharedCacheTests(unittest.TestCase):
         self.assertNotEqual((old[:19], old[-19:]), (new[:19], new[-19:]))
         self.assertEqual(shared_cache.clean_code(new), new)
 
+    def refused(self, path, body):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.call(path, body)
+        with caught.exception as error:
+            return json.loads(error.read())["error"]
+
+    def test_pacsman_changes_companion_settings(self):
+        """The settings screen starts from PACSman's own PACS connection, and only offers what makes sense there."""
+        data = self.folder / "data" / "Companion"
+        self.addCleanup(shutil.rmtree, data, ignore_errors=True)
+        pacs = json.loads(self.call("/api/settings"))
+        self.addCleanup(self.call, "/api/settings", pacs)
+        saved = lambda: json.loads((data / "settings.json").read_text())
+        shown = json.loads(self.call("/api/companion"))
+        self.assertEqual((shown["service"], shown["share"], shown["server"], shown["local_ae"], shown["code"]),
+                         ("off", False, "demo", "RADIANT", ""))
+        # Looking at the settings does not write any.
+        self.assertFalse((data / "settings.json").exists())
+        self.call("/api/companion", {})
+        self.assertEqual((saved()["host"], saved()["port"], saved()["auto_update"], saved()["share"]),
+                         ("127.0.0.1", self.pacs_port, True, False))
+        shown = json.loads(self.call("/api/companion", {"count": "500", "storage": "80", "share": True}))
+        self.assertEqual((shown["count"], shown["storage"], shown["share"]), (500, 80, True))
+        for wrong in ({"count": 7}, {"storage": 0}, {"interval": ""}, {"share": "yes"}, {"host": "10.0.0.1"},
+                      {"folder": str(self.folder)}, {"share_port": 0}):
+            self.refused("/api/companion", wrong)
+        self.assertEqual(saved()["count"], 500)
+        # The PACS sends C-MOVE images to one address for each AE Title, and PACSman already has this one.
+        self.assertIn("AE Title of its own", self.refused("/api/companion", {"server": "move"}))
+        self.call("/api/companion", {"server": "move", "local_ae": "CACHE"})
+        self.assertEqual((saved()["retrieve"], saved()["local_ae"]), ("C-MOVE", "CACHE"))
+        self.call("/api/companion", {"server": "down"})
+        # Editing that server in PACSman changes it here too. Other changes leave Companion's file alone.
+        edited = json.loads(json.dumps(pacs))
+        next(server for server in edited["servers"] if server["id"] == "down")["host"] = "localhost"
+        self.call("/api/settings", edited)
+        self.assertEqual((saved()["host"], saved()["local_ae"]), ("localhost", "CACHE"))
+        # The code is the one that Companion itself shows.
+        study_share.create_identity(data / "share.pem")
+        self.assertEqual(json.loads(self.call("/api/companion"))["code"], study_share.load_identity(data / "share.pem"))
+        self.assertEqual(json.loads(self.call("/api/companion/new-code", {}))["code"], "")
+        self.call("/api/companion/check", {})
+        self.assertTrue((data / companion.CHECK_REQUEST).exists())
+        with open(data / "companion.lock", "ab") as lock:
+            self.assertFalse(json.loads(self.call("/api/companion"))["tray"])
+            self.assertTrue(companion.claim(lock))
+            self.assertTrue(json.loads(self.call("/api/companion"))["tray"])
+
     def test_companion_service_follows_the_settings(self):
         """What the Windows service does, without Windows: it caches, shares and updates as the settings file says."""
         study = f"{ROOT_UID}.70"
@@ -740,6 +789,11 @@ class SharedCacheTests(unittest.TestCase):
         companion.write_json(data / "settings.json", {**settings, "share_port": moved})
         wait(lambda: shared(moved) == 1)
         self.assertIsNone(shared(port))
+        # PACSman removes the key for a new code, and the service makes another.
+        old = (data / "share.pem").read_bytes()
+        (data / "share.pem").unlink()
+        wait(lambda: (data / "share.pem").exists() and shared(moved) == 1)
+        self.assertNotEqual((data / "share.pem").read_bytes(), old)
         # "Check now" finds a new study.
         study = f"{ROOT_UID}.71"
         STUDIES[study] = [ct(study, n) for n in range(1, 4)]

@@ -37,6 +37,7 @@ from pynetdicom import AE, build_role, evt
 from pynetdicom import sop_class as sop
 from pynetdicom.transport import AssociationSocket
 
+import companion_settings
 import shared_cache
 
 ROOT = Path(os.environ.get("PACSMAN_ASSETS", Path(__file__).resolve().parent.parent))
@@ -501,9 +502,11 @@ def save_settings(data):
         if any(job.get("started") for job in DOWNLOAD_JOBS.values()):
             raise Problem(409, "Pause or finish the current PACS downloads before changing the connection settings.")
         clean = clean_settings(data, CONFIG["http_port"])
-        updated = {**CONFIG, **clean}
+        previous, updated = CONFIG, {**CONFIG, **clean}
         write_config(updated)
         CONFIG = updated
+        if RUST_VIEWER:
+            companion_settings.follow(sys.modules[__name__], previous, updated)
         use_shared_cache()
         start_listener()
     return public_settings()
@@ -2565,6 +2568,25 @@ class Handler(BaseHTTPRequestHandler):
             if "folder" not in body:
                 raise Problem(400, "Choose a download folder.")
             self.json(200, set_download_location(body["folder"]))
+        elif self.path == "/api/companion/folder":
+            if not EXPORT_TOKEN or not compare_digest(self.headers.get("X-PACSman-Export", "").encode(), EXPORT_TOKEN.encode()):
+                raise Problem(403, "Use the desktop folder picker.")
+            body = self.read_json(65536)
+            if "folder" not in body:
+                raise Problem(400, "Choose a folder.")
+            self.json(200, companion_settings.change(sys.modules[__name__], {"folder": body["folder"]}))
+        elif self.path == "/api/companion":
+            body = self.read_json(4096)
+            if "folder" in body:
+                raise Problem(400, "Use the desktop folder picker.")
+            self.json(200, companion_settings.change(sys.modules[__name__], body))
+        elif self.path == "/api/companion/check":
+            self.read_json(1024)
+            companion_settings.check_now(sys.modules[__name__])
+            self.json(200, {"asked": True})
+        elif self.path == "/api/companion/new-code":
+            self.read_json(1024)
+            self.json(200, companion_settings.new_code(sys.modules[__name__]))
         elif self.path == "/api/download-jobs":
             self.json(202, queue_downloads(self.read_json(32768)))
         elif self.path == "/api/download-jobs/control":
@@ -2777,6 +2799,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/api/downloads":
             self.json(200, downloaded_studies())
+            return
+        if url.path == "/api/companion":
+            self.json(200, companion_settings.describe(sys.modules[__name__]))
             return
         if url.path == "/api/companion/studies":
             self.json(200, downloaded_studies(companion=True))
