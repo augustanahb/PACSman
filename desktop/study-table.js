@@ -15,6 +15,25 @@ function studyDateTime(study) {
   return date && match ? date + " " + match.slice(1, 4).filter(Boolean).join(":") + (match[4] || "") : date;
 }
 
+// The patient's age when the study was made, in days for sorting and as text such as "54 / F".
+// Below two years the text is in months, and below two months in days.
+function studyAgeSex(study) {
+  const read = tag => /^(\d{4})(\d{2})(\d{2})$/.exec(String(studyField(study, tag)))?.slice(1).map(Number);
+  const born = read("00100030");
+  const made = read("00080020");
+  let days = "";
+  let age = "";
+  if (born && made) {
+    const count = Math.round((Date.UTC(made[0], made[1] - 1, made[2]) - Date.UTC(born[0], born[1] - 1, born[2])) / 86400000);
+    const months = (made[0] - born[0]) * 12 + made[1] - born[1] - (made[2] < born[2] ? 1 : 0);
+    if (count >= 0) {
+      days = count;
+      age = months < 2 ? count + " d" : months < 24 ? months + " mo" : String(Math.floor(months / 12));
+    }
+  }
+  return [days, [age, String(studyField(study, "00100040")).trim()].filter(Boolean).join(" / ")];
+}
+
 function studyColumns(includeDownloadDetails = false) {
   const columns = [
     ["date", "Study date", studyDateTime],
@@ -27,7 +46,10 @@ function studyColumns(includeDownloadDetails = false) {
     ["modality", "Modality", study => (study.modalities ?? study["00080061"]?.Value ?? []).join(", ")],
     ["images", "Images", study => study.instances ?? studyField(study, "00201208")],
   ];
-  if (includeDownloadDetails) columns.push(
+  if (!includeDownloadDetails) {
+    columns.splice(4, 0, ["age", "Age / Sex", studyAgeSex, ([, text]) => text]);
+    columns.splice(6, 0, ["accession", "Accession no.", study => String(studyField(study, "00080050")).trim()]);
+  } else columns.push(
     ["size", "Size", study => study.size ?? 0, bytes => bytes >= 1024 ** 2
       ? (bytes / 1024 ** 2).toFixed(1) + " MB" : (bytes / 1024).toFixed(1) + " KB"],
   );
