@@ -138,6 +138,12 @@
     if (overStudy && event.detail.every(study => open.has(study))) show(false);
   });
 
+  // A click in the list does not reach this page, so its menus close when the list gets the focus.
+  window.addEventListener("blur", () => setTimeout(() => {
+    if (document.activeElement !== frame) return;
+    for (const menu of document.querySelectorAll("header .menu[open]")) menu.open = false;
+  }));
+
   // What the viewer reports would be out of sight behind the list.
   for (const status of [byId("image-status"), byId("import-status")]) {
     new MutationObserver(() => {

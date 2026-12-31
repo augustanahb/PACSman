@@ -1541,14 +1541,6 @@ function start() {
 
   if (window.pacsmanDesktop) {
     downloadsMenu.onclick = () => openDesktopPanel(window.pacsmanDesktop.showDownloads);
-    if (window.pacsmanDesktop.showCompanionStudies) {
-      const button = byId("worklist-menu");
-      button.hidden = false;
-      button.onclick = () => {
-        button.closest(".menu").open = false;
-        openDesktopPanel(window.pacsmanDesktop.showCompanionStudies);
-      };
-    }
   } else {
     searchMenu.hidden = true;
     downloadsMenu.hidden = true;
