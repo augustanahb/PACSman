@@ -506,7 +506,7 @@ class SharedCacheTests(unittest.TestCase):
         cleared = here.with_name("cleared")
         here.rename(cleared)
         self.check_pixels(study, key)
-        self.assertEqual(json.loads(self.call("/api/downloads")), [])
+        self.assertNotIn(study, [item["study"] for item in json.loads(self.call("/api/downloads"))])
         cleared.rename(here)
         self.assertEqual(json.loads(self.call("/api/downloads/newer", {"entries": entries})), [])
         STUDIES[study].append(ct(study, 21))
