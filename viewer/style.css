@@ -502,7 +502,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .settings-layout { position: relative; display: grid; grid-template-columns: 212px minmax(0, 1fr); height: 100%; }
 .close-button { display: grid; place-items: center; width: 32px; min-height: 32px; padding: 0; border-radius: 50%; background: var(--raised); color: #fff; font-size: 20px; line-height: 1; }
 .close-button:hover:enabled { background: #4a4d51; }
-#viewer-settings-close { position: absolute; top: 16px; right: 16px; }
+#viewer-settings-close { position: absolute; z-index: 4; top: 16px; right: 16px; }
 .settings-nav { display: flex; flex-direction: column; gap: 4px; padding: 20px 8px 20px 14px; overflow: auto; }
 .settings-nav h2 { margin: 0 10px 16px; font-size: 22px; }
 .settings-nav button { position: relative; display: flex; flex: none; align-items: center; gap: 12px; min-height: 40px; padding: 4px 16px; border-radius: 20px; background: transparent; color: var(--muted); font-size: 13px; text-align: left; white-space: nowrap; }
@@ -511,8 +511,8 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .settings-nav button:focus-visible { outline-offset: -2px; }
 .settings-nav svg { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
 .settings-nav button[hidden] { display: none; }
-.settings-content { min-width: 0; padding: 22px 20px 20px 14px; overflow: auto; }
-.settings-content h3 { margin: 0 44px 18px 0; font-size: 18px; }
+.settings-content { min-width: 0; padding: 0 20px 20px 14px; overflow: auto; }
+.settings-content h3 { position: sticky; top: 0; z-index: 3; margin: 0; padding: 22px 44px 18px 0; background: var(--surface); font-size: 18px; }
 .settings-content h4 { margin: 18px 0 8px; font-size: 12px; }
 .settings-content ol { margin: 0; padding-left: 1.5em; }
 .settings-content li + li { margin-top: 6px; }
@@ -529,7 +529,34 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .settings-row input[type="checkbox"]:checked { border-color: var(--active-tool); background: var(--active-tool); }
 .settings-row input[type="checkbox"]:checked::before { top: 1px; left: 19px; width: 20px; height: 20px; background: #fff; }
 .settings-row input[type="checkbox"]:checked::after { content: ""; position: absolute; top: 6px; left: 26px; width: 4px; height: 7px; border: solid var(--active-tool); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.settings-row input:is([type="number"], :not([type])) { flex: none; width: 110px; min-height: 32px; }
+.settings-row input:is([type="number"], :not([type])) { flex: none; width: 110px; min-height: 32px; background: var(--raised); }
+.settings-row input:is([type="number"], :not([type])):hover { background: #3d4044; }
+/* The open list looks like the other menus. An older WebView2 shows its own list in these colors. */
+#viewer-settings option { background: var(--panel); color: var(--text); }
+@supports (appearance: base-select) {
+  #viewer-settings select, #viewer-settings select::picker(select) { appearance: base-select; }
+  #viewer-settings select { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+  #viewer-settings select:enabled:is(:hover, :open) { background: #3d4044; }
+  #viewer-settings select::picker-icon { content: ""; width: 7px; height: 7px; margin: -4px 2px 0 auto; border: solid; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  #viewer-settings select::picker(select) { min-width: anchor-size(width); max-width: 380px; max-height: 260px; position-area: bottom span-left; position-try-fallbacks: top span-left; margin: 6px 0; padding: 5px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--text); box-shadow: 0 .45rem 1rem #0008; }
+  #viewer-settings option { display: flex; align-items: center; min-height: 32px; padding: 0 12px; border-radius: 11px; background: transparent; cursor: pointer; }
+  #viewer-settings option:is(:hover, :focus-visible) { outline: 0; background: var(--selected); }
+  #viewer-settings option:checked { background: var(--active-tool); color: #fff; font-weight: 650; }
+  #viewer-settings option::checkmark { display: none; }
+}
+#viewer-settings input[type="number"] { appearance: textfield; }
+#viewer-settings input[type="number"]::-webkit-inner-spin-button { display: none; }
+#viewer-settings [aria-invalid="true"] { border-color: var(--error); }
+#viewer-settings .field-problem { display: block; margin-top: 2px; color: var(--error); font-size: 11px; }
+#viewer-settings small[hidden] { display: none; }
+#companion-code-warning { color: var(--warning); }
+/* The PACS page uses the same filled cards as the other pages. */
+#viewer-settings #pacs-settings-form fieldset { padding: 14px 16px 16px; border: 0; border-radius: 20px; background: var(--control); }
+#viewer-settings #pacs-settings-form legend { float: left; width: 100%; padding: 0; font-size: 13px; }
+#viewer-settings #pacs-settings-form :is(input, select, #server-list button:not([aria-pressed="true"])) { background: var(--raised); }
+#viewer-settings #performance-console summary { display: flex; align-items: center; gap: 10px; list-style: none; }
+#viewer-settings #performance-console summary::before { content: ""; width: 6px; height: 6px; margin-left: 2px; border: solid; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+#viewer-settings #performance-console[open] summary::before { transform: rotate(45deg); }
 .settings-row > output { color: var(--muted); }
 #companion-status-row:has(#companion-status:empty) { display: none; }
 .settings-buttons { display: flex; flex: none; gap: 6px; }

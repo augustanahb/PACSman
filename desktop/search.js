@@ -92,31 +92,98 @@ const searchStudyMenu = connectStudyMenu(byId("search-study-menu"), action => {
     searchAllDates();
   } else retrieveSelected(action);
 });
-// Image counts of the studies stored on this PC and on the cache PC.
+// The studies stored on this PC and on the cache PC, by study.
 let onThisPc = {};
 let onCachePc = {};
+let cacheProblem = "";
 let storedRun = 0;
+// The search on screen: what the PACS listed, and which stored studies go with it (none for a study from the RIS).
+// `waiting` holds the list back while the PACS is still being asked.
+let search = { found: [], server: "" };
+const SEARCH_LIMIT = 200;
 
 function storedMark(entry) {
-  const here = onThisPc[entry.study] ?? 0;
-  const there = onCachePc[entry.study] ?? 0;
+  const here = onThisPc[entry.study]?.instances ?? 0;
+  const there = onCachePc[entry.study]?.instances ?? 0;
   const count = Math.max(here, there);
   if (!count) return;
   const total = Number(studyField(entry, "00201208")) || 0;
   const place = here >= there ? "this PC" : "the cache PC";
+  if (entry.stored) return { complete: true, text: `${count} images on ${place}. ${search.problem || search.running ? "Not checked with the PACS." : "The PACS did not list this study."}` };
   if (count < total) return { complete: false, text: `${count} of ${total} images on ${place}. The rest come from the PACS.` };
   return { complete: true, text: total ? `Ready on ${place}` : `${count} images on ${place}. The PACS gave no image count.` };
 }
 
-async function refreshStored() {
+async function refreshStored(retry = false) {
   const run = ++storedRun;
-  // The cache PC can take a moment to answer, so this PC's studies are marked first.
+  // The cache PC can take a moment to answer, so this PC's studies are shown first.
   await Promise.all([
-    json("/api/stored-studies").then(counts => { if (run === storedRun) onThisPc = counts; }),
-    json("/api/shared-cache/studies").then(({ studies: listed }) => {
-      if (run === storedRun) onCachePc = Object.fromEntries(listed.map(({ study, instances }) => [study, instances]));
+    json("/api/stored-studies").then(listed => { if (run === storedRun) onThisPc = listed; }),
+    json("/api/shared-cache/studies" + (retry ? "?retry=1" : "")).then(({ studies: listed, error }) => {
+      if (run !== storedRun) return;
+      cacheProblem = error ?? "";
+      // Keep the last list while the cache PC cannot be reached. Its studies still open, from the PACS if needed.
+      if (!error) onCachePc = Object.fromEntries(listed.map(item => [item.study, item]));
     }),
-  ].map(request => request.then(() => searchResults.paintMarks()).catch(console.warn)));
+  ].map(request => request.then(showStudies).catch(console.warn)));
+}
+
+// One list of what the PACS found and the matching stored studies that it did not list.
+function showStudies() {
+  if (search.waiting) return;
+  const known = new Set(search.found.map(({ study }) => study));
+  const stored = !search.matches ? [] : Object.keys({ ...onThisPc, ...onCachePc }).flatMap(study => {
+    const [here, there] = [onThisPc[study], onCachePc[study]];
+    const { cache, size, shared, ...item } = (here?.instances ?? 0) >= (there?.instances ?? 0) ? here : there;
+    return known.has(study) || !search.matches(item) ? []
+      : [{ ...item, study, patient: String(studyField(item, "00100020")), server: search.server, stored: true }];
+  });
+  const items = [...search.found, ...stored];
+  const shown = JSON.stringify(items.map(({ study, stored, instances }) => [study, stored, instances]).sort());
+  // The rows are only replaced when they change, so that they do not move under the pointer for nothing.
+  if (shown === search.shown) searchResults.paintMarks();
+  else {
+    search.shown = shown;
+    search.total = items.length;
+    searchResults.setItems(items, true);
+  }
+  showCount();
+  if (!search.matches) return;
+  if (!search.running) showNote(items.length || search.problem ? "" : "empty");
+  const missing = byId("pacs-missing");
+  const text = search.problem && `The PACS search failed, so this list has only the studies stored on this PC${
+    Object.keys(onCachePc).length ? " and the cache PC" : ""}. ${[search.problem, cacheProblem].filter(Boolean).join(" ")}`;
+  if (missing.textContent !== (text || "")) missing.textContent = text || "";
+  missing.hidden = !text;
+}
+
+function showCount() {
+  if (!search.matches || search.running) return;
+  const kind = search.problem ? "stored" : "matching";
+  const filtered = listFilters.some(input => input.value.trim());
+  // The gateway sends no more than this, so older studies can be missing.
+  const cut = search.found.length >= SEARCH_LIMIT ? ` Only the newest ${SEARCH_LIMIT} from the PACS are listed. Narrow the search to see older ones.` : "";
+  const text = !search.total ? `No ${kind} studies${search.problem ? " match" : ""}.` : filtered
+    ? `${studies.tBodies[0].rows.length} of ${search.total} studies match the filters${cut && "." + cut}`
+    : cut ? `${search.total} studies.${cut}` : `${search.total} ${kind} ${search.total === 1 ? "study" : "studies"}`;
+  // A transfer reports in the same place, so only a changed count is written there.
+  if (search.count !== text) status.textContent = search.count = text;
+}
+
+// Whether a stored study is one that the PACS would list for this search.
+function storedMatch(query) {
+  const value = (item, tag) => String(studyField(item, tag)?.Alphabetic ?? studyField(item, tag)).trim();
+  const pattern = text => new RegExp("^" + text.trim().replace(/[.+${}()|[\]\\]/g, "\\$&")
+    .replace(/[\^\s,]+/g, "[\\^\\s,]+").replaceAll("*", ".*").replaceAll("?", ".") + "$", "i");
+  const modalities = query.getAll("modality");
+  const [from, to = from] = (query.get("StudyDate") ?? "").split("-");
+  const checks = [["PatientID", "00100020"], ["PatientName", "00100010"]]
+    .flatMap(([key, tag]) => query.has(key) ? [[tag, pattern(query.get(key))]] : []);
+  return item => {
+    const date = value(item, "00080020");
+    return (!modalities.length || modalities.some(modality => item.modalities?.includes(modality))) &&
+      (!from || (date >= from && date <= to)) && checks.every(([tag, wanted]) => wanted.test(value(item, tag)));
+  };
 }
 
 const searchResults = createStudyTable(studies, studyColumns(), {
@@ -145,12 +212,11 @@ studies.tBodies[0].addEventListener("click", () => {
   const waiting = [...retrievals, ...queuedTransfers].findLast(task => task.action === "open");
   if (waiting && !searchResults.selection().some(entry => waiting.selected.some(({ study }) => study === entry.study))) browsed();
 });
-let showCount = () => {};
 for (const input of listFilters) {
-  input.addEventListener("input", () => showCount());
+  input.addEventListener("input", showCount);
 }
 
-const refreshShown = () => { if (!document.hidden && !window.frameElement?.inert && studies.tBodies[0].rows.length) void refreshStored(); };
+const refreshShown = () => { if (!document.hidden && !window.frameElement?.inert && (search.matches || studies.tBodies[0].rows.length)) void refreshStored(); };
 window.addEventListener("focus", refreshShown);
 setInterval(refreshShown, 15000);
 
@@ -265,7 +331,7 @@ function searchedFor() {
 
 byId("search").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const query = new URLSearchParams({ limit: "200", order: "newest" });
+  const query = new URLSearchParams({ limit: SEARCH_LIMIT, order: "newest" });
   for (const [key, input] of new FormData(event.currentTarget)) {
     const text = input.trim();
     if (text && key !== "study-date") query.append(key, text);
@@ -286,28 +352,29 @@ byId("search").addEventListener("submit", async (event) => {
   setBusy(true);
   searchResults.setItems([]);
   status.textContent = "Searching PACS…";
+  byId("pacs-missing").hidden = true;
+  const current = search = { found: [], server: query.get("server") || "", matches: storedMatch(query), running: true, waiting: true };
+  void refreshStored(true);
+  // Rows that are added later can move the others, so the stored studies only go first when the PACS is slow.
+  const slow = setTimeout(() => { current.waiting = false; showStudies(); }, 1500);
   showNote("searching");
   byId("no-studies-filters").textContent = searchedFor();
   byId("search-all-dates").hidden = dateMode.value === "all";
   try {
     const result = await json("/dicomweb/studies?" + query);
     if (run !== searchRun) return;
-    const server = query.get("server") || "";
-    searchResults.setItems(searchEntries(result, server));
-    showCount = () => {
-      const filtered = listFilters.some(input => input.value.trim());
-      status.textContent = !result.length ? "No matching studies." : filtered
-        ? `${studies.tBodies[0].rows.length} of ${result.length} studies match the filters` : result.length + " matching studies";
-    };
-    showCount();
-    showNote(result.length ? "" : "empty");
-    void refreshStored();
+    search.found = searchEntries(result, search.server);
   } catch (error) {
     if (run !== searchRun) return;
-    status.textContent = error.message;
-    showNote("");
+    search.problem = error.message;
   } finally {
-    if (run === searchRun) setBusy(false);
+    clearTimeout(slow);
+    if (run === searchRun) {
+      search.running = search.waiting = false;
+      showNote("");
+      showStudies();
+      setBusy(false);
+    }
   }
 });
 
@@ -344,7 +411,8 @@ async function findRisStudy(accession, current) {
   // A PACS may ignore the accession number or match it loosely, so compare it here too.
   const matches = searchEntries(result, server)
     .filter(item => String(studyField(item, "00080050")).trim() === accession);
-  searchResults.setItems(matches);
+  search = { found: matches, server };
+  showStudies();
   void refreshStored();
   if (result.length >= limit) {
     throw Error(`${serverName} returned too many studies to be sure which one has accession number ${accession}.`);
@@ -354,7 +422,7 @@ async function findRisStudy(accession, current) {
   }
   if (matches.length > 1) {
     throw Object.assign(Error(`${matches.length} studies on ${serverName} have accession number ${accession}. ` +
-      "Check the patient and date below, then double-click the right study."), { choose: true });
+      "Check the patient and date in the list, then double-click the right study."), { choose: true });
   }
   return matches[0];
 }
@@ -385,6 +453,8 @@ async function openFromRis() {
   refreshPending = false;
   handoff.running = handoff.searching = true;
   setBusy(true);
+  search = { found: [], server: "" };
+  byId("pacs-missing").hidden = true;
   searchResults.setItems([]);
   status.textContent = "";
   showNote("searching");

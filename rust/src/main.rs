@@ -16,7 +16,7 @@ use std::{collections::{BTreeSet, HashMap}, sync::{Mutex, atomic::{AtomicU32, Or
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 static NEXT_VIEWER: AtomicU32 = AtomicU32::new(2);
-const PACS_TOOLS: [&str; 3] = ["search", "downloads", "companion"];
+const PACS_TOOLS: [&str; 2] = ["search", "downloads"];
 
 #[derive(Default)]
 struct PendingStudies(Mutex<HashMap<String, Value>>);
@@ -219,8 +219,6 @@ fn tool_window(app: &AppHandle, window: &WebviewWindow, tool: &str, search_event
     let (page, title) = match tool {
         "search" => ("desktop/search.html", "PACSman Search"),
         "downloads" => ("desktop/downloads.html", "PACSman Downloads"),
-        #[cfg(any(windows, target_os = "linux"))]
-        "companion" => ("desktop/companion.html", "PACSman Worklist"),
         _ => return Err("Unknown PACSman tool.".into()),
     };
     let label = format!("{tool}-{}", window.label());

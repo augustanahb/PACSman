@@ -34,11 +34,19 @@
 .search-window #search button[type="submit"] { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; margin-top: 2px; border-radius: 22px; font-size: 14px; }
 .search-window #status { margin: 12px 4px; overflow-wrap: anywhere; }
 .search-window #status:empty { display: none; }
+#notices { display: grid; gap: 6px; }
+#notices :is(p, .notice) { min-width: 0; margin: 0; padding: 10px 14px; border-radius: 16px; background: var(--tonal); color: #fff; font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
+#notices :is([hidden], p:empty) { display: none; }
+#ready-studies { display: grid; gap: 6px; }
+#ready-studies p, #notices .notice { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
+#ready-studies span { grid-area: 1 / 1; }
+#ready-studies button:not(.close-button) { grid-area: 2 / 1 / auto / span 2; min-height: 30px; padding: 2px 14px; }
+#notices .close-button { grid-area: 1 / 2; display: grid; place-items: center; width: 22px; min-height: 22px; margin-right: -6px; padding: 0; border-radius: 50%; background: none; color: inherit; font-size: 17px; line-height: 1; }
+#notices .close-button:hover { background: var(--hover); }
 .search-window #pacs-transfer { position: static; flex: none; width: auto; margin-top: auto; padding: 12px 14px; border: 0; border-radius: 16px; background: var(--tonal); color: var(--tonal-text); box-shadow: none; }
 #pacs-transfer-progress:not([hidden]) { width: 100%; margin-top: 8px; }
 
 .search-list { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-#ris-message { margin: 0 0 6px; padding: .7rem 1rem; border-radius: 16px; background: var(--tonal); color: #fff; font-size: 13px; overflow-wrap: anywhere; }
 .search-results { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; border-radius: 0 0 14px 14px; }
 #studies { flex: none; margin-top: -2px; }
 #studies th:nth-child(1) { width: 16%; }

@@ -2,16 +2,9 @@
 
 const byId = id => document.getElementById(id);
 const status = byId("status");
-const companion = document.body.hasAttribute("data-companion");
-if (companion) {
-  byId("delete-actions").hidden = true;
-  byId("refresh").title = "Refresh, and try the cache PC again";
-  byId("downloads-study-menu").querySelector('[data-action="delete"]').hidden = true;
-}
 let busy = false;
 let openingRun = 0; // The newest study being opened, while busy with only that.
 let all = [];
-let shared = { configured: false, studies: [], error: null };
 let revision = 0;
 const studyMenu = connectStudyMenu(byId("downloads-study-menu"), action => {
   if (action === "export") showExport();
@@ -21,7 +14,6 @@ const studyMenu = connectStudyMenu(byId("downloads-study-menu"), action => {
 });
 const table = createStudyTable(byId("downloads"), studyColumns(true), {
   reorder: true,
-  filters: companion,
   dragSelection: true,
   openSelection: true,
   onSelection: updateActions,
@@ -29,7 +21,7 @@ const table = createStudyTable(byId("downloads"), studyColumns(true), {
   onContext(event, row) {
     if (!busy) {
       byId("downloads-study-menu").querySelector('[data-action="open-folder"]').disabled =
-        table.selection().length !== 1 || Boolean(table.selection()[0].shared);
+        table.selection().length !== 1;
       studyMenu.show(event, row);
     }
   },
@@ -50,89 +42,23 @@ async function request(url, data) {
   return result;
 }
 
-// Studies on the cache PC are listed with the ones that Companion keeps on this PC.
-async function worklist(retry) {
-  const [own, listed] = await Promise.all([
-    request("/api/companion/studies"), request("/api/shared-cache/studies" + (retry ? "?retry=1" : "")),
-  ]);
-  // Keep the last list while the cache PC cannot be reached. Its studies still open, from the PACS if needed.
-  shared = listed.error ? { ...listed, studies: shared.studies } : listed;
-  const known = new Set(own.map(({ study }) => study));
-  const order = item => ["00080020", "00080030"].map(tag => String(studyField(item, tag)).padEnd(8, "0")).join(" ");
-  return [...own, ...shared.studies.filter(({ study }) => !known.has(study))]
-    .sort((a, b) => (order(a) < order(b)) - (order(a) > order(b)));
-}
+const downloadsStatus = items => items.length ? items.length + " downloaded studies" : "No downloaded studies.";
 
-function worklistStatus(items) {
-  const remote = items.filter(item => item.shared).length;
-  const count = items.length + (items.length === 1 ? " cached study" : " cached studies");
-  const text = !items.length ? (shared.configured ? "No cached studies yet." : "No cached studies. To list the studies of a cache PC, " +
-      "set it up in Settings > PACS connection. Or turn on background downloads in Settings > Companion.")
-    : remote === items.length ? count + " on the cache PC" : count + (remote ? ` · ${remote} on the cache PC` : "");
-  return shared.error ? (items.length ? count + " · " : "") + shared.error : text;
-}
-
-async function refresh(message, preserveStatus = false, retry = false) {
+async function refresh(message, preserveStatus = false) {
   const ticket = ++revision;
   try {
-    const problem = shared.error;
-    const items = await (companion ? worklist(retry) : request("/api/downloads"));
+    const items = await request("/api/downloads");
     if (ticket !== revision) return;
     const changed = JSON.stringify(all) !== JSON.stringify(items);
     all = items;
-    if (changed) table.setItems(items, true, !companion);
-    if (!preserveStatus || ((changed || problem !== shared.error) && !busy)) {
-      status.textContent = message || (companion
-        ? worklistStatus(items)
-        : (items.length ? items.length + " downloaded studies" : "No downloaded studies."));
+    if (changed) table.setItems(items, true);
+    if (!preserveStatus || (changed && !busy)) {
+      status.textContent = message || downloadsStatus(items);
     }
     return true;
   } catch (error) {
     if (ticket === revision) status.textContent = error.message;
   }
-}
-
-// Copies studies from the cache PC, and anything missing from the PACS. Returns the studies that can be opened.
-// With onPreview, they open while they arrive.
-async function fetchShared(selected, onPreview, target) {
-  const wanted = selected.filter(entry => entry.shared);
-  if (!wanted.length) return { ready: selected, errors: [] };
-  const response = await (window.pacsmanDesktop?.request || fetch)("/api/retrieve", {
-    method: "POST", headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
-    body: JSON.stringify({ temporary: true, progressive: Boolean(onPreview),
-      ...(target && { viewer: target === "new" ? "" : window.pacsmanDesktop.viewer, replace: target === "parent" }),
-      studies: wanted.map(entry => ({ study: entry.study, patient: String(studyField(entry, "00100020")) })) }),
-  });
-  if (!response.ok) throw Error((await response.json()).error || "The studies could not be copied.");
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  const caches = new Map();
-  const errors = [];
-  let pending = "";
-  let finished = false;
-  let source = "";
-  let previewed = false;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    const lines = (pending + value).split("\n");
-    pending = lines.pop();
-    for (const line of lines.filter(Boolean)) {
-      const event = JSON.parse(line);
-      if (event.finished) finished = true;
-      if (event.preview && onPreview) {
-        previewed = await onPreview(event.preview) !== false || previewed;
-      }
-      if (event.phase === "downloading") source = event.source === "cache" ? "Copying from the cache PC" : "Downloading from the PACS";
-      if (Number.isInteger(event.received_instances)) status.textContent = `${source} · ${event.received_instances} images received`;
-      if (event.warning) window.alert(event.warning);
-      if (event.error && !event.stopped) errors.push(event.error); // Another study was opened instead of a stopped one.
-      else if (Number.isInteger(event.instances)) caches.set(wanted[event.index].study, event.cache);
-    }
-  }
-  if (!finished) throw Error("The connection ended before all studies arrived.");
-  const ready = selected.map(entry => entry.shared ? caches.has(entry.study) && { study: entry.study, cache: caches.get(entry.study) } : entry)
-    .filter(Boolean);
-  return { ready, errors, previewed };
 }
 
 async function openStudies(selected, target = "parent") {
@@ -147,30 +73,11 @@ async function openStudies(selected, target = "parent") {
   const name = selected.length > 1 ? selected.length + " studies"
     : ["patient", "description"].map(id => studyColumns().find(([column]) => column === id)[2](selected[0])).filter(Boolean).join(" · ") || "The study";
   if (target === "parent") window.pacsmanDesktop.browsed(requested).catch(console.error);
-  if (selected.some(entry => entry.shared)) {
-    status.textContent = "Contacting the cache PC…";
-    try {
-      const alone = selected.every(entry => entry.shared);
-      const { ready, errors, previewed } = await fetchShared(selected, alone && window.pacsmanDesktop.progressivePacs
-        ? preview => window.pacsmanDesktop.openCachedStudies(preview, target, true, { requested, name }) : undefined, target);
-      if (!newest() && target === "parent") return;
-      selected = previewed ? [] : ready;
-      status.textContent = errors.length ? errors.join(" ") : worklistStatus(all);
-      if (errors.length && !previewed) window.alert(errors.join("\n"));
-    } catch (error) {
-      if (newest()) status.textContent = error.message;
-      selected = [];
-    }
-    if (!selected.length) {
-      done();
-      return;
-    }
-  }
   // The viewer asks the PACS for newer images once the saved ones are on screen.
   status.textContent = selected.length === 1 ? "Opening study…" : `Opening ${selected.length} studies…`;
   try {
     if (await window.pacsmanDesktop.openCachedStudies(selected, target, false, { requested, name }) === false) {
-      status.textContent = worklistStatus(all);
+      status.textContent = downloadsStatus(all);
     }
   }
   catch (error) { status.textContent = error.message; }
@@ -208,9 +115,7 @@ const chooseExport = createExportDialog(async (selected, options) => {
   updateActions();
   try {
     status.textContent = "Exporting selected studies…";
-    const { ready, errors } = await fetchShared(selected);
-    if (errors.length) throw Error(errors.join(" "));
-    const result = await window.pacsmanDesktop.exportStudies(ready, options.zip, options.format);
+    const result = await window.pacsmanDesktop.exportStudies(selected, options.zip, options.format);
     status.textContent = exportStatus(result, options.format);
   } catch (error) { status.textContent = error.message; }
   finally { busy = false; updateActions(); }
@@ -219,7 +124,7 @@ function showExport() {
   if (!busy) chooseExport(table.selection());
 }
 byId("export").onclick = showExport;
-byId("refresh").onclick = () => refresh(undefined, false, true);
+byId("refresh").onclick = () => refresh();
 byId("delete").onclick = () => deleteStudies(false);
 connectMenuButton(byId("open-more"), connectStudyMenu(byId("open-menu"), action => openStudies(table.selection(), action)));
 connectMenuButton(byId("delete-more"), connectStudyMenu(byId("delete-menu"), () => deleteStudies(true)));
@@ -233,12 +138,9 @@ function connectMenuButton(button, menu) {
   });
 }
 window.addEventListener("focus", () => { if (!busy) refresh(); });
-if (companion) setInterval(() => {
-  if (!busy && !document.hidden) refresh(undefined, true);
-}, 15000);
 refresh();
 
-if (!companion && window.pacsmanDesktop?.managedDownloads) {
+if (window.pacsmanDesktop?.managedDownloads) {
   const section = byId("transfers");
   const transferTable = byId("transfer-table");
   const transferBody = transferTable.tBodies[0];

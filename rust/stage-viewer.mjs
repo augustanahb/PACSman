@@ -28,13 +28,6 @@ for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html
     desktopHtml = desktopHtml.replace(/<html\b/, `<html class="show-study-list${linuxToolbar ? " windows-titlebar linux-toolbar" : ""}"`);
   }
   await writeFile(new URL(page, output), desktopHtml);
-  if (page === "desktop/downloads.html") {
-    await writeFile(new URL("desktop/companion.html", output), desktopHtml
-      .replace("<body>", '<body data-companion>')
-      .replace("<title>PACSman Downloads</title>", "<title>PACSman Worklist</title>")
-      .replace('aria-label="Download actions"', 'aria-label="Study actions"')
-      .replace('aria-label="Downloaded studies"', 'aria-label="Worklist studies"'));
-  }
 }
 
 // The app contains only what was copied above, so stop the build when a page or style sheet asks for a file that is not there.

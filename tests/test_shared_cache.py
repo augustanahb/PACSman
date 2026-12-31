@@ -54,6 +54,7 @@ MOVE_PORT = []
 
 def ct(study, number):
     ds = instance(study, 1, number)
+    ds.PatientBirthDate, ds.PatientSex, ds.AccessionNumber = "19700101", "F", "A1"
     ds.StudyDate = date.today().strftime("%Y%m%d")
     ds.ImageOrientationPatient, ds.ImagePositionPatient = [1, 0, 0, 0, 1, 0], [0, 0, number]
     ds.Rows = ds.Columns = 64
@@ -139,6 +140,49 @@ def hang_up(handler, read):
         handler.reply(200, read(handler.path) or b"")
     except ConnectionResetError:
         handler.close_connection = True
+
+
+class NewestStudiesTests(unittest.TestCase):
+    """A PACS can cut off a long answer without saying so, and send the oldest studies first."""
+
+    def search(self, ages, cap, limit=200, **filters):
+        asked = []
+        today = date.today()
+        listed = sorted((f"{today - timedelta(days=age):%Y%m%d}" if age is not None else "", number)
+                        for number, age in enumerate(ages))
+
+        def query(criteria, limit, server, weekdays, newest):
+            asked.append(criteria.get("StudyDate"))
+            first, _, last = (criteria.get("StudyDate") or "-").partition("-")
+            found = [{"0020000D": {"Value": [f"1.{number}"]}, "00080020": {"Value": [day]}} for day, number in listed
+                     if not criteria.get("StudyDate") or (day and first <= day <= (last or first))][:cap]
+            return sorted(found, key=gateway.study_order, reverse=True)[:limit]
+        with mock.patch.object(gateway, "query", query):
+            found = gateway.newest_studies(filters, limit, None)
+        return [item["00080020"]["Value"][0] for item in found], sorted((day for day, _ in listed), reverse=True), asked
+
+    def test_a_busy_pacs_lists_the_newest_studies(self):
+        ages = [age for age in range(1000) for _ in range(40)]
+        for filters in ({}, {"ModalitiesInStudy": "CT"}, {"PatientName": "S*"}):
+            found, listed, asked = self.search(ages, 100, **filters)
+            self.assertEqual(found, listed[:200])
+            self.assertLess(len(asked), 9)
+
+    def test_every_study_of_a_small_pacs_is_listed(self):
+        ages = [-3, 0, 5, 400, 400, 9000, None]
+        for filters in ({}, {"PatientID": "A"}):
+            found, listed, asked = self.search(ages, 100, **filters)
+            self.assertEqual(found, listed)
+            self.assertLess(len(asked), 14)
+
+    def test_dates_that_were_chosen_are_kept(self):
+        day = lambda age: f"{date.today() - timedelta(days=age):%Y%m%d}"
+        ages = [age for age in range(60) for _ in range(20)]
+        found, _, _ = self.search(ages, 100, StudyDate=f"{day(12)}-{day(6)}")
+        self.assertEqual((len(found), found[0], found[-1]), (140, day(6), day(12)))
+        found, _, asked = self.search(ages, 100, StudyDate=day(3))
+        self.assertEqual((set(found), asked), ({day(3)}, [day(3)]))
+        self.assertEqual(self.search(ages, 100, StudyDate=f"{day(1)}-{day(0)}")[2], [f"{day(1)}-{day(0)}"])
 
 
 class SharedCacheTests(unittest.TestCase):
@@ -438,7 +482,7 @@ class SharedCacheTests(unittest.TestCase):
     def test_companion_knows_when_another_pc_reads_a_study(self):
         study = self.cache_study(36)
         self.share.used_at = None
-        self.call("/api/companion/studies")
+        self.call("/api/stored-studies")
         self.assertFalse(self.share.used_within(60))
         self.open(study)
         self.assertTrue(self.share.used_within(60))
@@ -543,8 +587,7 @@ class SharedCacheTests(unittest.TestCase):
         settings.parent.mkdir(exist_ok=True)
         settings.write_text(json.dumps(updated))
         self.addCleanup(settings.unlink)
-        listed = [item["study"] for item in json.loads(self.call("/api/companion/studies"))]
-        self.assertIn(study, listed)
+        self.assertIn(study, json.loads(self.call("/api/stored-studies")))
 
         for bad in (str(location), str(chosen / "missing"), "relative"):
             with self.assertRaises((OSError, ValueError)):
@@ -585,7 +628,12 @@ class SharedCacheTests(unittest.TestCase):
         self.open(study)  # Opening keeps only a temporary copy.
         self.assertNotIn(study, json.loads(self.call("/api/stored-studies")))
         self.call("/api/retrieve", {"server": "demo", "studies": [{"study": study, "patient": "DEMO"}]})
-        self.assertEqual(json.loads(self.call("/api/stored-studies"))[study], 20)
+        stored = json.loads(self.call("/api/stored-studies"))[study]
+        self.assertEqual(stored["instances"], 20)
+        # The patient list shows a stored study with the same columns when the PACS cannot be reached.
+        [shared] = [item for item in json.loads(self.call("/api/shared-cache/studies"))["studies"] if item["study"] == study]
+        for item in (stored, shared):
+            self.assertLessEqual({"00080020", "00080050", "00100020", "00100030", "00100040", "modalities"}, item.keys())
 
     def test_worklist_explains_an_old_companion(self):
         read = self.share.read

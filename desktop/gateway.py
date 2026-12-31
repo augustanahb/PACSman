@@ -16,6 +16,7 @@ import webbrowser
 from collections import Counter, OrderedDict, deque
 from contextlib import closing, contextmanager, nullcontext
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from datetime import date, datetime, timedelta
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -408,7 +409,8 @@ def use_shared_cache():
     SHARED_CACHE = shared_cache.SharedCache(**saved) if saved.get("host") and not COMPANION_MODE else None
 
 
-SHARED_STUDY_FIELDS = ("00080020", "00080030", "00081030", "00100010", "00100020", "instances", "size", "modalities")
+SHARED_STUDY_FIELDS = ("00080020", "00080030", "00080050", "00081030", "00100010", "00100020", "00100030", "00100040",
+                       "instances", "size", "modalities")
 
 
 def shared_studies(retry=False):
@@ -677,6 +679,55 @@ def query(filters, limit, server, weekdays=False, newest=False):
     finally:
         if assoc.is_established:
             assoc.release()
+
+
+FEW_STUDIES = 50  # No PACS is expected to cut off an answer this short.
+
+
+def newest_studies(filters, limit, server, weekdays=False):
+    """Find the newest studies, also when the PACS cuts off a long answer.
+
+    A PACS may send only its first few hundred matches, in an order of its own, and does not say so. The newest
+    studies can then be missing. So a search that can match many studies asks for the newest days first and goes
+    back in time until there are enough.
+    """
+    def ask(criteria):
+        return {item["0020000D"]["Value"][0]: item for item in query(criteria, limit, server, weekdays, True)}
+
+    def newest(found):
+        return sorted(found.values(), key=study_order, reverse=True)[:limit]
+
+    first, last = date(1900, 1, 1), date(2099, 12, 31)
+    if wanted := filters.get("StudyDate"):
+        try:
+            first, last = [datetime.strptime(day, "%Y%m%d").date() for day in wanted.split("-")]
+        except ValueError:
+            first = last  # One day, or a form that is left to the PACS.
+        if last - first <= timedelta(days=1):
+            return newest(ask(filters))
+    whole = {}
+    if any(filters.get(key) for key in KEYS if key not in ("StudyDate", "ModalitiesInStudy")):
+        whole = ask(filters)
+        if len(whole) < FEW_STUDIES:
+            return newest(whole)
+    found = {}
+    day, days = min(date.today(), last), 1
+    if day < first:
+        return newest(ask(filters))
+    until = last  # The first step includes studies with a date in the future.
+    while True:
+        since = max(first, day)
+        part = ask({**filters, "StudyDate": f"{since:%Y%m%d}-{until:%Y%m%d}"})
+        found.update(part)
+        if len(found) >= limit or since == first:
+            break
+        # Longer steps where there are few studies, and shorter ones where an answer could get too long.
+        days = days * 4 if len(part) < 10 else days * 2 if len(part) < FEW_STUDIES else days if len(part) < 100 else max(1, days // 2)
+        until = since - timedelta(days=1)
+        day = max(first, until - timedelta(days=min(days, (until - first).days + 1) - 1))
+    if len(found) < limit and not wanted and not whole:
+        whole = ask(filters)  # Studies without a date are in none of the steps.
+    return newest({**whole, **found})
 
 
 def status_text(code):
@@ -2326,6 +2377,7 @@ def cache_download_summary(directory, study, cache):
             if path.parent not in series_seen:
                 ds = dcmread(path, stop_before_pixels=True, specific_tags=[
                     "PatientName", "PatientID", "StudyDescription", "StudyDate", "StudyTime", "Modality",
+                    "PatientBirthDate", "PatientSex", "AccessionNumber",
                 ])
                 series_seen.add(path.parent)
                 if ds.get("Modality"):
@@ -2351,10 +2403,10 @@ def cache_download_summary(directory, study, cache):
     return item
 
 
-def downloaded_studies(*, companion=False):
+def downloaded_studies():
     result = []
     seen = set()
-    for directory in cache_study_directories(companion=companion):
+    for directory in cache_study_directories():
         key = stored_study_key(directory) if not re.fullmatch(UID_PATTERN, directory.name, re.ASCII) else (directory.name, directory.parent.name)
         if key in seen:
             continue
@@ -2365,9 +2417,9 @@ def downloaded_studies(*, companion=False):
     return sorted(result, key=study_order, reverse=True)
 
 
-def stored_counts():
-    """The number of images in the largest copy of each study that Downloads or Companion keeps on this PC."""
-    counts = {}
+def stored_studies():
+    """Describe the largest copy of each study that Downloads or Companion keeps on this PC, by study."""
+    largest = {}
     for companion in (False, True):
         for directory in cache_study_directories(companion=companion):
             if directory.name.startswith("incoming-"):
@@ -2375,9 +2427,9 @@ def stored_counts():
             key = (directory.name, directory.parent.name) if re.fullmatch(
                 UID_PATTERN, directory.name, re.ASCII) else stored_study_key(directory)
             summary = cache_download_summary(directory, *key)
-            if summary:
-                counts[key[0]] = max(counts.get(key[0], 0), summary["instances"])
-    return counts
+            if summary and summary["instances"] > largest.get(key[0], {"instances": 0})["instances"]:
+                largest[key[0]] = summary
+    return largest
 
 
 def saved_studies():
@@ -3250,7 +3302,8 @@ class Handler(BaseHTTPRequestHandler):
             unique = {}
             for modality in dict.fromkeys(modalities or [None]):
                 criteria = {**filters, "ModalitiesInStudy": modality} if modality else filters
-                for item in query(criteria, limit, server, weekdays, newest):
+                for item in (newest_studies(criteria, limit, server, weekdays) if newest
+                             else query(criteria, limit, server, weekdays)):
                     unique.setdefault(item["0020000D"]["Value"][0], item)
             results = sorted(unique.values(), key=study_order, reverse=True) if newest else list(unique.values())
             result = results[:limit]
@@ -3271,11 +3324,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/companion":
             self.json(200, companion_settings.describe(sys.modules[__name__]))
             return
-        if url.path == "/api/companion/studies":
-            self.json(200, downloaded_studies(companion=True))
-            return
         if url.path == "/api/stored-studies":
-            self.json(200, stored_counts())
+            self.json(200, stored_studies())
             return
         if url.path == "/api/shared-cache/studies":
             self.json(200, shared_studies(parse_qs(url.query).get("retry") == ["1"]))
