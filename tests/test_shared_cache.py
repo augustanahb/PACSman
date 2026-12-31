@@ -142,6 +142,49 @@ def hang_up(handler, read):
         handler.close_connection = True
 
 
+class NewestStudiesTests(unittest.TestCase):
+    """A PACS can cut off a long answer without saying so, and send the oldest studies first."""
+
+    def search(self, ages, cap, limit=200, **filters):
+        asked = []
+        today = date.today()
+        listed = sorted((f"{today - timedelta(days=age):%Y%m%d}" if age is not None else "", number)
+                        for number, age in enumerate(ages))
+
+        def query(criteria, limit, server, weekdays, newest):
+            asked.append(criteria.get("StudyDate"))
+            first, _, last = (criteria.get("StudyDate") or "-").partition("-")
+            found = [{"0020000D": {"Value": [f"1.{number}"]}, "00080020": {"Value": [day]}} for day, number in listed
+                     if not criteria.get("StudyDate") or (day and first <= day <= (last or first))][:cap]
+            return sorted(found, key=gateway.study_order, reverse=True)[:limit]
+        with mock.patch.object(gateway, "query", query):
+            found = gateway.newest_studies(filters, limit, None)
+        return [item["00080020"]["Value"][0] for item in found], sorted((day for day, _ in listed), reverse=True), asked
+
+    def test_a_busy_pacs_lists_the_newest_studies(self):
+        ages = [age for age in range(1000) for _ in range(40)]
+        for filters in ({}, {"ModalitiesInStudy": "CT"}, {"PatientName": "S*"}):
+            found, listed, asked = self.search(ages, 100, **filters)
+            self.assertEqual(found, listed[:200])
+            self.assertLess(len(asked), 9)
+
+    def test_every_study_of_a_small_pacs_is_listed(self):
+        ages = [-3, 0, 5, 400, 400, 9000, None]
+        for filters in ({}, {"PatientID": "A"}):
+            found, listed, asked = self.search(ages, 100, **filters)
+            self.assertEqual(found, listed)
+            self.assertLess(len(asked), 14)
+
+    def test_dates_that_were_chosen_are_kept(self):
+        day = lambda age: f"{date.today() - timedelta(days=age):%Y%m%d}"
+        ages = [age for age in range(60) for _ in range(20)]
+        found, _, _ = self.search(ages, 100, StudyDate=f"{day(12)}-{day(6)}")
+        self.assertEqual((len(found), found[0], found[-1]), (140, day(6), day(12)))
+        found, _, asked = self.search(ages, 100, StudyDate=day(3))
+        self.assertEqual((set(found), asked), ({day(3)}, [day(3)]))
+        self.assertEqual(self.search(ages, 100, StudyDate=f"{day(1)}-{day(0)}")[2], [f"{day(1)}-{day(0)}"])
+
+
 class SharedCacheTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

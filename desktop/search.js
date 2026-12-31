@@ -100,6 +100,7 @@ let storedRun = 0;
 // The search on screen: what the PACS listed, and which stored studies go with it (none for a study from the RIS).
 // `waiting` holds the list back while the PACS is still being asked.
 let search = { found: [], server: "" };
+const SEARCH_LIMIT = 200;
 
 function storedMark(entry) {
   const here = onThisPc[entry.study]?.instances ?? 0;
@@ -160,9 +161,11 @@ function showCount() {
   if (!search.matches || search.running) return;
   const kind = search.problem ? "stored" : "matching";
   const filtered = listFilters.some(input => input.value.trim());
+  // The gateway sends no more than this, so older studies can be missing.
+  const cut = search.found.length >= SEARCH_LIMIT ? ` Only the newest ${SEARCH_LIMIT} from the PACS are listed. Narrow the search to see older ones.` : "";
   const text = !search.total ? `No ${kind} studies${search.problem ? " match" : ""}.` : filtered
-    ? `${studies.tBodies[0].rows.length} of ${search.total} studies match the filters`
-    : `${search.total} ${kind} ${search.total === 1 ? "study" : "studies"}`;
+    ? `${studies.tBodies[0].rows.length} of ${search.total} studies match the filters${cut && "." + cut}`
+    : cut ? `${search.total} studies.${cut}` : `${search.total} ${kind} ${search.total === 1 ? "study" : "studies"}`;
   // A transfer reports in the same place, so only a changed count is written there.
   if (search.count !== text) status.textContent = search.count = text;
 }
@@ -328,7 +331,7 @@ function searchedFor() {
 
 byId("search").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const query = new URLSearchParams({ limit: "200", order: "newest" });
+  const query = new URLSearchParams({ limit: SEARCH_LIMIT, order: "newest" });
   for (const [key, input] of new FormData(event.currentTarget)) {
     const text = input.trim();
     if (text && key !== "study-date") query.append(key, text);
