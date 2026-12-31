@@ -17,6 +17,7 @@ const windowPresets = new Map([
   ["8", { name: "Liver", center: 100, width: 200 }],
   ["9", { name: "Cardiac", center: 90, width: 750 }],
   ["0", { name: "Colon", center: 0, width: 2000 }],
+  ["brain-cta", { name: "Brain CTA", center: 150, width: 250 }],
   ["cta", { name: "CTA", center: 370, width: 1400 }],
   ["subdural", { name: "Subdural", center: 50, width: 350 }],
 ]);
@@ -2699,10 +2700,12 @@ function start() {
     dropZone.style.setProperty("--grid-rows", Math.ceil(count / gridColumns));
     const byPane = new Map();
     const columns = Array.from({ length: count }, (_, i) => {
+      const geometry = groups[picked[i]] ? ctGeometry(groups[picked[i]]) : null;
       const ids = count === 2 ? [i, 2 + i * 2, 3 + i * 2] : [i];
       const states = ids.map((id, index) => {
         const state = gridPanes.get(gridSurfaces[id].id);
         state.view = ["axial", "coronal", "sagittal"][index];
+        state.geometry = geometry;
         const pane = state.surface.closest(".pane");
         pane.hidden = index !== 0;
         pane.classList.toggle("compare-axial", index === 0);
@@ -2747,6 +2750,10 @@ function start() {
     const items = geometry?.items || orderSeries(groups[group]).items;
     column.axialWindow = seriesDicomWindow(items);
     column.frame = value(items[0], "00200052");
+    // The rows of the layout depend on this, and the canvases below take the size their panes have now.
+    column.states.forEach(state => { state.geometry = geometry; });
+    dropZone.classList.toggle("has-comparison-reformats", comparison.columns.some(entry =>
+      entry.states.length > 1 && entry.states[0].geometry));
     const [previous] = column.states;
     const from = (previous.view === "axial" && previous.items[previous.index]) || lastViewedItem;
     for (const state of column.states) {
@@ -2761,7 +2768,6 @@ function start() {
       state.urls.clear();
       if (retained) state.urls = retained.urls;
       state.group = group;
-      state.geometry = geometry;
       state.items = items;
       if (retained) state.view = retained.view;
       state.cutIndex = null;
@@ -2779,8 +2785,6 @@ function start() {
       else surface.closest(".pane").querySelector(".plane-label").textContent = "";
       if (surface === activeSurface) { series.value = group; markSeries(group); }
     }
-    dropZone.classList.toggle("has-comparison-reformats", comparison.columns.some(entry =>
-      entry.states.length > 1 && entry.states[0].geometry));
     const axial = column.states[0];
     if (axial.view === "axial") showGridSlice(axial, axial.index, false);
     if (geometry) {
