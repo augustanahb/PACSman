@@ -293,28 +293,53 @@ function filtersChanged(delay = FILTER_AFTER) {
   showCount();
 }
 
+// Ways to ask a PACS for a name of several words, the exact one first. Not every PACS finds a name by words with `*`
+// between them, so the next ones are the whole name as the Search box sends it, the way DICOM writes it, and each word.
+function nameForms(exact) {
+  const typed = listFilters.find(input => input.getAttribute("aria-label") === "Filter Patient name").value
+    .toUpperCase().replace(/[\\*?=]/g, "").trim();
+  const [family, ...given] = (typed.includes(",") ? typed.split(",") : typed.split(/[\s^]+/)).map(part => part.trim()).filter(Boolean);
+  const words = typed.split(/[\s,^]+/).filter(word => /^[\x21-\x7e]{3,62}$/.test(word));
+  return [...new Set([exact, typed.slice(0, 63) + "*", [family, ...given].join("^").slice(0, 63) + "*", ...words.map(word => `*${word}*`)])];
+}
+
 async function searchFilters(query, run) {
   const current = search;
   current.filtersAsked = performance.now();
-  let result;
+  const exact = query.get("PatientName") ?? "";
+  const typed = listFilters.find(input => input.getAttribute("aria-label") === "Filter Patient name").value;
+  const several = !search.renew().has("PatientName") && /[^*]\*[^*]/.test(exact);
+  const readName = studyColumns().find(([id]) => id === "patient")[2];
+  const found = new Map();
+  let cut = false;
+  let answered = false;
   let problem = "";
-  try {
-    // The gateway stops this window's earlier search for the boxes when a newer one arrives.
-    result = await json(`/dicomweb/studies?${query}&turn=${filterSource}.${run}`);
-  } catch (error) { problem = error.message; }
+  for (const name of several ? nameForms(exact) : [exact]) {
+    if (name) query.set("PatientName", name);
+    try {
+      // The gateway stops this window's earlier search for the boxes when a newer one arrives.
+      const result = await json(`/dicomweb/studies?${query}&turn=${filterSource}.${run}`);
+      const entries = searchEntries(result, current.server);
+      for (const entry of entries) found.set(entry.study, entry);
+      cut = entries.length >= SEARCH_LIMIT;
+      answered = true;
+      problem = "";
+      if (entries.some(entry => nameMatches(readName(entry), typed))) break;
+    } catch (error) {
+      problem = error.message;
+      if (!problem.startsWith("PACS C-FIND failed (status 0x")) break; // It cannot be reached, so the next one would fail too.
+    }
+    if (run !== filterRun) return;
+  }
   if (run === filterRun && studies.tBodies[0].rows.length) await pointerAtRest();
   if (run !== filterRun) return;
-  if (result) {
+  if (answered) {
     // What an earlier search found stays until the boxes are empty. The list still shows only what the boxes match, and
     // a PACS that does not understand the longer text then takes nothing away.
-    const found = searchEntries(result, current.server);
-    const known = new Set(found.map(({ study }) => study));
-    current.extra = {
-      cut: found.length >= SEARCH_LIMIT,
-      found: [...found, ...(current.extra?.found ?? []).filter(({ study }) => !known.has(study))],
-    };
+    for (const entry of current.extra?.found ?? []) if (!found.has(entry.study)) found.set(entry.study, entry);
+    current.extra = { cut, found: [...found.values()] };
   }
-  else filterKey = ""; // Typing on tries again.
+  if (problem) filterKey = ""; // Typing on tries again.
   current.filterProblem = problem;
   current.narrowing = current.waiting = false;
   showStudies();
