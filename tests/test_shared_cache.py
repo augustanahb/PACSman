@@ -151,7 +151,7 @@ class NewestStudiesTests(unittest.TestCase):
         listed = sorted((f"{today - timedelta(days=age):%Y%m%d}" if age is not None else "", number)
                         for number, age in enumerate(ages))
 
-        def query(criteria, limit, server, weekdays, newest):
+        def query(criteria, limit, server, weekdays, newest, replaced):
             asked.append(criteria.get("StudyDate"))
             first, _, last = (criteria.get("StudyDate") or "-").partition("-")
             found = [{"0020000D": {"Value": [f"1.{number}"]}, "00080020": {"Value": [day]}} for day, number in listed
@@ -183,6 +183,24 @@ class NewestStudiesTests(unittest.TestCase):
         found, _, asked = self.search(ages, 100, StudyDate=day(3))
         self.assertEqual((set(found), asked), ({day(3)}, [day(3)]))
         self.assertEqual(self.search(ages, 100, StudyDate=f"{day(1)}-{day(0)}")[2], [f"{day(1)}-{day(0)}"])
+
+    def test_a_replaced_filter_search_stops(self):
+        asked = []
+
+        def query(criteria, limit, server, weekdays, newest, replaced):
+            asked.append(criteria)
+            if len(asked) == 2:
+                gateway.search_replaced("b.9")  # Another patient list, which changes nothing here.
+            if len(asked) == 3:
+                gateway.search_replaced("a.2")
+            return []
+        with mock.patch.object(gateway, "query", query), mock.patch.dict(gateway.SEARCH_TURNS, clear=True):
+            replaced = gateway.search_replaced("a.1")
+            with self.assertRaises(gateway.Problem) as stopped:
+                gateway.newest_studies({}, 200, None, False, replaced)
+            self.assertEqual((stopped.exception.status, len(asked)), (409, 3))
+            self.assertTrue(gateway.search_replaced("a.1")())  # It arrived after the newer one.
+            self.assertFalse(gateway.search_replaced("")())
 
 
 class SharedCacheTests(unittest.TestCase):
