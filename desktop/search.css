@@ -48,7 +48,10 @@
 
 .search-list { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .search-results { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; border-radius: 0 0 14px 14px; }
-#studies { flex: none; margin-top: -2px; }
+/* More space than in the other lists, because this one is long and read the most. */
+#studies { flex: none; margin-top: -3px; border-spacing: 0 3px; }
+#studies tbody td, #studies .study-filters input { height: 32px; }
+#studies .study-filters input { border-radius: 16px; }
 #studies th:nth-child(1) { width: 16%; }
 #studies th:nth-child(2) { width: 18%; }
 #studies th:nth-child(3) { width: 10%; }
