@@ -139,7 +139,7 @@ function showStudies() {
       : [{ ...item, study, patient: String(studyField(item, "00100020")), server: search.server, stored: true }];
   });
   const items = [...search.found, ...stored];
-  const shown = JSON.stringify(items.map(({ study, stored, instances }) => [study, stored, instances]).sort());
+  const shown = JSON.stringify(items.toSorted((a, b) => (a.study > b.study) - (a.study < b.study)));
   // The rows are only replaced when they change, so that they do not move under the pointer for nothing.
   if (shown === search.shown) searchResults.paintMarks();
   else {
@@ -151,19 +151,22 @@ function showStudies() {
   if (!search.matches) return;
   if (!search.running) showNote(items.length || search.problem ? "" : "empty");
   const missing = byId("pacs-missing");
-  const text = search.problem && `The PACS search failed, so this list has only the studies stored on this PC${
-    Object.keys(onCachePc).length ? " and the cache PC" : ""}. ${[search.problem, cacheProblem].filter(Boolean).join(" ")}`;
+  const text = search.problem && (search.answered
+    ? `The list could not be updated, so newer studies may be missing. It was last updated at ${
+      search.answered.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. ${search.problem}`
+    : `The PACS search failed, so this list has only the studies stored on this PC${
+      Object.keys(onCachePc).length ? " and the cache PC" : ""}. ${[search.problem, cacheProblem].filter(Boolean).join(" ")}`);
   if (missing.textContent !== (text || "")) missing.textContent = text || "";
   missing.hidden = !text;
 }
 
 function showCount() {
   if (!search.matches || search.running) return;
-  const kind = search.problem ? "stored" : "matching";
+  const kind = search.problem && !search.answered ? "stored" : "matching";
   const filtered = listFilters.some(input => input.value.trim());
   // The gateway sends no more than this, so older studies can be missing.
   const cut = search.found.length >= SEARCH_LIMIT ? ` Only the newest ${SEARCH_LIMIT} from the PACS are listed. Narrow the search to see older ones.` : "";
-  const text = !search.total ? `No ${kind} studies${search.problem ? " match" : ""}.` : filtered
+  const text = !search.total ? `No ${kind} studies${kind === "stored" ? " match" : ""}.` : filtered
     ? `${studies.tBodies[0].rows.length} of ${search.total} studies match the filters${cut && "." + cut}`
     : cut ? `${search.total} studies.${cut}` : `${search.total} ${kind} ${search.total === 1 ? "study" : "studies"}`;
   // A transfer reports in the same place, so only a changed count is written there.
@@ -349,21 +352,34 @@ byId("search").addEventListener("submit", async (event) => {
   } catch (error) { status.textContent = error.message; return; }
   const run = ++searchRun;
   showRisMessage("");
-  setBusy(true);
-  searchResults.setItems([]);
-  status.textContent = "Searching PACS…";
-  byId("pacs-missing").hidden = true;
-  const current = search = { found: [], server: query.get("server") || "", matches: storedMatch(query), running: true, waiting: true };
+  const key = String(query);
+  // The same search again, such as on coming back to the list: what is listed stays while the PACS is asked.
+  const again = search.key === key && search.listed;
+  if (again) {
+    search = { ...search, running: true, count: undefined };
+    setBusy(false);
+    status.textContent = "Updating the list…";
+  } else {
+    search = { key, found: [], server: query.get("server") || "", matches: storedMatch(query), running: true, waiting: true };
+    setBusy(true);
+    searchResults.setItems([]);
+    status.textContent = "Searching PACS…";
+    byId("pacs-missing").hidden = true;
+  }
+  const current = search;
   void refreshStored(true);
   // Rows that are added later can move the others, so the stored studies only go first when the PACS is slow.
   const slow = setTimeout(() => { current.waiting = false; showStudies(); }, 1500);
-  showNote("searching");
+  if (!again) showNote("searching");
   byId("no-studies-filters").textContent = searchedFor();
   byId("search-all-dates").hidden = dateMode.value === "all";
   try {
     const result = await json("/dicomweb/studies?" + query);
+    if (run === searchRun && again) await pointerAtRest();
     if (run !== searchRun) return;
     search.found = searchEntries(result, search.server);
+    search.answered = new Date();
+    search.problem = "";
   } catch (error) {
     if (run !== searchRun) return;
     search.problem = error.message;
@@ -371,12 +387,21 @@ byId("search").addEventListener("submit", async (event) => {
     clearTimeout(slow);
     if (run === searchRun) {
       search.running = search.waiting = false;
+      search.listed = true;
       showNote("");
       showStudies();
       setBusy(false);
     }
   }
 });
+
+// New rows move the others, so they wait until the pointer has stopped over the list, for 3 seconds at most.
+let pointerMoved = 0;
+studies.tBodies[0].addEventListener("pointermove", () => { pointerMoved = performance.now(); }, { passive: true });
+async function pointerAtRest() {
+  const start = performance.now();
+  while (performance.now() - pointerMoved < 500 && performance.now() - start < 3000) await new Promise(done => setTimeout(done, 100));
+}
 
 function searchEntries(result, server) {
   return result.flatMap(item => {
