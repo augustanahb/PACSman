@@ -203,6 +203,7 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
   }
 
   function renderRows() {
+    const focused = body.contains(document.activeElement) ? document.activeElement.closest("tr")?.dataset.key : undefined;
     body.replaceChildren();
     visibleItems().forEach((item, index) => {
       const row = body.insertRow();
@@ -279,6 +280,7 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
     });
     paintMarks();
     paintSelection();
+    if (focused) [...body.rows].find(row => row.dataset.key === focused)?.focus({ preventScroll: true });
   }
 
   table.addEventListener("dragend", () => { dragged = undefined; });
