@@ -145,7 +145,7 @@ function showStudies() {
   else {
     search.shown = shown;
     search.total = items.length;
-    searchResults.setItems(items, true);
+    keepPlace(() => searchResults.setItems(items, true));
   }
   showCount();
   if (!search.matches) return;
@@ -158,6 +158,17 @@ function showStudies() {
       Object.keys(onCachePc).length ? " and the cache PC" : ""}. ${[search.problem, cacheProblem].filter(Boolean).join(" ")}`);
   if (missing.textContent !== (text || "")) missing.textContent = text || "";
   missing.hidden = !text;
+}
+
+// Rows that are added above do not push away the ones being read, unless the top of the list is on screen.
+function keepPlace(change) {
+  const list = studies.parentElement;
+  const top = studies.tHead.getBoundingClientRect().bottom;
+  const row = list.scrollTop > 0 ? [...studies.tBodies[0].rows].find(row => row.getBoundingClientRect().bottom > top) : undefined;
+  const before = row?.getBoundingClientRect().top;
+  change();
+  const same = row && [...studies.tBodies[0].rows].find(({ dataset }) => dataset.key === row.dataset.key);
+  if (same) list.scrollTop += same.getBoundingClientRect().top - before;
 }
 
 function showCount() {
@@ -290,14 +301,13 @@ function recallFilters() {
 recallFilters();
 for (const input of [...dateMode, ...dateInputs, allModalities, ...modalityFilters]) input.addEventListener("change", rememberFilters);
 
-function dateQuery() {
+function dateQuery(mode = dateMode.value) {
   const compact = date => date.replaceAll("-", "");
   const day = offset => {
     const date = new Date();
     date.setDate(date.getDate() + offset);
     return String(date.getFullYear()) + String(date.getMonth() + 1).padStart(2, "0") + String(date.getDate()).padStart(2, "0");
   };
-  const mode = dateMode.value;
   if (mode === "all") return "";
   if (mode === "last-week") return day(-6) + "-" + day(0);
   if (mode === "specific") {
@@ -367,6 +377,14 @@ byId("search").addEventListener("submit", async (event) => {
     byId("pacs-missing").hidden = true;
   }
   const current = search;
+  current.asked = performance.now();
+  // Later updates ask for the same, but "today" moves along with the date.
+  const mode = dateMode.value;
+  current.renew = () => {
+    const next = new URLSearchParams(query);
+    if (["today", "last-two", "last-week"].includes(mode)) next.set("StudyDate", dateQuery(mode));
+    return next;
+  };
   void refreshStored(true);
   // Rows that are added later can move the others, so the stored studies only go first when the PACS is slow.
   const slow = setTimeout(() => { current.waiting = false; showStudies(); }, 1500);
@@ -402,6 +420,35 @@ async function pointerAtRest() {
   const start = performance.now();
   while (performance.now() - pointerMoved < 500 && performance.now() - start < 3000) await new Promise(done => setTimeout(done, 100));
 }
+
+// While the list is on screen, it asks the PACS for new studies every minute, without saying so.
+const UPDATE_AFTER = 60000;
+let updating = false;
+async function updateList() {
+  const current = search;
+  if (updating || !current.listed || current.running || performance.now() - current.asked < UPDATE_AFTER ||
+      document.hidden || window.frameElement?.inert || searchButton.disabled) return;
+  updating = true;
+  current.asked = performance.now();
+  const run = searchRun;
+  try {
+    const query = current.renew();
+    let result;
+    let problem = "";
+    try { result = await json("/dicomweb/studies?" + query); } catch (error) { problem = error.message; }
+    if (run === searchRun) await pointerAtRest();
+    if (run !== searchRun) return; // Another search has started.
+    if (result) {
+      current.found = searchEntries(result, current.server);
+      current.answered = new Date();
+      current.key = String(query);
+      current.matches = storedMatch(query);
+    }
+    current.problem = problem;
+    showStudies();
+  } finally { updating = false; }
+}
+setInterval(updateList, 5000);
 
 function searchEntries(result, server) {
   return result.flatMap(item => {
