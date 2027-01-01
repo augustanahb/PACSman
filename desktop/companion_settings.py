@@ -165,13 +165,18 @@ def keep_running(service):
 
 
 def tray_at_work(gateway):
-    """Tell whether an older Companion, with a tray icon, is working with the studies."""
+    """Tell whether a Companion is working with the studies: the service, or an older one with a tray icon."""
     lock = data_folder(gateway) / "companion.lock"
     try:
         with open(lock, "r+b") as stream:
             return not claim(stream)
     except OSError:
         return False
+
+
+def caches(gateway, server):
+    """Tell whether Companion is at work on this PC and gets its studies from this PACS server."""
+    return uses(load_settings(data_folder(gateway)), server) and tray_at_work(gateway)
 
 
 def code(gateway):

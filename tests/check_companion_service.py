@@ -125,8 +125,19 @@ def main(executable):
     print(f"stopping took {time.monotonic() - started:.1f} s")
     wait("its processes are gone", lambda: not processes(), 30)
     require("nothing is shared while it is stopped", shared_studies() is None)
+    # What PACSman leaves there when a person opens a study before Companion got to it.
+    stored = images[0].parent.parent
+    study = json.loads((stored / "download-summary-v1.json").read_text(encoding="utf-8"))["study"]
+    opened = DATA / "Studies" / ("0" * 15 + "1") / study
+    for path in stored.glob("*/*.dcm"):
+        (opened / path.parent.name).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, opened / path.parent.name / path.name)
+    shutil.rmtree(stored)
     service.start()
-    wait("it shares again after a start", lambda: shared_studies() == 3)
+    wait("it takes over a study that PACSman opened", lambda: shared_studies() == 3 and not opened.exists())
+    images = [path for path in (DATA / "Studies").glob("*/*/*/*.dcm")]
+    require("the person signed in can open those images too", len(images) == 48 and all(
+        access(path).get(user, (0, False))[0] & 0x1200A9 == 0x1200A9 for path in images))
     for pid, _, _ in processes():
         try:
             win32process.TerminateProcess(win32api.OpenProcess(win32con.PROCESS_TERMINATE, False, pid), 1)

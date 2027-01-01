@@ -47,6 +47,8 @@ PACSman Companion downloads the CT and MR studies of today and yesterday, so the
 
 Companion runs as a Windows service, without a window or a tray icon. It starts about two minutes after the PC does, before anyone signs in, and Windows starts it again if it stops unexpectedly. The PC must be on and awake. All its settings are in **Settings > Companion**, which also shows what it is doing.
 
+If you open a CT or MR study of today or yesterday before Companion has it, PACSman gives Companion the copy it opened. The study then opens from this PC the next time, and Companion gets only what is missing from the PACS. Other studies that were only opened still go when they are closed.
+
 Companion has a storage limit of its own, so background downloads never push out the studies you downloaded. When it is full, the oldest studies make room for newer ones. A study you have open stays readable even if Companion clears it. To keep one for good, download it.
 
 **Folder** chooses the drive or folder for its studies, in a subfolder named `PACSman Companion Studies`. Companion moves the studies it already has. The folder must be on a drive of the PC itself, not a network drive.

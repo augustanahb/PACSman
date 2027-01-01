@@ -1423,7 +1423,7 @@ def reuse_stored_images(study, stage, receipt):
     """Put the images that this PC already has into the staging folder, and return them as (series folder, file name)."""
     with TRANSFER_LOCK:
         transfer = TRANSFERS.get((study, stage.parent.name))
-        if COMPANION_MODE or (transfer and not transfer["finished"]):
+        if transfer and not transfer["finished"]:
             return set()  # The viewer follows what arrives. A study that was stored here opened without a transfer.
     copies = [directory for companion in (False, True) for directory in cache_study_directories(companion=companion)
               if study_key(directory)[0] == study]
@@ -2683,6 +2683,56 @@ def hold_opened_study(study, cache):
         print(f"Opened study not held: {type(error).__name__}", flush=True)
 
 
+# Opened studies that Companion would download anyway wait here, in Companion's folder, until it takes them over.
+OPENED_ROOT = "0" * 15 + "1"
+
+
+def give_to_companion(study, cache, server):
+    """Give Companion a recent study that was opened before it got to it.
+
+    The study then opens from this PC the next time, and Companion does not get it from the PACS again.
+    """
+    try:
+        if COMPANION_MODE or companion_root() is None or not companion_settings.caches(sys.modules[__name__], server):
+            return
+        # Without the study's lock, because an update of the study would wait for it. Finished images never change.
+        source = cached_directory(study, cache)
+        target = companion_root() / OPENED_ROOT / study
+        if SESSION_CACHE is None or not source.is_relative_to(SESSION_CACHE) or target.exists() or any(
+                study_key(directory)[0] == study for companion in (False, True)
+                for directory in cache_study_directories(companion=companion)):
+            return
+        paths = list(source.glob("*/*.dcm"))
+        modalities = set()
+        for path in {path.parent: path for path in paths}.values():
+            header = dcmread(path, stop_before_pixels=True, specific_tags=["StudyDate", "Modality"])
+            modalities.add(header.get("Modality"))
+        yesterday = date.today() - timedelta(days=1)
+        if not modalities & {"CT", "MR"} or not (
+                f"{yesterday:%Y%m%d}" <= str(header.get("StudyDate", "")) <= f"{date.today():%Y%m%d}"):
+            return
+        size = sum(path.stat().st_size for path in paths)
+        if shutil.disk_usage(companion_root()).free < KEEP_FREE_SPACE + size:
+            return
+        # Made without tempfile and copied without links, so that the service's account may read everything.
+        stage = target.parent / ("incoming-" + uuid4().hex)
+        stage.mkdir(parents=True)
+        try:
+            for path in [*paths, *source.glob("*.json"), *source.glob(PACS_COUNT_NAME)]:
+                while any(opening.transferring and not opening.done.is_set() for opening in list(OPENINGS)):
+                    time.sleep(.2)  # The study that a person is waiting for goes first.
+                copy = stage / path.relative_to(source)
+                copy.parent.mkdir(exist_ok=True)
+                shutil.copyfile(path, copy)
+            (stage / DOWNLOAD_SUMMARY_NAME).unlink(missing_ok=True)
+            if count_objects(stage) == len(paths) == count_objects(source):
+                stage.rename(target)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+    except (Problem, OSError, ValueError, InvalidDicomError) as error:
+        print(f"Opened study not given to Companion: {type(error).__name__}", flush=True)
+
+
 def keep_with_main_study(study):
     """Keep a study that was added from Other Studies for as long as a main study that was downloaded."""
     added = ADDED_STUDIES.get(study)
@@ -3360,6 +3410,9 @@ class Handler(BaseHTTPRequestHandler):
                 if (added := ADDED_STUDIES.get(study)) and not added["cache"]:
                     added["cache"] = cache
                     keep_with_main_study(study)
+            if temporary:
+                for study, cache in opened:
+                    give_to_companion(study, cache, server)
         Thread(target=settle, daemon=True).start()
 
     def get(self):
