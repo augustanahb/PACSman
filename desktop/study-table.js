@@ -56,6 +56,17 @@ function studyColumns(includeDownloadDetails = false) {
   return columns;
 }
 
+// Names are typed with a comma or spaces between their parts, and a PACS separates them in its own ways. So the words
+// of `query` must be in `name` in the same order, and other names may stand between them.
+function nameMatches(name, query) {
+  const plain = text => text.toLocaleLowerCase().replace(/[\s,^]+/g, " ").trim();
+  const text = plain(name);
+  const [first, ...others] = plain(query).split(" ");
+  let at = text.indexOf(first);
+  for (const word of others) at = at < 0 ? at : text.indexOf(" " + word, at);
+  return at >= 0;
+}
+
 function createStudyTable(table, columns, { reorder = false, sortable = reorder, defaultSort, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false, mark } = {}) {
   const header = table.tHead.rows[0];
   const body = table.tBodies[0];
@@ -95,13 +106,16 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
   }
 
   function visibleItems() {
+    // Several spaces in a row look like one in the list.
+    const plain = text => text.replace(/\s+/g, " ").trim().toLocaleLowerCase();
     const active = columns.flatMap(([id, , read, format]) => {
-      const query = filterCells.get(id)?.firstElementChild.value.trim().toLocaleLowerCase();
-      return query ? [{ query, read, format }] : [];
+      const query = plain(filterCells.get(id)?.firstElementChild.value ?? "");
+      return query ? [{ id, query, read, format }] : [];
     });
-    return active.length ? items.filter(item => active.every(({ query, read, format }) => {
+    return active.length ? items.filter(item => active.every(({ id, query, read, format }) => {
       const value = read(item);
-      return String(format ? format(value) : value ?? "").toLocaleLowerCase().includes(query);
+      const text = String(format ? format(value) : value ?? "");
+      return id === "patient" ? nameMatches(text, query) : plain(text).includes(query);
     })) : items;
   }
 

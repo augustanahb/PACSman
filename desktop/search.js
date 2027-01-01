@@ -185,7 +185,7 @@ function showCount() {
   const kind = search.problem && !search.answered ? "stored" : "matching";
   const filtered = listFilters.some(input => input.value.trim());
   // The gateway sends no more than this, so older studies can be missing.
-  const cut = (search.extra ?? search).found.length >= SEARCH_LIMIT
+  const cut = (search.extra ? search.extra.cut : search.found.length >= SEARCH_LIMIT)
     ? ` Only the newest ${SEARCH_LIMIT} from the PACS are listed. ${search.extra ? "Type more" : "Narrow the search"} to see older ones.` : "";
   const text = search.narrowing ? `${count || "None"} found so far. Searching PACS…`
     : search.extra ? `${count || "No"} ${count === 1 ? "study matches" : "studies match"} the filters${cut && "." + cut}`
@@ -258,8 +258,8 @@ function filteredQuery() {
     [id, listFilters.find(input => input.getAttribute("aria-label") === "Filter " + label)?.value.trim() ?? ""]));
   for (const [id, key] of [["patient", "PatientName"], ["id", "PatientID"], ["description", "StudyDescription"], ["accession", "AccessionNumber"]]) {
     if (typed[id].length < 2 || query.has(key)) continue;
-    // Names have carets where the list shows spaces, and not every PACS reads letters such as Ñ the same way.
-    const text = typed[id].toUpperCase().replace(/[\\*?^=]/g, "?").replace(/[^\x21-\x7e]+/g, "*").slice(0, 62);
+    // The list may show a space for a caret, a comma or several spaces, and not every PACS reads letters such as Ñ alike.
+    const text = (id === "patient" ? typed[id].replace(/[\s,^]+/g, " ").trim() : typed[id]).toUpperCase().replace(/[\\*?^=]/g, "?").replace(/[^\x21-\x7e]+/g, "*").slice(0, 62);
     if (/[^*?]/.test(text)) query.set(key, `*${text}*`);
   }
   const modality = typed.modality.toUpperCase();
@@ -304,7 +304,16 @@ async function searchFilters(query, run) {
   } catch (error) { problem = error.message; }
   if (run === filterRun && studies.tBodies[0].rows.length) await pointerAtRest();
   if (run !== filterRun) return;
-  if (result) current.extra = { found: searchEntries(result, current.server) };
+  if (result) {
+    // What an earlier search found stays until the boxes are empty. The list still shows only what the boxes match, and
+    // a PACS that does not understand the longer text then takes nothing away.
+    const found = searchEntries(result, current.server);
+    const known = new Set(found.map(({ study }) => study));
+    current.extra = {
+      cut: found.length >= SEARCH_LIMIT,
+      found: [...found, ...(current.extra?.found ?? []).filter(({ study }) => !known.has(study))],
+    };
+  }
   else filterKey = ""; // Typing on tries again.
   current.filterProblem = problem;
   current.narrowing = current.waiting = false;
