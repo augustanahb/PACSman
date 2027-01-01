@@ -169,11 +169,12 @@ jobs:
           $once = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
           Start-Sleep 2
           Copy-Item -LiteralPath $original $helper
-          Copy-Item -LiteralPath $setup.FullName $update
           function Get-Viewer { Get-Process -Name 'pacsman-rust' -ErrorAction SilentlyContinue | Where-Object Path -eq $original }
           function Start-Update([string[]]$Arguments) {
             Remove-Item -LiteralPath (Split-Path $companion) -Recurse
             Remove-Item -LiteralPath $tried -ErrorAction SilentlyContinue
+            # A viewer that opens in this version removes its installer.
+            Copy-Item -LiteralPath $setup.FullName $update
             Start-Process $helper -ArgumentList $Arguments -PassThru
           }
           function Wait-Update($Process) {
@@ -187,10 +188,11 @@ jobs:
             if ((Get-Item $once -ErrorAction SilentlyContinue).Property -contains 'PACSmanUpdate') { throw 'The finished update would run again' }
           }
           $apply = '--pacsman-apply-update', '999999', "`"$original`"", "`"$update`"", '--after-close'
+          Write-Output 'Checking an update after PACSman was closed'
           Wait-Update (Start-Update $apply)
           Start-Sleep 3
           if (Get-Viewer) { throw 'The viewer opened by itself after a quiet update' }
-          # Opening PACSman during the installation waits for it.
+          Write-Output 'Checking: Opening PACSman during the installation waits for it'
           $process = Start-Update $apply
           while (!(Test-Path -LiteralPath $tried) -and !$process.HasExited) { Start-Sleep -Milliseconds 10 }
           $early = Start-Process $original -PassThru
@@ -198,12 +200,13 @@ jobs:
           Wait-Update $process
           Start-Sleep 5
           if (!(Get-Viewer)) { throw 'The viewer did not open after the update' }
-          # An update never ends a viewer that is open.
+          Write-Output 'Checking: An update never ends a viewer that is open'
+          Copy-Item -LiteralPath $setup.FullName $update
           $process = Start-Process $helper -ArgumentList $apply -PassThru
           if (!$process.WaitForExit(30000) -or !(Get-Viewer)) { throw 'The update closed an open viewer' }
           Get-Viewer | Stop-Process
           Start-Sleep 2
-          # A restart of Windows in the middle of an update.
+          Write-Output 'Checking: A restart of Windows in the middle of an update'
           ConvertTo-Json @($original, $update) | Set-Content (Join-Path $updates 'unfinished-update')
           Wait-Update (Start-Update '--pacsman-finish-update')
           Remove-Item -LiteralPath $updates -Recurse
