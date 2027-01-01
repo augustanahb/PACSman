@@ -22,6 +22,9 @@ FAILED_UPDATE_SECONDS = 24 * 60 * 60
 SHARE_QUIET_SECONDS = 60
 # The storage limit decides how many studies are kept. This only bounds what one search asks of the PACS.
 RECENT_LIMIT = 1000
+# A PACS may leave studies out of a long answer without saying so. Then a day is also asked in parts.
+LONG_ANSWER = 100
+DAY_PARTS = ("000000-075959", "080000-115959", "120000-155959", "160000-235959")
 
 
 def tag(item, identifier):
@@ -40,13 +43,17 @@ def download_label(item):
 def recent_studies(gateway, server):
     today = date.today()
     yesterday = today - timedelta(days=1)
-    period = f"{yesterday:%Y%m%d}-{today:%Y%m%d}"
     studies = {}
-    for modality in ("CT", "MR"):
-        for item in gateway.query({"ModalitiesInStudy": modality, "StudyDate": period},
-                                  RECENT_LIMIT, server, newest=True):
-            if f"{yesterday:%Y%m%d}" <= tag(item, "00080020") <= f"{today:%Y%m%d}":
-                studies[gateway.uid(tag(item, "0020000D"))] = item
+    for day in (f"{today:%Y%m%d}", f"{yesterday:%Y%m%d}"):
+        for modality in ("CT", "MR"):
+            criteria = {"ModalitiesInStudy": modality, "StudyDate": day}
+            found = gateway.query(criteria, RECENT_LIMIT, server, newest=True)
+            if len(found) >= LONG_ANSWER:
+                for part in DAY_PARTS:
+                    found += gateway.query({**criteria, "StudyTime": part}, RECENT_LIMIT, server, newest=True)
+            for item in found:
+                if tag(item, "00080020") == day:
+                    studies[gateway.uid(tag(item, "0020000D"))] = item
     return studies
 
 
@@ -118,7 +125,9 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
     # Only this process owns these staging directories. A prior run can be interrupted mid-transfer.
     for stage in base.glob("*/incoming-*"):
         if stage.is_dir() and stage.resolve() == stage and re.fullmatch("[a-f0-9]{16}", stage.parent.name):
-            shutil.rmtree(stage)
+            # PACSman can be copying an opened study at this moment.
+            if stage.parent.name != gateway.OPENED_ROOT or time.time() - stage.stat().st_mtime > 3600:
+                shutil.rmtree(stage)
     for folder in settings["previous_folders"]:
         try:
             move_studies(gateway, Path(folder), base, lambda: interrupted() or pausing(), status,
@@ -130,7 +139,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
     cached = {}
     empty = set()
     for directory in gateway.cache_study_directories(companion=True):
-        if directory.resolve() != directory:
+        if directory.resolve() != directory or directory.parent.name == gateway.OPENED_ROOT:
             continue
         study, cache = gateway.stored_study_key(directory)
         if study:
@@ -195,6 +204,17 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
     # A study cached during the scan has more images on the PACS now.
     outdated = {study for directory, (study, _, _) in cached.items() if study in existing and study in eligible
                 and int(tag(items[study], "00201208") or 0) > gateway.fetched_count(directory)}
+
+    def discard_opened(study):
+        """Remove the copy that PACSman gave, once it is stored or not needed."""
+        directory = base / gateway.OPENED_ROOT / study
+        if directory.is_dir() and directory.resolve() == directory:
+            shutil.rmtree(directory, ignore_errors=True)  # What PACSman is reading now goes the next time.
+
+    for directory in (base / gateway.OPENED_ROOT).glob("*/"):
+        if re.fullmatch(gateway.UID_PATTERN, directory.name, re.ASCII) and (
+                directory.name not in eligible or directory.name in existing and directory.name not in outdated):
+            discard_opened(directory.name)
 
     active_root.mkdir(parents=True, exist_ok=True)
     # Studies that did not fit last time, with the size that was already too much.
@@ -295,6 +315,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
             if study in needs and not reserve(needs[study]):
                 queue[study].update(state="storage limit", needs=needs[study])
                 storage_blocked += 1
+                discard_opened(study)
                 save_queue()
                 return
             downloading[study] = download_label(items[study])
@@ -313,11 +334,13 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
                     total += committed
                 reservations.pop(study, None)
                 existing.add(study)
+            discard_opened(study)
         except (gateway.Problem, OSError) as error:
             with lock:
                 if interrupted():
                     queue[study]["state"] = "missing"
                 elif full:
+                    discard_opened(study)
                     queue[study].update(state="storage limit", needs=max(expected, committed))
                     storage_blocked += 1
                 else:
@@ -334,14 +357,31 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
         pending = [study for study in order if study in eligible and (study not in existing or study in outdated)]
         if pending and server["retrieve"] == "C-MOVE":
             gateway.start_listener()
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            for offset in range(0, len(pending), 4):
-                if interrupted() or pausing() or (offset and next_check is not None and time.monotonic() >= next_check):
+        waiting = iter(pending)
+        ended = False
+
+        def work(first):
+            """Download one study after another, so that a large one does not hold up the rest."""
+            nonlocal ended
+            while True:
+                with lock:
+                    # The newest studies come first. If one does not fit, older ones would not either.
+                    if storage_blocked or ended:
+                        return
+                    if interrupted() or pausing() or (not first and next_check is not None and time.monotonic() >= next_check):
+                        ended = True
+                        return
+                    study = next(waiting, None)
+                if study is None:
                     return
-                for _ in pool.map(download, pending[offset:offset + 4]):
-                    pass
-                if storage_blocked:
-                    break  # The newest studies come first, so older ones would not fit either.
+                download(study)
+                first = False
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for _ in pool.map(work, [True] * 4):
+                pass
+        if ended:
+            return
     finally:
         gateway.stop_listener()
     detail = f" · {failures} could not be downloaded" if failures else ""

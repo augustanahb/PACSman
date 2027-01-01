@@ -507,6 +507,77 @@ class SharedCacheTests(unittest.TestCase):
         self.assertEqual([path for path in asked if path.endswith(".dcm")], [])
         self.check_pixels(study, final["cache"])
 
+    def test_an_opened_study_stays_here_until_companion_has_it(self):
+        study = self.cache_study(904)
+        data = self.folder / "data" / "Companion"
+        base = data / "Studies"
+        base.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, data)
+        (data / "settings.json").write_text(json.dumps(self.settings))
+        given = base / gateway.OPENED_ROOT / study
+
+        def open_and_close():
+            final, _ = self.open(study)
+            self.check_pixels(study, final["cache"])
+            time.sleep(1)
+            for copy in (self.folder / "session").glob("*/" + study):
+                shutil.rmtree(copy)
+            return final["instances"]
+
+        # Nothing stays while Companion is off.
+        open_and_close()
+        self.assertFalse(given.exists())
+        with open(data / "companion.lock", "ab") as lock:
+            self.assertTrue(companion_settings.claim(lock))
+            open_and_close()
+            self.assertEqual(gateway.count_objects(given), 20)
+            asked = self.watch_cache_pc()
+            self.assertEqual((open_and_close(), asked, SENT), (20, [], []))
+            # Companion takes it over and gets only the new images.
+            STUDIES[study] += [ct(study, n) for n in range(21, 24)]
+            known = gateway.COMPANION_FOLDER
+            self.addCleanup(setattr, gateway, "COMPANION_FOLDER", known)
+            companion.reconcile(gateway, {**self.settings, "folder": str(base)}, lambda: False, lambda _: None)
+            self.assertEqual(sorted(SENT), sorted(str(ds.SOPInstanceUID) for ds in STUDIES[study][20:]))
+            self.assertFalse(given.exists())
+            self.assertEqual((open_and_close(), asked), (23, []))
+            # An older study is not kept.
+            old = f"{ROOT_UID}.905"
+            STUDIES[old] = [ct(old, n) for n in range(1, 4)]
+            for ds in STUDIES[old]:
+                ds.StudyDate = (date.today() - timedelta(days=2)).strftime("%Y%m%d")
+            self.open(old)
+            time.sleep(1)
+            self.assertFalse((given.parent / old).exists())
+
+    def test_companion_sees_every_study_of_a_busy_day(self):
+        times = [f"{n % 24:02}{n % 60:02}00" for n in range(500)]
+        rows = [{"0020000D": {"Value": [f"1.2.{n}"]}, "00080020": {"Value": [date.today().strftime("%Y%m%d")]},
+                 "00080030": {"Value": [clock]}} for n, clock in enumerate(times)]
+
+        def query(criteria, limit, server, newest):
+            first, last = criteria.get("StudyTime", "000000-235959").split("-")
+            return [row for row in rows if criteria["ModalitiesInStudy"] == "CT" and criteria["StudyDate"]
+                    == row["00080020"]["Value"][0] and first <= row["00080030"]["Value"][0] <= last][:200]
+        with mock.patch.object(gateway, "query", query):
+            self.assertEqual(len(companion.recent_studies(gateway, None)), 500)
+
+    def test_a_large_study_does_not_hold_up_the_others(self):
+        names = [f"1.2.3.{n}" for n in range(12)]
+        release, done = Event(), []
+
+        def retrieve(study, *_, **__):
+            if study == names[-1]:
+                self.assertTrue(release.wait(10))
+            done.append(study)
+            if len(done) == len(names) - 1:
+                release.set()
+        recent = {name: {"0020000D": {"Value": [name]}, "00080020": {"Value": ["20270101"]}} for name in names}
+        with (mock.patch.object(companion, "recent_studies", lambda *_: recent),
+              mock.patch.object(gateway, "retrieve_study", retrieve)):
+            self.sync()
+        self.assertEqual(len(done), len(names))
+
     def test_new_images_come_from_the_pacs_if_the_cache_pc_lacks_the_study(self):
         study = f"{ROOT_UID}.902"
         for listed in (True, False):
