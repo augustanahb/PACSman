@@ -1,11 +1,11 @@
 use flate2::read::GzDecoder;
 use ring::{digest, signature};
-use serde::Deserialize;
-use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, process::Command, time::Duration};
+use serde::{Deserialize, Serialize};
+use std::{ffi::OsStr, fs, io::{self, Read, Write}, path::{Path, PathBuf}, process::Command, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 use windows::Win32::{
     Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
     System::Threading::{OpenProcess, PROCESS_ACCESS_RIGHTS, WaitForSingleObject},
-    UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
+    UI::WindowsAndMessaging::{GetSystemMetrics, MessageBoxW, MB_ICONERROR, MB_OK, SM_SHUTTINGDOWN},
 };
 use windows::core::{PCWSTR, w};
 
@@ -247,14 +247,76 @@ fn waiting_installer(folder: &Path, current: &str, key: &[u8]) -> Option<(PathBu
     (manifest.version == *found && file_sha256(path).ok()? == manifest.sha256).then_some(newest)
 }
 
-/// Installs an update that was downloaded earlier, and tells whether PACSman must now close for it.
-/// Each version is tried once. If that fails, PACSman opens as before and offers Relaunch.
-pub fn install_waiting(folder: &Path) -> bool {
-    if !std::env::current_exe().is_ok_and(|exe| installed(&exe)) {
+/// Set once a relaunch has started the helper, so that closing does not start a second one.
+static HELPER_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Installs an update that was downloaded earlier, out of sight, once this process has closed.
+/// Each version is tried once. If that fails, PACSman stays as it was and offers Relaunch.
+pub fn install_after_close(folder: &Path) {
+    // Windows would stop the installer halfway. The update then waits until PACSman closes the next time.
+    if HELPER_STARTED.load(Ordering::SeqCst) || unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0
+        || !std::env::current_exe().is_ok_and(|exe| installed(&exe)) {
+        return;
+    }
+    if let Some((installer, _)) = waiting_installer(folder, env!("CARGO_PKG_VERSION"), &PUBLIC_KEY) {
+        let _ = start_helper(folder, &installer, AFTER_CLOSE);
+    }
+}
+
+/// Held by the helper while it replaces PACSman.
+const LOCK: &str = "installing";
+/// What to open once the helper is done, one start per line.
+const REOPEN: &str = "reopen-after-update";
+
+#[derive(Serialize, Deserialize)]
+struct Start {
+    arguments: Vec<String>,
+    folder: PathBuf,
+}
+
+fn lock(folder: &Path) -> Option<fs::File> {
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(folder.join(LOCK)).ok()?;
+    file.try_lock().is_ok().then_some(file)
+}
+
+fn installing(folder: &Path) -> bool {
+    fs::OpenOptions::new().write(true).open(folder.join(LOCK))
+        .is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
+}
+
+fn leave_start(folder: &Path, start: &Start) -> io::Result<()> {
+    let mut line = serde_json::to_string(start)?;
+    line.push('\n');
+    fs::OpenOptions::new().create(true).append(true).open(folder.join(REOPEN))?.write_all(line.as_bytes())
+}
+
+fn take_starts(folder: &Path) -> Vec<Start> {
+    let path = folder.join(REOPEN);
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    let _ = fs::remove_file(path);
+    text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+}
+
+/// Leaves this start to the helper if it is replacing PACSman right now. PACSman must then close,
+/// because the installer cannot replace a running EXE.
+pub fn open_after_install() -> bool {
+    let Some(folder) = std::env::var_os("LOCALAPPDATA").map(|data| PathBuf::from(data).join("PACSman").join("Updates")) else { return false };
+    if !std::env::current_exe().is_ok_and(|exe| installed(&exe)) || !installing(&folder) {
         return false;
     }
-    let Some((installer, found)) = waiting_installer(folder, env!("CARGO_PKG_VERSION"), &PUBLIC_KEY) else { return false };
-    fs::write(folder.join(ATTEMPT), found).is_ok() && schedule_restart(folder, &installer, true).is_ok()
+    let start = Start {
+        arguments: std::env::args_os().skip(1).map(|argument| argument.to_string_lossy().into_owned()).collect(),
+        folder: std::env::current_dir().unwrap_or_default(),
+    };
+    if leave_start(&folder, &start).is_err() {
+        return false;
+    }
+    if installing(&folder) {
+        return true;
+    }
+    // The helper finished in the meantime and may not have seen this start.
+    let _ = fs::remove_file(folder.join(REOPEN));
+    false
 }
 
 /// Download and verify the update without applying it.
@@ -262,9 +324,17 @@ pub fn stage(folder: &Path) -> Result<PathBuf, String> {
     if installed(&std::env::current_exe().map_err(to_message)?) { stage_installer(folder) } else { stage_portable(folder) }
 }
 
-/// Start the helper that applies a staged update once this process exits.
-/// `visible` shows the installer's progress, for when there is no PACSman window to look at.
-pub fn schedule_restart(folder: &Path, update: &Path, visible: bool) -> Result<(), String> {
+/// Start the helper that applies a staged update once this process exits, and then opens PACSman again.
+pub fn schedule_restart(folder: &Path, update: &Path) -> Result<(), String> {
+    start_helper(folder, update, "--relaunch")?;
+    HELPER_STARTED.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// The helper then stays silent and opens PACSman only if someone tried to open it in the meantime.
+const AFTER_CLOSE: &str = "--after-close";
+
+fn start_helper(folder: &Path, update: &Path, mode: &str) -> Result<(), String> {
     let original = std::env::current_exe().map_err(to_message)?;
     if !update.is_file() {
         return Err("The downloaded update is missing. Update again.".into());
@@ -280,7 +350,7 @@ pub fn schedule_restart(folder: &Path, update: &Path, visible: bool) -> Result<(
     fs::copy(&original, staged.path()).map_err(to_message)?;
     staged.persist(&helper).map_err(to_message)?;
     Command::new(helper).arg("--pacsman-apply-update").arg(std::process::id().to_string())
-        .arg(&original).arg(update).args(visible.then_some("--visible")).spawn().map_err(to_message)?;
+        .arg(&original).arg(update).arg(mode).spawn().map_err(to_message)?;
     Ok(())
 }
 
@@ -313,19 +383,106 @@ fn replace_portable(original: &Path, update: &Path) -> io::Result<()> {
     Ok(())
 }
 
+const RUN_ONCE: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+const RUN_ONCE_NAME: &str = "PACSmanUpdate";
+/// The installation to finish after a restart of Windows. Its command in the registry must stay short.
+const UNFINISHED: &str = "unfinished-update";
+
+/// Runs the installer without a window. If Windows shuts down meanwhile, it runs again at the next sign-in.
+fn install(folder: &Path, original: &Path, update: &Path) -> io::Result<()> {
+    let unfinished = folder.join(UNFINISHED);
+    if let (Ok(helper), Ok(key)) = (std::env::current_exe(), windows_registry::CURRENT_USER.create(RUN_ONCE))
+        && fs::write(&unfinished, serde_json::to_vec(&(original, update))?).is_ok() {
+        let _ = key.set_string(RUN_ONCE_NAME, format!("\"{}\" --pacsman-finish-update", helper.display()));
+    }
+    let result = run_installer(update);
+    if let Ok(key) = windows_registry::CURRENT_USER.create(RUN_ONCE) {
+        let _ = key.remove_value(RUN_ONCE_NAME);
+    }
+    let _ = fs::remove_file(unfinished);
+    result
+}
+
+fn run_installer(update: &Path) -> io::Result<()> {
+    let mut installer = Command::new(update).args(["/S", "/UPDATE"]).spawn()?;
+    let started = Instant::now();
+    // PACSman does not open during the installation, so a stuck installer must not hold it forever.
+    while started.elapsed() < Duration::from_secs(300) {
+        if let Some(status) = installer.try_wait()? {
+            return if status.success() { Ok(()) } else { Err(io::Error::other(format!("Installer exited with {status}."))) };
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(io::Error::other("The installer did not finish."))
+}
+
+fn open(original: &Path, starts: &[Start]) {
+    for start in starts {
+        let mut command = Command::new(original);
+        command.args(&start.arguments);
+        if start.folder.is_dir() {
+            command.current_dir(&start.folder);
+        }
+        let _ = command.spawn();
+    }
+}
+
+/// Whether the installer may replace the EXE. Windows refuses to write to a running one, which the installer would end.
+fn replaceable(original: &Path) -> bool {
+    !original.exists() || fs::OpenOptions::new().write(true).open(original).is_ok()
+}
+
+/// Installs an update after PACSman was closed. Nobody is waiting for it, so it never shows a window.
+fn install_quietly(pid: u32, original: &Path, update: &Path) {
+    let Some(folder) = update.parent() else { return };
+    let Some(held) = lock(folder) else { return };
+    let _ = fs::remove_file(folder.join(REOPEN));
+    // It may have been opened again at once.
+    if wait_for_exit(pid).is_ok() && replaceable(original) {
+        let tried = update.file_name().and_then(OsStr::to_str)
+            .and_then(|name| name.strip_prefix("PACSman-")?.strip_suffix("-Setup.exe"));
+        if tried.is_some_and(|tried| fs::write(folder.join(ATTEMPT), tried).is_ok()) {
+            let _ = install(folder, original, update);
+        }
+    }
+    drop(held);
+    open(original, &take_starts(folder));
+}
+
+/// Finishes an installation that a restart of Windows interrupted.
+fn finish_update() {
+    let Ok(helper) = std::env::current_exe() else { return };
+    let Some(folder) = helper.parent() else { return };
+    let Some((original, update)) = fs::read(folder.join(UNFINISHED)).ok()
+        .and_then(|data| serde_json::from_slice::<(PathBuf, PathBuf)>(&data).ok()) else { return };
+    let Some(held) = lock(folder) else { return };
+    if update.is_file() && replaceable(&original) {
+        let _ = install(folder, &original, &update);
+    }
+    drop(held);
+    open(&original, &take_starts(folder));
+}
+
 pub fn run_helper() -> bool {
     let mut arguments = std::env::args_os().skip(1);
-    if arguments.next().as_deref() != Some(std::ffi::OsStr::new("--pacsman-apply-update")) {
+    let task = arguments.next();
+    if task.as_deref() == Some(OsStr::new("--pacsman-finish-update")) {
+        finish_update();
+        return true;
+    }
+    if task.as_deref() != Some(OsStr::new("--pacsman-apply-update")) {
         return false;
     }
     let Some(pid) = arguments.next().and_then(|arg| arg.to_str()?.parse::<u32>().ok()) else { return true };
     let Some(original) = arguments.next().map(PathBuf::from) else { return true };
     let Some(update) = arguments.next().map(PathBuf::from) else { return true };
-    // The installer shows a progress bar with /P, and nothing with /S.
-    let mode = if arguments.next().as_deref() == Some(std::ffi::OsStr::new("--visible")) { "/P" } else { "/S" };
+    if arguments.next().as_deref() == Some(OsStr::new(AFTER_CLOSE)) {
+        install_quietly(pid, &original, &update);
+        return true;
+    }
     let result = wait_for_exit(pid).and_then(|()| {
         let result = if installed(&original) {
-            Command::new(update).args([mode, "/UPDATE", "/R"]).status().and_then(|status| {
+            Command::new(update).args(["/S", "/UPDATE", "/R"]).status().and_then(|status| {
                 if status.success() { Ok(()) } else { Err(io::Error::other(format!("Installer exited with {status}."))) }
             })
         } else {
@@ -379,5 +536,22 @@ mod tests {
         assert_eq!(waiting(public), None);
         let path = add("0.2.11", b"cut off", b"cut off");
         assert_eq!(waiting(public), Some((path, "0.2.11".into())));
+    }
+
+    #[test]
+    fn keeps_starts_during_an_installation() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        assert!(!installing(folder));
+        let held = lock(folder).unwrap();
+        assert!(installing(folder) && lock(folder).is_none());
+        for argument in ["pacsman-ris:one", "two words.dcm"] {
+            leave_start(folder, &Start { arguments: vec![argument.into()], folder: folder.into() }).unwrap();
+        }
+        drop(held);
+        assert!(!installing(folder));
+        let arguments: Vec<_> = take_starts(folder).into_iter().flat_map(|start| start.arguments).collect();
+        assert_eq!(arguments, ["pacsman-ris:one", "two words.dcm"]);
+        assert!(take_starts(folder).is_empty());
     }
 }
