@@ -646,7 +646,7 @@ async fn pacs_relaunch_update(window: WebviewWindow, app: AppHandle) -> Result<(
         };
         // Taking the update means a second click cannot start a second helper.
         let update = ready.take().ok_or("Download the update first.")?;
-        updates::schedule_restart(&updates_folder(&app)?, &update, false)?;
+        updates::schedule_restart(&updates_folder(&app)?, &update)?;
         if let Some(viewer) = app.get_webview_window("viewer-1") {
             remember_viewer_position(&viewer, true);
         }
@@ -662,7 +662,7 @@ async fn pacs_relaunch_update(window: WebviewWindow, app: AppHandle) -> Result<(
 
 fn main() {
     #[cfg(windows)]
-    if updates::run_helper() {
+    if updates::run_helper() || updates::open_after_install() {
         return;
     }
     tauri::Builder::default()
@@ -717,10 +717,6 @@ fn main() {
             #[cfg(windows)]
             if let Ok(folder) = updates_folder(app.handle()) {
                 updates::remove_old_downloads(&folder);
-                // A study or file that is waiting to be opened comes first. The update then waits for the next start.
-                if std::env::args_os().len() == 1 && updates::install_waiting(&folder) {
-                    std::process::exit(0);
-                }
             }
             viewer(app.handle(), "viewer-1", true)?;
             let arguments: Vec<_> = std::env::args_os().skip(1)
@@ -734,6 +730,10 @@ fn main() {
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
                 app.state::<GatewayState>().stop();
+                #[cfg(windows)]
+                if let Ok(folder) = updates_folder(app) {
+                    updates::install_after_close(&folder);
+                }
             }
         });
 }

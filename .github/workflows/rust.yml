@@ -159,17 +159,57 @@ jobs:
           if ($installed -ne (Get-Content extension/manifest.json -Raw)) { throw 'Setup did not install the current RIS extension' }
           if (!(Test-Path -LiteralPath (Join-Path $location 'companion/PACSman-Companion.exe'))) { throw 'Setup did not install Companion' }
           if (Test-Path -LiteralPath (Join-Path $location 'gateway')) { throw 'Setup left the second copy of the gateway' }
-          # An update that waited for the next start is installed by a copy of the viewer, with a progress bar.
-          $helper = Join-Path $env:RUNNER_TEMP 'PACSman-update-helper.exe'
+          # An update that waited until PACSman was closed is installed by a copy of the viewer, without a window.
+          $updates = Join-Path $env:LOCALAPPDATA 'PACSman\Updates'
+          New-Item $updates -ItemType Directory -Force | Out-Null
+          $helper = Join-Path $updates 'PACSman-update-helper.exe'
+          $update = Join-Path $updates "PACSman-$version-Setup.exe"
+          $companion = Join-Path $location 'companion/PACSman-Companion.exe'
+          $tried = Join-Path $updates 'attempted-version'
+          $once = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+          Start-Sleep 2
           Copy-Item -LiteralPath $original $helper
-          Remove-Item -LiteralPath (Join-Path $location 'companion') -Recurse
-          $process = Start-Process $helper -ArgumentList '--pacsman-apply-update', '999999', "`"$original`"", "`"$($setup.FullName)`"", '--visible' -PassThru
-          if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) { throw 'The update helper failed' }
-          if (!(Test-Path -LiteralPath (Join-Path $location 'companion/PACSman-Companion.exe'))) { throw 'The update helper did not install the update' }
+          function Get-Viewer { Get-Process -Name 'pacsman-rust' -ErrorAction SilentlyContinue | Where-Object Path -eq $original }
+          function Start-Update([string[]]$Arguments) {
+            Remove-Item -LiteralPath (Split-Path $companion) -Recurse
+            Remove-Item -LiteralPath $tried -ErrorAction SilentlyContinue
+            # A viewer that opens in this version removes its installer.
+            Copy-Item -LiteralPath $setup.FullName $update
+            Start-Process $helper -ArgumentList $Arguments -PassThru
+          }
+          function Wait-Update($Process) {
+            $limit = (Get-Date).AddMinutes(2)
+            while (!$Process.HasExited) {
+              if ((Get-Date) -gt $limit) { throw 'The update helper did not finish' }
+              if (Get-Process -Name 'PACSman-*' -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0) { throw 'The update showed a window' }
+              Start-Sleep -Milliseconds 50
+            }
+            if (!(Test-Path -LiteralPath $companion)) { throw 'The update helper did not install the update' }
+            if ((Get-Item $once -ErrorAction SilentlyContinue).Property -contains 'PACSmanUpdate') { throw 'The finished update would run again' }
+          }
+          $apply = '--pacsman-apply-update', '999999', "`"$original`"", "`"$update`"", '--after-close'
+          Write-Output 'Checking an update after PACSman was closed'
+          Wait-Update (Start-Update $apply)
+          Start-Sleep 3
+          if (Get-Viewer) { throw 'The viewer opened by itself after a quiet update' }
+          Write-Output 'Checking: Opening PACSman during the installation waits for it'
+          $process = Start-Update $apply
+          while (!(Test-Path -LiteralPath $tried) -and !$process.HasExited) { Start-Sleep -Milliseconds 10 }
+          $early = Start-Process $original -PassThru
+          if (!$early.WaitForExit(10000)) { throw 'The viewer did not wait for the update' }
+          Wait-Update $process
           Start-Sleep 5
-          $reopened = Get-Process -Name 'pacsman-rust' -ErrorAction SilentlyContinue | Where-Object Path -eq $original
-          if (!$reopened) { throw 'The viewer did not reopen after the update' }
-          $reopened | Stop-Process
+          if (!(Get-Viewer)) { throw 'The viewer did not open after the update' }
+          Write-Output 'Checking: An update never ends a viewer that is open'
+          Copy-Item -LiteralPath $setup.FullName $update
+          $process = Start-Process $helper -ArgumentList $apply -PassThru
+          if (!$process.WaitForExit(30000) -or !(Get-Viewer)) { throw 'The update closed an open viewer' }
+          Get-Viewer | Stop-Process
+          Start-Sleep 2
+          Write-Output 'Checking: A restart of Windows in the middle of an update'
+          ConvertTo-Json @($original, $update) | Set-Content (Join-Path $updates 'unfinished-update')
+          Wait-Update (Start-Update '--pacsman-finish-update')
+          Remove-Item -LiteralPath $updates -Recurse
           Write-Output "Windows Setup installed $previous, silently upgraded it to $version, and reopened the viewer."
       - name: Check that Windows opens DICOM files in the installed app
         if: runner.os == 'Windows'

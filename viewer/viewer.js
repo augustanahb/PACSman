@@ -6790,7 +6790,7 @@ function start() {
         await window.pacsmanDesktop.portableUpdate(false);
         setReady(true);
         status.textContent = noticeStatus.textContent = "Update ready. Relaunch PACSman to finish. Open studies will close."
-          + (automatic ? " Or it installs the next time you open PACSman." : "");
+          + (automatic ? " Or it installs after you close PACSman." : "");
         notice.hidden = settings.open;
       } catch (error) {
         // The verified download is kept, so updating again after a failed relaunch is quick.

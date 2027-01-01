@@ -1419,26 +1419,94 @@ def list_shared_files(study, stage, files, index, copies):
     return Counter(index_series[file] for file in files) if index_series.keys() >= set(files) else {}
 
 
-def retrieve_shared(study, patient, server, stage, progress, receipt, job):
-    """Copy the study from the cache PC and get only what it lacks from the PACS.
+def reuse_stored_images(study, stage, receipt):
+    """Put the images that this PC already has into the staging folder, and return them as (series folder, file name)."""
+    with TRANSFER_LOCK:
+        transfer = TRANSFERS.get((study, stage.parent.name))
+        if COMPANION_MODE or (transfer and not transfer["finished"]):
+            return set()  # The viewer follows what arrives. A study that was stored here opened without a transfer.
+    copies = [directory for companion in (False, True) for directory in cache_study_directories(companion=companion)
+              if study_key(directory)[0] == study]
+    if SESSION_CACHE is not None:
+        copies += [directory for directory in SESSION_CACHE.glob("*/" + study) if directory.is_dir()]
+    reused = set()
+    for directory in sorted(map(extended_io_path, copies), key=count_objects, reverse=True):
+        headers = {}
+        try:
+            for item in json.loads(viewer_metadata(directory)):
+                key = item["0020000E"]["Value"][0], item["00080018"]["Value"][0]
+                if item["0020000D"]["Value"][0] == study:
+                    headers[compact_uid(key[0]), compact_uid(key[1]) + ".dcm"] = (
+                        key, json.dumps(item, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+        except (OSError, InvalidDicomError, ValueError, KeyError, IndexError, TypeError, AttributeError, Problem):
+            continue  # A damaged copy is replaced as a whole.
+        for (series, name), (key, header) in headers.items():
+            target = stage / series / name
+            if target.is_file():
+                continue
+            try:
+                target.parent.mkdir(exist_ok=True)
+                link_or_copy(directory / series / name, target)
+            except OSError:
+                target.unlink(missing_ok=True)
+                continue  # It was cleared meanwhile.
+            reused.add((series, name))
+            with receipt.lock:
+                if receipt.image_index is not None:
+                    receipt.image_index[key] = header
+                if receipt.received_instances is not None:
+                    receipt.received_instances.add(name.removesuffix(".dcm"))
+    return reused
 
-    Return the image count, or None if the whole study has to come from the PACS.
+
+def drop_images(stage, receipt, files):
+    """Take reused images out of the staging folder again. The stored copy keeps them."""
+    for series, name in files:
+        (stage / series / name).unlink(missing_ok=True)
+    with receipt.lock:
+        if receipt.image_index is not None:
+            for key in [key for key in receipt.image_index
+                        if (compact_uid(key[0]), compact_uid(key[1]) + ".dcm") in files]:
+                del receipt.image_index[key]
+        if receipt.received_instances is not None:
+            receipt.received_instances.difference_update(name.removesuffix(".dcm") for _, name in files)
+
+
+def retrieve_missing(study, patient, server, stage, progress, receipt, job, expected=None):
+    """Use the images on this PC, then those of the cache PC, and get only what both lack from the PACS.
+
+    Return the image count, or None if the whole study has to come from the PACS. expected is the PACS's image count,
+    if it was asked already.
     """
+    reused = reuse_stored_images(study, stage, receipt)
+    count = retrieve_shared(study, patient, server, stage, progress, receipt, job, reused, expected)
+    if count is None:
+        drop_images(stage, receipt, reused)  # The PACS may have replaced some of them.
+    return count
+
+
+def shared_files(study, with_index):
+    """List the cache PC's files of a study, how many objects they account for, and their headers if wanted."""
     cache = SHARED_CACHE
     if cache is None or not cache.available():
-        return None
-    started = time.monotonic()
+        return [], 0, []
     try:
         with closing(cache.connection()) as connection:
             files, accounted = cache.files(connection, study)
-            if not files:
-                return None
-            index = cache.index(connection, study) if job is None else []
+            return files, accounted, cache.index(connection, study) if files and with_index else []
     except shared_cache.SharedCacheError:
+        return [], 0, []
+
+
+def retrieve_shared(study, patient, server, stage, progress, receipt, job, reused, known):
+    """Copy what this PC lacks from the cache PC, and the rest from the PACS. Return as retrieve_missing() does."""
+    cache, started = SHARED_CACHE, time.monotonic()
+    files, accounted, index = shared_files(study, job is None and not reused)
+    if not files and not reused:
         return None
-    progress({"phase": "downloading", "source": "cache"})
-    copies = SharedCopy(files)
-    listed_series = list_shared_files(study, stage, files, index, copies)
+    progress({"phase": "downloading", **({"source": "cache"} if files else {})})
+    copies = SharedCopy([file for file in files if file not in reused])
+    listed_series = {} if reused else list_shared_files(study, stage, files, index, copies)
     count_series(study, patient, server, stage)
 
     def checked(task):
@@ -1455,9 +1523,10 @@ def retrieve_shared(study, patient, server, stage, progress, receipt, job):
     # The PACS is asked while the images are copied, so the check adds little or no waiting.
     checker = ThreadPoolExecutor(max_workers=1)
     try:
-        checking = checker.submit(pacs_instance_count, study, patient, server)
+        checking = checker.submit(lambda: pacs_instance_count(study, patient, server) if known is None else known)
         checking.add_done_callback(checked)
-        copy_shared_files(cache, study, copies, stage, receipt)
+        if copies.waiting:
+            copy_shared_files(cache, study, copies, stage, receipt)
         copied, copied_at = count_objects(stage), time.monotonic()
         while True:
             if receipt.stopped.is_set():
@@ -1469,19 +1538,26 @@ def retrieve_shared(study, patient, server, stage, progress, receipt, job):
                 continue
     finally:
         checker.shutdown(wait=False)
-    count = complete_shared(study, patient, server, stage, progress, receipt, job, len(files), accounted, expected)
-    log_shared_copy(copies, len(files), copied, receipt.received, copied_at - started, time.monotonic() - copied_at, expected, count)
+    count = complete_shared(study, patient, server, stage, progress, receipt, job, len(files), accounted, expected,
+                            reused.difference(files))
+    if files:
+        log_shared_copy(copies, len(files), copied, receipt.received, copied_at - started, time.monotonic() - copied_at,
+                        expected, count)
     return count
 
 
-def complete_shared(study, patient, server, stage, progress, receipt, job, listed, accounted, expected):
-    """Get what the copy lacks from the PACS. Return the image count, or None if the whole study has to come from it."""
+def complete_shared(study, patient, server, stage, progress, receipt, job, listed, accounted, expected, own):
+    """Get what the copy lacks from the PACS. Return the image count, or None if the whole study has to come from it.
+
+    own are the images that only this PC had. The PACS can have replaced some since, which the number of images does
+    not show, so they are compared with the PACS's list.
+    """
     count = count_objects(stage)
     if not count:
         return None
-    if expected is not None and expected <= count:
+    if not own and expected is not None and expected <= count:
         return count
-    if expected is not None and count >= listed and expected <= accounted:
+    if not own and expected is not None and count >= listed and expected <= accounted:
         # The PACS also counts objects that it did not send to Companion.
         (stage / PACS_COUNT_NAME).write_text(str(expected), encoding="ascii")
         return count
@@ -1496,6 +1572,9 @@ def complete_shared(study, patient, server, stage, progress, receipt, job, liste
                 if (compact_uid(series), compact_uid(instance)) not in present]
 
     if inventory is not None:
+        listed_files = {(compact_uid(series), compact_uid(instance) + ".dcm") for series, instance in inventory}
+        drop_images(stage, receipt, own - listed_files)
+        count = count_objects(stage)
         missing = absent()
         if not missing:
             return count
@@ -1508,12 +1587,15 @@ def complete_shared(study, patient, server, stage, progress, receipt, job, liste
             counts = series_counts(study, patient, server)
         except (Problem, ValueError, TypeError, AttributeError, RuntimeError):
             counts = {}
-        missing = [(series, None) for series, total in counts.items()
-                   if total > len(list((stage / compact_uid(series)).glob("*.dcm")))]
+        stored = Counter(path.parent.name for path in stage.glob("*/*.dcm"))
+        missing = [(series, None) for series, total in counts.items() if total > stored[compact_uid(series)]]
+        totals = {compact_uid(series): total for series, total in counts.items()}
+        if counts and any(stored[series] > totals.get(series, 0) for series, _ in own):
+            return None  # Some images on this PC are no longer in the PACS.
         if expected is not None and sum(counts.values()) < expected:
             return None  # The series do not explain which images are missing.
         if not counts:
-            if count < listed:
+            if count < listed or not listed:
                 return None
             progress({"warning": f"This is the cache PC's copy with {count} images. PACSman could not ask the PACS "
                                  "whether any images are missing."})
@@ -1521,6 +1603,8 @@ def complete_shared(study, patient, server, stage, progress, receipt, job, liste
         if not missing:
             return count
         progress({"phase": "downloading"})
+        whole = {compact_uid(series) for series, _ in missing}
+        drop_images(stage, receipt, {file for file in own if file[0] in whole})  # These series are sent again.
     if missing and not retrieve_images(study, patient, server, stage, receipt, job, missing, whole_series=True):
         return None
     count = count_objects(stage)
@@ -1827,7 +1911,7 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
                 if job["state"] != "running":
                     raise Problem(409, "Download interrupted.")
                 job["receipt"] = receipt
-        count = retrieve_shared(study, patient, server, stage, progress, receipt, job)
+        count = retrieve_missing(study, patient, server, stage, progress, receipt, job, expected)
         if count is None:
             before, started = receipt.received, time.monotonic()
             count = run(study, patient, server, stage, progress, receipt, job) if job else run(study, patient, server, stage, progress, receipt)

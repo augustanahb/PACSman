@@ -64,6 +64,8 @@ One PC with Companion can share its studies. PACSman on other PCs copies them fr
 1. On the cache PC, turn on Companion, then **Share these studies on this network** in **Settings > Companion**. Other PCs must be able to reach its sharing port, normally TCP 11114.
 2. On each other PC, open **Settings > PACS connection > Cache PC**. Enter the computer name, port and pairing code that the cache PC shows, use **Verify**, and save.
 
+PACSman looks on this PC first, in its downloads and in what its own Companion stored. Only what is missing here comes from the cache PC, and only what both lack comes from the PACS. This also holds when a stored study has received new images: the stored ones are kept and only the new ones are fetched.
+
 A study on the cache PC opens at once, with every image listed. PACSman copies the original files in the background and fetches the image you scroll to first. The rest of that image's series is copied next, before other series, and MPR starts when its series has been copied. This needs Companion 0.2.45 or later on the cache PC; with an older one, images appear as they are copied.
 
 PACSman also asks the PACS how many images the study has, and gets only the missing ones from there. If the cache PC is turned off while you read, the remaining images come from the PACS. The whole study comes from the PACS if the cache PC does not have it. If the PACS cannot be asked, PACSman opens the copy and says so.
@@ -151,5 +153,7 @@ the setup EXE. Installed copies use the signed setup package for updates.
 
 An installed copy looks for an update a minute after it starts and then every 3 hours,
 downloads it in the background and says when it is ready. **Relaunch** installs it at
-once. Otherwise PACSman installs it the next time you open it from Windows. Opening a
-study from the RIS or a DICOM file never waits for an update. The portable EXE asks first.
+once. Otherwise PACSman installs it after you close it, without showing a window, so it
+simply opens in the new version the next time. If you open PACSman, a RIS study or a DICOM
+file during those few seconds, it opens as soon as the installation is done. If Windows
+restarts halfway, the installation finishes at the next sign-in. The portable EXE asks first.
