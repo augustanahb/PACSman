@@ -151,5 +151,7 @@ the setup EXE. Installed copies use the signed setup package for updates.
 
 An installed copy looks for an update a minute after it starts and then every 3 hours,
 downloads it in the background and says when it is ready. **Relaunch** installs it at
-once. Otherwise PACSman installs it the next time you open it from Windows. Opening a
-study from the RIS or a DICOM file never waits for an update. The portable EXE asks first.
+once. Otherwise PACSman installs it after you close it, without showing a window, so it
+simply opens in the new version the next time. If you open PACSman, a RIS study or a DICOM
+file during those few seconds, it opens as soon as the installation is done. If Windows
+restarts halfway, the installation finishes at the next sign-in. The portable EXE asks first.
