@@ -455,6 +455,75 @@ class SharedCacheTests(unittest.TestCase):
         self.assertNotIn("indexing", [event.get("phase") for event in events])
         self.assertEqual(SENT, [str(ds.SOPInstanceUID) for ds in STUDIES[study]])
 
+    def update(self, study, server="demo"):
+        """Get the images that arrived since, as the viewer does after it has opened a stored study."""
+        output = self.call("/api/retrieve", {"server": server, "temporary": True,
+                                             "studies": [{"study": study, "patient": "DEMO"}]})
+        return [event for line in output.splitlines() if "instances" in (event := json.loads(line)) or "error" in event][-1]
+
+    def watch_cache_pc(self):
+        read, asked = self.share.read, []
+        self.share.read = lambda path: (asked.append(path), read(path))[1]
+        self.addCleanup(self.share.__dict__.pop, "read", None)
+        return asked
+
+    def check_index(self, study, cache):
+        listed = json.loads(self.call(f"/dicomweb/cache/{cache}/studies/{study}/metadata?viewer=1"))
+        self.assertEqual(sorted(item["00080018"]["Value"][0] for item in listed),
+                         sorted(str(ds.SOPInstanceUID) for ds in STUDIES[study]))
+
+    def test_this_pc_comes_first_then_the_cache_pc_then_the_pacs(self):
+        for number, server in ((900, "demo"), (901, "move")):
+            with self.subTest(server=server):
+                study = self.cache_study(number)
+                final, _ = self.open(study, server)
+                STUDIES[study] += [ct(study, n) for n in range(21, 31)]
+                self.sync()
+                STUDIES[study] += [ct(study, n) for n in range(31, 36)]
+                SENT.clear()
+                asked = self.watch_cache_pc()
+                # What is stored here opens without the cache PC or the PACS.
+                final, _ = self.open(study, server)
+                self.assertEqual((final["instances"], asked, SENT), (20, [], []))
+                final = self.update(study, server)
+                self.assertEqual(final.get("instances"), 35, final)
+                self.assertEqual(len([path for path in asked if path.endswith(".dcm")]), 10)
+                self.assertEqual(sorted(SENT), sorted(str(ds.SOPInstanceUID) for ds in STUDIES[study][30:]))
+                self.check_pixels(study, final["cache"])
+                self.check_index(study, final["cache"])
+                del self.share.read
+
+    def test_what_companion_stored_on_this_pc_comes_before_the_cache_pc(self):
+        study = self.cache_study(903)
+        stored = self.folder / "data" / "Companion" / "Studies" / "DEMO" / "CT"
+        shutil.copytree(self.share.directory(study), stored)
+        self.addCleanup(shutil.rmtree, stored)
+        STUDIES[study] += [ct(study, n) for n in range(21, 26)]
+        asked = self.watch_cache_pc()
+        final, _ = self.open(study)
+        self.assertEqual((final["instances"], asked, SENT), (20, [], []))
+        final = self.update(study)
+        self.assertEqual((final.get("instances"), len(SENT)), (25, 5), final)
+        self.assertEqual([path for path in asked if path.endswith(".dcm")], [])
+        self.check_pixels(study, final["cache"])
+
+    def test_new_images_come_from_the_pacs_if_the_cache_pc_lacks_the_study(self):
+        study = f"{ROOT_UID}.902"
+        for listed in (True, False):
+            with self.subTest(listed=listed):
+                STUDIES[study] = [ct(study, n) for n in range(1, 11)]
+                self.update(study)
+                # One image was replaced, and two are new.
+                STUDIES[study] = STUDIES[study][1:] + [ct(study, n) for n in range(11, 14)]
+                SENT.clear()
+                if not listed:
+                    NO_INVENTORY.add(study)
+                final = self.update(study)
+                self.assertEqual((final.get("instances"), len(SENT)), (12, 3 if listed else 12), final)
+                self.check_pixels(study, final["cache"])
+                self.check_index(study, final["cache"])
+                study += "0"
+
     def test_background_download_uses_the_cache_pc(self):
         study = self.cache_study(9)
         self.call("/api/download-jobs", {"server": "demo", "studies": [{"study": study, "patient": "DEMO"}]})
