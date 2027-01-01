@@ -643,7 +643,7 @@ def study_order(item):
     return first("00080020"), first("00080030"), first("0020000D")
 
 
-def query(filters, limit, server, weekdays=False, newest=False):
+def query(filters, limit, server, weekdays=False, newest=False, replaced=lambda: False):
     request = Dataset()
     request.QueryRetrieveLevel = "STUDY"
     request.NumberOfStudyRelatedInstances = ""
@@ -668,7 +668,7 @@ def query(filters, limit, server, weekdays=False, newest=False):
                                 del recent[min(recent, key=lambda key: study_order(recent[key]))]
                         else:
                             result.append(item)
-                if len(result) == limit and not cancelled:
+                if (len(result) == limit or replaced()) and not cancelled:
                     assoc.send_c_cancel(1, query_model=find_model)
                     cancelled = True
             elif code == 0 or (code == 0xFE00 and cancelled):
@@ -684,7 +684,19 @@ def query(filters, limit, server, weekdays=False, newest=False):
 FEW_STUDIES = 50  # No PACS is expected to cut off an answer this short.
 
 
-def newest_studies(filters, limit, server, weekdays=False):
+SEARCH_TURNS = {}  # The newest search for the filter boxes of each patient list.
+
+
+def search_replaced(turn):
+    """Return a check for whether the same patient list has asked for something else since."""
+    source, number = turn.split(".") if turn else ("", 0)
+    number = int(number)
+    if turn:
+        SEARCH_TURNS[source] = max(number, SEARCH_TURNS.get(source, 0))
+    return lambda: bool(turn) and SEARCH_TURNS[source] > number
+
+
+def newest_studies(filters, limit, server, weekdays=False, replaced=lambda: False):
     """Find the newest studies, also when the PACS cuts off a long answer.
 
     A PACS may send only its first few hundred matches, in an order of its own, and does not say so. The newest
@@ -692,7 +704,10 @@ def newest_studies(filters, limit, server, weekdays=False):
     back in time until there are enough.
     """
     def ask(criteria):
-        return {item["0020000D"]["Value"][0]: item for item in query(criteria, limit, server, weekdays, True)}
+        found = [] if replaced() else query(criteria, limit, server, weekdays, True, replaced)
+        if replaced():
+            raise Problem(409, "A newer search replaced this one.")
+        return {item["0020000D"]["Value"][0]: item for item in found}
 
     def newest(found):
         return sorted(found.values(), key=study_order, reverse=True)[:limit]
@@ -3369,11 +3384,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/dicomweb/studies":
             try:
-                args = parse_qs(url.query, max_num_fields=14)
+                args = parse_qs(url.query, max_num_fields=20)
                 limit = int(args.pop("limit", ["30"])[0])
                 server_id = args.pop("server", [""])[0]
                 weekdays = args.pop("weekdays", ["0"])[0] == "1"
                 newest = args.pop("order", [""])[0] == "newest"
+                turn = args.pop("turn", [""])[0]
+                if turn and not re.fullmatch(r"[a-z0-9]{1,16}\.[0-9]{1,9}", turn):
+                    raise ValueError
                 modalities = args.pop("modality", [])
                 if len(modalities) > 8 or any(not re.fullmatch(r"[A-Z0-9_]{1,16}", m) for m in modalities):
                     raise ValueError
@@ -3384,9 +3402,10 @@ class Handler(BaseHTTPRequestHandler):
             filters = {k: v[0] for k, v in args.items()}
             server = pick_server(server_id)
             unique = {}
+            replaced = search_replaced(turn)
             for modality in dict.fromkeys(modalities or [None]):
                 criteria = {**filters, "ModalitiesInStudy": modality} if modality else filters
-                for item in (newest_studies(criteria, limit, server, weekdays) if newest
+                for item in (newest_studies(criteria, limit, server, weekdays, replaced) if newest
                              else query(criteria, limit, server, weekdays)):
                     unique.setdefault(item["0020000D"]["Value"][0], item)
             results = sorted(unique.values(), key=study_order, reverse=True) if newest else list(unique.values())

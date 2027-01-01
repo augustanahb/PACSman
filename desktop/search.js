@@ -131,14 +131,18 @@ async function refreshStored(retry = false) {
 // One list of what the PACS found and the matching stored studies that it did not list.
 function showStudies() {
   if (search.waiting) return;
-  const known = new Set(search.found.map(({ study }) => study));
+  // The search for the filter boxes finds older studies that the first answer had no room for.
+  const extra = search.extra?.found ?? [];
+  const added = new Set(extra.map(({ study }) => study));
+  const found = [...extra, ...search.found.filter(({ study }) => !added.has(study))];
+  const known = new Set(found.map(({ study }) => study));
   const stored = !search.matches ? [] : Object.keys({ ...onThisPc, ...onCachePc }).flatMap(study => {
     const [here, there] = [onThisPc[study], onCachePc[study]];
     const { cache, size, shared, ...item } = (here?.instances ?? 0) >= (there?.instances ?? 0) ? here : there;
     return known.has(study) || !search.matches(item) ? []
       : [{ ...item, study, patient: String(studyField(item, "00100020")), server: search.server, stored: true }];
   });
-  const items = [...search.found, ...stored];
+  const items = [...found, ...stored];
   const shown = JSON.stringify(items.toSorted((a, b) => (a.study > b.study) - (a.study < b.study)));
   // The rows are only replaced when they change, so that they do not move under the pointer for nothing.
   if (shown === search.shown) searchResults.paintMarks();
@@ -149,13 +153,13 @@ function showStudies() {
   }
   showCount();
   if (!search.matches) return;
-  if (!search.running) showNote(items.length || search.problem ? "" : "empty");
   const missing = byId("pacs-missing");
   const text = search.problem && (search.answered
     ? `The list could not be updated, so newer studies may be missing. It was last updated at ${
       search.answered.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. ${search.problem}`
     : `The PACS search failed, so this list has only the studies stored on this PC${
-      Object.keys(onCachePc).length ? " and the cache PC" : ""}. ${[search.problem, cacheProblem].filter(Boolean).join(" ")}`);
+      Object.keys(onCachePc).length ? " and the cache PC" : ""}. ${[search.problem, cacheProblem].filter(Boolean).join(" ")}`) ||
+    search.filterProblem && `The PACS search for your filters failed, so some studies may be missing. ${search.filterProblem}`;
   if (missing.textContent !== (text || "")) missing.textContent = text || "";
   missing.hidden = !text;
 }
@@ -172,13 +176,21 @@ function keepPlace(change) {
 }
 
 function showCount() {
-  if (!search.matches || search.running) return;
+  if (!search.matches) return;
+  const count = studies.tBodies[0].rows.length;
+  if (!search.running || search.listed) {
+    showNote(search.narrowing && !count ? "searching" : search.total || search.problem ? "" : "empty");
+  }
+  if (search.running && !search.narrowing && !search.extra) return;
   const kind = search.problem && !search.answered ? "stored" : "matching";
   const filtered = listFilters.some(input => input.value.trim());
   // The gateway sends no more than this, so older studies can be missing.
-  const cut = search.found.length >= SEARCH_LIMIT ? ` Only the newest ${SEARCH_LIMIT} from the PACS are listed. Narrow the search to see older ones.` : "";
-  const text = !search.total ? `No ${kind} studies${kind === "stored" ? " match" : ""}.` : filtered
-    ? `${studies.tBodies[0].rows.length} of ${search.total} studies match the filters${cut && "." + cut}`
+  const cut = (search.extra ?? search).found.length >= SEARCH_LIMIT
+    ? ` Only the newest ${SEARCH_LIMIT} from the PACS are listed. ${search.extra ? "Type more" : "Narrow the search"} to see older ones.` : "";
+  const text = search.narrowing ? `${count || "None"} found so far. Searching PACS…`
+    : search.extra ? `${count || "No"} ${count === 1 ? "study matches" : "studies match"} the filters${cut && "." + cut}`
+    : !search.total ? `No ${kind} studies${kind === "stored" ? " match" : ""}.` : filtered
+    ? `${count} of ${search.total} studies match the filters${cut && "." + cut}`
     : cut ? `${search.total} studies.${cut}` : `${search.total} ${kind} ${search.total === 1 ? "study" : "studies"}`;
   // A transfer reports in the same place, so only a changed count is written there.
   if (search.count !== text) status.textContent = search.count = text;
@@ -215,7 +227,7 @@ const searchResults = createStudyTable(studies, studyColumns(), {
   },
 });
 
-// The boxes under the column names narrow the studies that are already listed.
+// The boxes under the column names narrow the listed studies at once. Then the PACS is searched for the same text.
 const listFilters = [...studies.querySelectorAll(".study-filters input")];
 // Looking for another study means that one still on its way must not open by itself.
 function browsed(at) { window.pacsmanDesktop?.browsed?.(at).catch(console.error); }
@@ -227,7 +239,76 @@ studies.tBodies[0].addEventListener("click", () => {
   if (waiting && !searchResults.selection().some(entry => waiting.selected.some(({ study }) => study === entry.study))) browsed();
 });
 for (const input of listFilters) {
-  input.addEventListener("input", showCount);
+  input.addEventListener("input", () => filtersChanged());
+}
+
+const FILTER_AFTER = 500; // Milliseconds without typing before the PACS is asked.
+const filterSource = Math.random().toString(36).slice(2); // Tells this window's searches from those of other windows.
+let filterTimer;
+let filterRun = 0;
+let filterKey = ""; // The search that is waiting, running or answered for the boxes.
+
+// The search on screen, narrowed by the boxes, or nothing when the boxes hold nothing that a PACS can search for.
+// The list is still filtered by the boxes, so an answer that is too wide does no harm.
+function filteredQuery() {
+  const query = search.renew?.();
+  if (!query) return;
+  const before = String(query);
+  const typed = Object.fromEntries(studyColumns().map(([id, label]) =>
+    [id, listFilters.find(input => input.getAttribute("aria-label") === "Filter " + label)?.value.trim() ?? ""]));
+  for (const [id, key] of [["patient", "PatientName"], ["id", "PatientID"], ["description", "StudyDescription"], ["accession", "AccessionNumber"]]) {
+    if (typed[id].length < 2 || query.has(key)) continue;
+    // Names have carets where the list shows spaces, and not every PACS reads letters such as Ñ the same way.
+    const text = typed[id].toUpperCase().replace(/[\\*?^=]/g, "?").replace(/[^\x21-\x7e]+/g, "*").slice(0, 62);
+    if (/[^*?]/.test(text)) query.set(key, `*${text}*`);
+  }
+  const modality = typed.modality.toUpperCase();
+  if (query.has("modality") ? query.getAll("modality").includes(modality) : /^[A-Z]{2,16}$/.test(modality)) query.set("modality", modality);
+  const [, year, month, day] = /^((?:19|20)\d\d)(?:-(0[1-9]|1[0-2])(?:-(\d\d))?)?(?!\d)/.exec(typed.date) ?? [];
+  if (year) {
+    const end = String(new Date(Number(year), Number(month ?? 12), 0).getDate());
+    const [from, to = from] = (query.get("StudyDate") || "19000101-20991231").split("-");
+    const first = [year + (month ?? "01") + (day ?? "01"), from].toSorted()[1];
+    const last = [year + (month ?? "12") + (day ?? end), to].toSorted()[0];
+    if (first <= last && Number(day ?? 1) >= 1 && Number(day ?? 1) <= Number(end)) query.set("StudyDate", first + "-" + last);
+  }
+  return String(query) === before ? undefined : query;
+}
+
+function filtersChanged(delay = FILTER_AFTER) {
+  const query = filteredQuery();
+  const key = String(query ?? "");
+  if (key !== filterKey || !key) {
+    clearTimeout(filterTimer);
+    filterKey = key;
+    const run = ++filterRun; // An answer for what was typed before no longer counts.
+    search.narrowing = Boolean(query);
+    search.filterProblem = "";
+    if (query) filterTimer = setTimeout(() => searchFilters(query, run), delay);
+    else if (search.extra) {
+      search.extra = undefined;
+      showStudies();
+    }
+  }
+  showCount();
+}
+
+async function searchFilters(query, run) {
+  const current = search;
+  current.filtersAsked = performance.now();
+  let result;
+  let problem = "";
+  try {
+    // The gateway stops this window's earlier search for the boxes when a newer one arrives.
+    result = await json(`/dicomweb/studies?${query}&turn=${filterSource}.${run}`);
+  } catch (error) { problem = error.message; }
+  if (run === filterRun && studies.tBodies[0].rows.length) await pointerAtRest();
+  if (run !== filterRun) return;
+  if (result) current.extra = { found: searchEntries(result, current.server) };
+  else filterKey = ""; // Typing on tries again.
+  current.filterProblem = problem;
+  current.narrowing = current.waiting = false;
+  showStudies();
 }
 
 const refreshShown = () => { if (!document.hidden && !window.frameElement?.inert && (search.matches || studies.tBodies[0].rows.length)) void refreshStored(); };
@@ -385,6 +466,8 @@ byId("search").addEventListener("submit", async (event) => {
     if (["today", "last-two", "last-week"].includes(mode)) next.set("StudyDate", dateQuery(mode));
     return next;
   };
+  filterKey = "";
+  filtersChanged(0);
   void refreshStored(true);
   // Rows that are added later can move the others, so the stored studies only go first when the PACS is slow.
   const slow = setTimeout(() => { current.waiting = false; showStudies(); }, 1500);
@@ -426,8 +509,16 @@ const UPDATE_AFTER = 60000;
 let updating = false;
 async function updateList() {
   const current = search;
-  if (updating || !current.listed || current.running || performance.now() - current.asked < UPDATE_AFTER ||
-      document.hidden || window.frameElement?.inert || searchButton.disabled) return;
+  if (updating || !current.listed || current.running || document.hidden || window.frameElement?.inert || searchButton.disabled) return;
+  const filtered = filteredQuery();
+  if (filtered) { // The rest of the list follows once the boxes are empty.
+    if (current.narrowing || performance.now() - current.filtersAsked < UPDATE_AFTER) return;
+    filterKey = String(filtered);
+    clearTimeout(filterTimer);
+    void searchFilters(filtered, ++filterRun);
+    return;
+  }
+  if (performance.now() - current.asked < UPDATE_AFTER) return;
   updating = true;
   current.asked = performance.now();
   const run = searchRun;
@@ -526,6 +617,7 @@ async function openFromRis() {
   handoff.running = handoff.searching = true;
   setBusy(true);
   search = { found: [], server: "" };
+  filtersChanged(); // Drops a search for the boxes that is still on its way.
   byId("pacs-missing").hidden = true;
   searchResults.setItems([]);
   status.textContent = "";
