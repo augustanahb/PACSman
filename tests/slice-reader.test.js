@@ -73,6 +73,23 @@ test("a failed or stopped reading thread rejects every waiting read", async () =
   assert.notStrictEqual(worker, stopped);
 });
 
+test("reads of a series run side by side, and a failure of one thread rejects them all", async () => {
+  const workers = [];
+  class Worker { constructor() { workers.push(this); } postMessage(message) { this.sent = message; } terminate() { this.ended = true; } }
+  const reader = load({ Worker });
+  const reply = (worker, slices) => worker.onmessage({ data: { id: worker.sent.id, slices } });
+  const first = reader.readMany("a", "b"), second = reader.readMany("c", "b");
+  assert.deepStrictEqual(workers.map(worker => worker.sent.url), ["a", "c"]);
+  // The second answers first, and its thread takes the next read.
+  reply(workers[1], ["c"]);
+  assert.deepStrictEqual(await second, ["c"]);
+  const third = reader.readMany("d", "b");
+  assert.deepStrictEqual(workers.map(worker => worker.sent.url), ["a", "d"]);
+  workers[0].onerror();
+  for (const read of [first, third]) await assert.rejects(read, /stopped/);
+  assert.ok(workers.every(worker => worker.ended));
+});
+
 test("many files in one reply become shared copies, without those that are missing or need a decoder", () => {
   const files = [dataset([-1024, 3071]), undefined, dataset([1, 2], { x00020010: "1.2.840.10008.1.2.4.70" }), dataset([5, 7], { offset: 9 })];
   const size = file => file?.byteArray.byteLength ?? 0;

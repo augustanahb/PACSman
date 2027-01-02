@@ -106,38 +106,47 @@ const sliceReader = (() => {
     });
   }
 
-  let manyWorker, manyIdle;
+  // Threads that read a whole series, several at once on a PC with cores to spare.
+  let manyWorkers = [], manyIdle;
   const manyWaiting = new Map();
 
   function stopMany() {
     clearTimeout(manyIdle);
-    manyWorker?.terminate();
-    manyWorker = undefined;
+    for (const { worker } of manyWorkers) worker.terminate();
+    manyWorkers = [];
     for (const { reject } of manyWaiting.values()) reject(Error("The slice reader stopped."));
     manyWaiting.clear();
   }
 
-  // Resolves with what copySlices returns. Has its own thread, so that scrolling never waits for a whole series.
+  function freeManyWorker() {
+    let reader = manyWorkers.find(({ busy }) => !busy);
+    if (reader) return reader;
+    reader = { worker: new Worker("./viewer/slice-reader.js"), busy: 0 };
+    manyWorkers.push(reader);
+    reader.worker.onmessage = ({ data: { id, error, slices } }) => {
+      const request = manyWaiting.get(id);
+      manyWaiting.delete(id);
+      reader.busy--;
+      if (!manyWaiting.size) {
+        clearTimeout(manyIdle);
+        manyIdle = setTimeout(stopMany, 10000);
+      }
+      if (error) request?.reject(Error(error));
+      else request?.resolve(slices);
+    };
+    reader.worker.onerror = stopMany;
+    return reader;
+  }
+
+  // Resolves with what copySlices returns. Has its own threads, so that scrolling never waits for a whole series.
   function readMany(url, accept) {
     clearTimeout(manyIdle);
-    if (!manyWorker) {
-      manyWorker = new Worker("./viewer/slice-reader.js");
-      manyWorker.onmessage = ({ data: { id, error, slices } }) => {
-        const request = manyWaiting.get(id);
-        manyWaiting.delete(id);
-        if (!manyWaiting.size) {
-          clearTimeout(manyIdle);
-          manyIdle = setTimeout(stopMany, 10000);
-        }
-        if (error) request?.reject(Error(error));
-        else request?.resolve(slices);
-      };
-      manyWorker.onerror = stopMany;
-    }
+    const reader = freeManyWorker();
+    reader.busy++;
     return new Promise((resolve, reject) => {
       const id = ++serial;
       manyWaiting.set(id, { resolve, reject });
-      manyWorker.postMessage({ id, url, accept, many: true });
+      reader.worker.postMessage({ id, url, accept, many: true });
     });
   }
 
