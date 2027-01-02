@@ -51,7 +51,7 @@ Companion runs as a Windows service, without a window or a tray icon. It starts 
 
 If you open a CT or MR study of today or yesterday before Companion has it, PACSman gives Companion the copy it opened. The study then opens from this PC the next time, and Companion gets only what is missing from the PACS. Other studies that were only opened still go when they are closed.
 
-Turn off **Download recent studies** to use Companion only for what you open in a browser window. It then asks the PACS for nothing else. The studies it already has stay, within its storage limit. A study that was only opened there is removed about two minutes after the window closes, or once another study replaces it there.
+Turn off **Download recent studies** to use Companion only for what you open in the browser. It then asks the PACS for nothing else. The studies it already has stay, within its storage limit. A study that was only opened there is removed about two minutes after it closes, or once another study replaces it there.
 
 Companion has a storage limit of its own, so background downloads never push out the studies you downloaded. When it is full, the oldest studies make room for newer ones. A study you have open stays readable even if Companion clears it. To keep one for good, download it.
 
@@ -106,13 +106,13 @@ The extension runs only on that address, and the address stays in the browser. P
 
 A report opens its study by itself once it has been on screen for about a second. Rows in the worklist don't. Refreshing the page, or showing the same report in another tab, does not open the study again. **View Image** always does. If the study in PACSman has measurements, it stays, and PACSman offers to open the one from the report. Click the extension's icon to turn this off.
 
-#### In a browser window
+#### In the browser
 
-Choose **A browser window** after clicking the extension's icon to see the studies in the browser instead of the app. This needs Companion on the same PC (**Settings > Companion**). The first study opens a window of its own, with the patient and study in its title bar and no address bar. Later ones replace it there, and the window opens in the same place the next time. They come from what Companion stored on this PC, or otherwise from Companion's PACS server.
+Choose **A browser window without an address bar** or **A browser tab** after clicking the extension's icon to see the studies in the browser instead of the app. To switch between the two, first close the window or tab that is open. This needs Companion on the same PC (**Settings > Companion**). The window has the patient and study in its title bar, and opens in the same place the next time. Later studies replace the first one in the same window or tab. They come from what Companion stored on this PC, or otherwise from Companion's PACS server.
 
-Companion answers only on `127.0.0.1`, normally on port 11115, so nothing leaves the PC and no outside website is involved. The extension asks through PACSman's native messaging host, which reads a secret that only your Windows account and Companion can open. It gets a ticket that works once, within a minute. Requests from other websites are refused. The viewer stops when no window has been open for 20 minutes.
+Companion answers only on `127.0.0.1`, normally on port 11115, so nothing leaves the PC and no outside website is involved. The extension asks through PACSman's native messaging host, which reads a secret that only your Windows account and Companion can open. It gets a ticket that works once, within a minute. Requests from other websites are refused. The viewer stops when none has been open for 20 minutes.
 
-The window is only a viewer. It shows the study that the RIS opens and, under **Other Studies**, the same patient's other studies. It has no patient list, search or way to open files, and Companion refuses requests for any other study. Two studies with the same accession number are shown to choose from.
+In the browser, PACSman is only a viewer. It shows the study that the RIS opens and, under **Other Studies**, the same patient's other studies. It has no patient list, search or way to open files, and Companion refuses requests for any other study. Two studies with the same accession number are shown to choose from.
 
 The patient list, downloads, exports, references and PACS settings are only in the app. With a PACS server that uses C-MOVE, Companion receives the study at its own AE Title and listener port, and its background downloads wait meanwhile.
 

@@ -30,7 +30,7 @@ if (window.parent === window) (() => {
     // After a refresh, the last study comes back.
     const last = sessionStorage.getItem("pacsman-accession");
     if (token && !first && last) first = { accession: last, automatic: false };
-    if (!token) throw Error("Open a study from the RIS to use PACSman in this window.");
+    if (!token) throw Error("Open a study from the RIS to use PACSman here.");
     return { origin: location.origin, token };
   })();
   connecting.catch(() => {});
