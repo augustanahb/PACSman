@@ -178,6 +178,7 @@ function keepPlace(change) {
 }
 
 function showCount() {
+  paintListState();
   if (!search.matches) return;
   const count = studies.tBodies[0].rows.length;
   if (!search.running || search.listed) {
@@ -224,6 +225,7 @@ const searchResults = createStudyTable(studies, studyColumns(), {
   defaultSort: { id: "date", direction: -1 },
   openSelection: true,
   mark: storedMark,
+  onSelection: paintToolbar,
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {
     const selected = searchResults.selection();
@@ -232,6 +234,53 @@ const searchResults = createStudyTable(studies, studyColumns(), {
     searchStudyMenu.show(event, row);
   },
 });
+
+// The toolbar above the list, in the viewer window only.
+function paintToolbar(selected) {
+  for (const id of ["open-study", "open-more", "download-study", "export-study"]) byId(id).disabled = !selected.length;
+  byId("copy-study").disabled = selected.length !== 1;
+}
+// Clear filters is there while a box is in use. The time is that of the PACS answer that is listed.
+function paintListState() {
+  byId("clear-filters").hidden = !listFilters.some(input => input.value.trim());
+  const time = (search.extra ?? search).answered?.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  byId("list-updated").textContent = time ? "Updated " + time : "";
+  byId("refresh-list").classList.toggle("is-running", Boolean(search.running || search.narrowing));
+}
+byId("open-study").onclick = () => retrieveSelected("open");
+byId("download-study").onclick = () => retrieveSelected("download");
+byId("export-study").onclick = () => chooseExport(searchResults.selection());
+byId("refresh-list").onclick = refreshSearch;
+byId("clear-filters").onclick = () => {
+  for (const input of listFilters) input.value = "";
+  listFilters[0].dispatchEvent(new Event("input")); // Lists the rows again and drops the search for the boxes.
+  byId("refresh-list").focus(); // The button that was pressed is gone.
+};
+connectMenuButton(byId("open-more"), connectStudyMenu(byId("open-menu"), action => retrieveSelected(action)));
+
+const copyMenu = byId("copy-menu");
+const copyText = byId("copy-study").querySelector("span");
+let copyTimer;
+function copyValue(id) {
+  const [study] = searchResults.selection();
+  const [, , read] = studyColumns().find(([column]) => column === id);
+  return study ? String(read(study)).trim() : "";
+}
+byId("copy-study").addEventListener("click", () => {
+  for (const button of copyMenu.children) {
+    const value = copyValue(button.dataset.action);
+    button.lastElementChild.textContent = value || "—";
+    button.disabled = !value;
+  }
+});
+connectMenuButton(byId("copy-study"), connectStudyMenu(copyMenu, async id => {
+  clearTimeout(copyTimer);
+  try {
+    await navigator.clipboard.writeText(copyValue(id));
+    copyText.textContent = "Copied";
+    copyTimer = setTimeout(() => { copyText.textContent = "Copy"; }, 1400);
+  } catch { status.textContent = "Could not copy. Try again."; }
+}));
 
 // The boxes under the column names narrow the listed studies at once. Then the PACS is searched for the same text.
 const listFilters = [...studies.querySelectorAll(".study-filters input")];
@@ -343,7 +392,7 @@ async function searchFilters(query, run) {
     // What an earlier search found stays until the boxes are empty. The list still shows only what the boxes match, and
     // a PACS that does not understand the longer text then takes nothing away.
     for (const entry of current.extra?.found ?? []) if (!found.has(entry.study)) found.set(entry.study, entry);
-    current.extra = { cut, found: [...found.values()] };
+    current.extra = { cut, found: [...found.values()], answered: new Date() };
   }
   if (problem) filterKey = ""; // Typing on tries again.
   current.filterProblem = problem;

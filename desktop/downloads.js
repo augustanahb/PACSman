@@ -128,15 +128,6 @@ byId("refresh").onclick = () => refresh();
 byId("delete").onclick = () => deleteStudies(false);
 connectMenuButton(byId("open-more"), connectStudyMenu(byId("open-menu"), action => openStudies(table.selection(), action)));
 connectMenuButton(byId("delete-more"), connectStudyMenu(byId("delete-menu"), () => deleteStudies(true)));
-function connectMenuButton(button, menu) {
-  // Pressing the arrow while its menu is open closes the menu, like pressing anywhere else.
-  let wasOpen = false;
-  button.addEventListener("pointerdown", () => { wasOpen = button.getAttribute("aria-expanded") === "true"; });
-  button.addEventListener("click", () => {
-    if (!wasOpen) menu.show(null, button, button.parentElement);
-    wasOpen = false;
-  });
-}
 window.addEventListener("focus", () => { if (!busy) refresh(); });
 refresh();
 
