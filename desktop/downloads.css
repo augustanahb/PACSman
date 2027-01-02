@@ -51,14 +51,14 @@ header { display: flex; align-items: center; gap: 8px; padding-bottom: 6px; }
 main { overflow: auto; border-radius: 0 0 14px 14px; }
 #downloads { margin-top: -2px; }
 #downloads th { height: 32px; }
-:is(#downloads, #transfer-table) th:nth-child(1) { width: 18%; }
-:is(#downloads, #transfer-table) th:nth-child(2) { width: 20%; }
-:is(#downloads, #transfer-table) th:nth-child(3) { width: 11%; }
-#downloads th:nth-child(5) { width: 9%; }
-#downloads th:nth-child(6) { width: 8%; }
-#downloads th:nth-child(7) { width: 10%; }
-:is(#downloads, #transfer-table) td:nth-child(2) { font-weight: 600; }
-#downloads tr:not([aria-selected="true"]) td:is(:nth-child(1), :nth-child(3), :nth-child(6), :nth-child(7)), #transfer-table td:is(:nth-child(1), :nth-child(3)) { color: var(--muted); }
+:is(#downloads th[data-column="date"], #transfer-table th:nth-child(1)) { width: 18%; }
+:is(#downloads th[data-column="patient"], #transfer-table th:nth-child(2)) { width: 20%; }
+:is(#downloads th[data-column="id"], #transfer-table th:nth-child(3)) { width: 11%; }
+#downloads th[data-column="modality"] { width: 9%; }
+#downloads th[data-column="images"] { width: 8%; }
+#downloads th[data-column="size"] { width: 10%; }
+#downloads td[data-column="patient"], #transfer-table td:nth-child(2) { font-weight: 600; }
+#downloads tr:not([aria-selected="true"]) td:is([data-column="date"], [data-column="id"], [data-column="images"], [data-column="size"]), #transfer-table td:is(:nth-child(1), :nth-child(3)) { color: var(--muted); }
 
 #transfers { min-height: 0; max-height: 45vh; margin-top: 6px; overflow: auto; }
 .transfer-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px; min-height: 34px; padding-left: 14px; background: var(--bg); }
