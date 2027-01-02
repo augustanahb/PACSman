@@ -179,7 +179,20 @@ function keepPlace(change) {
   if (same) list.scrollTop += same.getBoundingClientRect().top - before;
 }
 
+// The gateway sends no more than SEARCH_LIMIT, so older studies can be missing. This stays until it is closed, and then
+// comes back with the next search.
+function showCut() {
+  const cut = search.matches && (search.extra ? search.extra.cut : search.found.length >= SEARCH_LIMIT);
+  const text = cut ? `Only the newest ${SEARCH_LIMIT} studies from the PACS are listed. ${
+    search.extra ? "Type more in the filters" : "Narrow the search"} to see older ones.` : "";
+  const notice = byId("cut-notice");
+  if (notice.firstElementChild.textContent !== text) notice.firstElementChild.textContent = text;
+  notice.hidden = !text || Boolean(search.cutClosed);
+}
+byId("cut-notice").querySelector("button").onclick = () => { search.cutClosed = true; showCut(); };
+
 function showCount() {
+  showCut();
   paintListState();
   if (!search.matches) return;
   const count = searchResults.count();
@@ -189,14 +202,12 @@ function showCount() {
   if (search.running && !search.narrowing && !search.extra) return;
   const kind = search.problem && !search.answered ? "stored" : "matching";
   const filtered = listFilters.some(input => input.value.trim());
-  // The gateway sends no more than this, so older studies can be missing.
-  const cut = (search.extra ? search.extra.cut : search.found.length >= SEARCH_LIMIT)
-    ? ` Only the newest ${SEARCH_LIMIT} from the PACS are listed. ${search.extra ? "Type more" : "Narrow the search"} to see older ones.` : "";
   const text = search.narrowing ? `${count || "None"} found so far. Searching PACS…`
-    : search.extra ? `${count || "No"} ${count === 1 ? "study matches" : "studies match"} the filters${cut && "." + cut}`
+    : search.extra ? `${count || "No"} ${count === 1 ? "study matches" : "studies match"} the filters`
     : !search.total ? `No ${kind} studies${kind === "stored" ? " match" : ""}.` : filtered
-    ? `${count} of ${search.total} studies match the filters${cut && "." + cut}`
-    : cut ? `${search.total} studies.${cut}` : `${search.total} ${kind} ${search.total === 1 ? "study" : "studies"}`;
+    ? `${count} of ${search.total} studies match the filters`
+    : search.found.length >= SEARCH_LIMIT ? `${search.total} studies listed`
+    : `${search.total} ${kind} ${search.total === 1 ? "study" : "studies"}`;
   // A transfer reports in the same place, so only a changed count is written there.
   if (search.count === text) return;
   status.textContent = search.count = text;
