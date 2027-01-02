@@ -704,7 +704,7 @@ function start() {
         installedBytes = hardware.totalBytes;
         graphicsProbe ??= viewerPerformance.probeGraphics();
         const previous = effectiveProfile;
-        effectiveProfile = viewerPerformance.choose(hardware, graphicsProbe, preferences.performanceTier, previous);
+        effectiveProfile = viewerPerformance.choose(hardware, graphicsProbe, preferences.performanceTier, previous, preferences.fasterMpr);
         const { tier, requested, workers, retained, ram, mpr, gpu, pressure, adapter } = effectiveProfile;
         appliedMemoryBudget = ram;
         decodedBudget = Math.max(16 * mib, Math.floor(ram / (4 * mib)) * mib);
@@ -741,6 +741,7 @@ function start() {
         const profileLabel = tier[0].toUpperCase() + tier.slice(1);
         byId("performance-tier-status").textContent = profileLabel + (pressure ? " · memory pressure" : "");
         byId("performance-in-use").hidden = false;
+        showFasterMpr();
         byId("performance-hardware").textContent = [adapter?.name || graphicsProbe.renderer, Math.round(hardware.totalBytes / (1024 * mib)) + " GB RAM",
           hardware.logicalCores + " logical cores", adapter?.dedicatedBytes ? Math.round(adapter.dedicatedBytes / mib) + " MiB dedicated VRAM" : ""]
           .filter(Boolean).join(" · ");
@@ -5261,7 +5262,7 @@ function start() {
     const listed = [...seriesList.querySelectorAll("button[data-series-group]")]
       .map(button => groups[Number(button.dataset.seriesGroup)]).filter(group => group && visibleSeries(group));
     const position = listed.indexOf(active);
-    const nearby = effectiveProfile.tier === "low" ? 1 : listed.length - 1;
+    const nearby = effectiveProfile.prepareAll ? listed.length - 1 : 1;
     const steps = Array.from({ length: nearby }, (_, i) => [i + 1, -i - 1]).flat();
     for (const step of steps) {
       const group = position < 0 ? undefined : listed[position + step];
@@ -5365,8 +5366,7 @@ function start() {
 
   // Requests for a series at once. A PC with few cores, or short of memory, has nothing to spare for more than one.
   function seriesReaders() {
-    if (!effectiveProfile || effectiveProfile.pressure) return 1;
-    return Math.max(1, Math.min(3, Math.floor(effectiveProfile.logicalCores / 4)));
+    return effectiveProfile?.readers ?? 1;
   }
 
   // Slices of a series, read many at a time. The volume uses their memory as it is. Slices that need a decoder, or that
@@ -7067,6 +7067,19 @@ function start() {
       if (field.type === "checkbox") field.checked = preferences[field.name];
       else field.value = preferences[field.name];
     }
+    showFasterMpr();
+  }
+
+  // Stronger PCs already work this way, so there the switch has nothing to change.
+  function showFasterMpr() {
+    if (!effectiveProfile) return;
+    const automatic = effectiveProfile.requested !== "low";
+    const row = byId("faster-mpr"), field = row.querySelector("input");
+    row.hidden = false;
+    field.disabled = automatic;
+    field.checked = automatic || preferences.fasterMpr;
+    byId("faster-mpr-automatic").hidden = !automatic;
+    byId("faster-mpr-warning").hidden = automatic;
   }
 
   // Unsaved PACS changes keep the screen open. Every other setting applies as it is changed.
@@ -7155,7 +7168,7 @@ function start() {
       return;
     }
     preferences = next;
-    if (field.name === "performanceTier") void refreshCacheBudget();
+    if (field.name === "performanceTier" || field.name === "fasterMpr") void refreshCacheBudget().then(() => scheduleNextMpr());
     if (field.name === "annotations") annotationToggle.setAttribute("aria-pressed", next.annotations);
     if (field.name === "crosshair" && crosshairEnabled !== next.crosshair) setCrosshairEnabled(next.crosshair);
     if (field.name === "shortCrosshair") surfaces.forEach(drawMeasurements);

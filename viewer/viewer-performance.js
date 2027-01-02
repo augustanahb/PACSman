@@ -18,7 +18,7 @@ const viewerPerformance = (() => {
     return { renderer, available: true };
   }
 
-  function choose(snapshot, graphics, override, previous) {
+  function choose(snapshot, graphics, override, previous, fasterMpr = false) {
     const { totalBytes, availableBytes, commitAvailableBytes, logicalCores, viewers, adapters } = snapshot;
     const renderer = graphics.renderer.toLowerCase();
     const adapter = adapters.find(item => renderer.includes(item.name.toLowerCase())) ??
@@ -57,7 +57,13 @@ const viewerPerformance = (() => {
     const mpr = Math.max(0, Math.min(1280 * mib, availableForVolume - ram / 4, commitForVolume));
     const gpu = graphics.available ? Math.min(profile.gpuMiB * mib,
       desktopVram ? Math.floor(desktopVram / Math.max(viewers, 1) / 8) : profile.gpuMiB * mib) : 0;
-    return { ...profile, requested, tier, pressure: effectivePressure, healthy, ram, mpr, gpu, adapter, logicalCores, spare };
+    // Stronger PCs read a series in more parts at once and prepare the whole list. The setting asks for the same on a
+    // slower one, which then still holds back as soon as memory is short.
+    const prepareAll = tier !== "low" || (fasterMpr && !effectivePressure);
+    const retained = prepareAll ? Math.max(profile.retained, profiles.medium.retained) : profile.retained;
+    const readers = effectivePressure ? 1
+      : Math.max(1, Math.min(3, fasterMpr ? logicalCores : Math.floor(logicalCores / 4)));
+    return { ...profile, retained, prepareAll, readers, requested, tier, pressure: effectivePressure, healthy, ram, mpr, gpu, adapter, logicalCores, spare };
   }
 
   return { probeGraphics, choose };

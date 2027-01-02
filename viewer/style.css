@@ -549,7 +549,7 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 #viewer-settings [aria-invalid="true"] { border-color: var(--error); }
 #viewer-settings .field-problem { display: block; margin-top: 2px; color: var(--error); font-size: 11px; }
 #viewer-settings small[hidden] { display: none; }
-#companion-code-warning { color: var(--warning); }
+#companion-code-warning, #viewer-settings .settings-warning { color: var(--warning); }
 /* The PACS page uses the same filled cards as the other pages. */
 #viewer-settings #pacs-settings-form fieldset { padding: 14px 16px 16px; border: 0; border-radius: 20px; background: var(--control); }
 #viewer-settings #pacs-settings-form legend { float: left; width: 100%; padding: 0; font-size: 13px; }

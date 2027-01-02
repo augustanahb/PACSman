@@ -419,6 +419,16 @@ test("only PCs with memory to spare keep many MPR series ready", () => {
   assert.strictEqual(retained(16, 9), 8);
   assert.strictEqual(retained(8, 5), 4);
   assert.strictEqual(retained(32, 1, card), 4, "memory is short");
+
+  const slow = (available, fasterMpr, logicalCores = 4) => {
+    const { retained, prepareAll, readers } = performanceContext.choose({ totalBytes: 8 * gib, availableBytes: available * gib,
+      commitAvailableBytes: null, logicalCores, viewers: 1, adapters: [] }, { available: true, renderer: "" }, "auto", undefined, fasterMpr);
+    return [retained, prepareAll, readers];
+  };
+  assert.deepStrictEqual(slow(4, false), [4, false, 1]);
+  assert.deepStrictEqual(slow(4, true), [8, true, 3], "the Faster MPR setting");
+  assert.deepStrictEqual(slow(4, true, 2), [8, true, 2]);
+  assert.deepStrictEqual(slow(1, true), [4, false, 1], "the setting gives way when memory is short");
 });
 
 test("a series opens at the level of the image it replaces", () => {
