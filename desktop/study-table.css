@@ -39,7 +39,11 @@ svg.symbol { width: 18px; height: 18px; flex: none; fill: currentColor; stroke: 
 .study-menu hr { width: 100%; margin: 2px 0; border: 0; border-top: 1px solid var(--line); }
 
 /* A visit with several studies. Opened, it and its studies are one block. */
-.visit-toggle { display: inline-grid; place-items: center; width: 26px; min-height: 26px; height: 26px; margin: -5px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); vertical-align: middle; }
+/* A long name is cut off before the number of other studies, never the number. */
+.visit-name { display: flex; align-items: center; }
+.visit-name span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.visit-name b { flex: none; margin-left: 5px; font-weight: inherit; }
+.visit-toggle { flex: none; display: inline-grid; place-items: center; width: 26px; min-height: 26px; height: 26px; margin: -5px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); vertical-align: middle; }
 .visit-toggle:hover:enabled { background: var(--raised); color: var(--text); }
 .visit-toggle svg.symbol { width: 16px; height: 16px; transition: rotate .15s; }
 .visit-toggle[aria-expanded="true"] svg { rotate: 90deg; }

@@ -229,7 +229,7 @@ function createStudyTable(table, columns, { reorder = false, reorderColumns = re
     if (parent && id === "modality" && texts(siblings).length === 1) return ["", own[0]];
     if (!visit) return [own[0] ?? "—"];
     if (id === "date") return [own[0].replace(/\.\d+$/, "")];
-    if (id === "description") return [group.length + " studies", group.map(item => String(read(item) || "—")).join("\n")];
+    if (id === "description") return [String(read(group[0]) || "—"), group.map(item => String(read(item) || "—")).join("\n")];
     if (id === "images") return [String(group.reduce((sum, item) => sum + imageCount(item), 0) || "—")];
     if (id === "modality") return [[...new Set(own.flatMap(text => text.split(", ")))].join(", ") || "—"];
     if (id === "accession" && own.length > 1) return [`${own[0]} +${own.length - 1}`, own.join("\n")];
@@ -416,7 +416,14 @@ function createStudyTable(table, columns, { reorder = false, reorderColumns = re
           toggle.setAttribute("aria-expanded", String(entry.open));
           toggle.setAttribute("aria-label", `Show the ${entry.items.length} studies`);
           toggle.onclick = event => { event.stopPropagation(); toggleVisit(entry); };
-          cell.append(toggle);
+          const name = document.createElement("span");
+          name.textContent = text;
+          const more = document.createElement("b");
+          more.textContent = "+" + (entry.items.length - 1);
+          const line = document.createElement("div");
+          line.className = "visit-name";
+          line.append(name, more, toggle);
+          cell.replaceChildren(line);
         }
         if (others && !entry.parent && column[0] === "patient") {
           const name = document.createElement("span");
