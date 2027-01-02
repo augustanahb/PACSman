@@ -55,7 +55,6 @@
 <details class="menu" hidden>
 <summary>View</summary>
 <div class="menu-panel view-menu">
-<button id="toggle-mpr" type="button" aria-pressed="true">Multiplanar (MPR)</button>
 <button id="toggle-exam-summaries" type="button" aria-pressed="false">Show Exam Summary series</button>
 <div class="compare-actions" role="group" aria-label="Compare series">
   <button type="button" data-compare="2">Compare 2 series</button>
@@ -75,7 +74,7 @@
   </div>
 </details>
 <div class="tool-group" role="group" aria-label="Interaction tools">
-  <button id="scroll" class="shortcut-tool" type="button" disabled aria-label="Scroll" aria-keyshortcuts="B" title="Scroll (B)" aria-pressed="true">
+  <button id="scroll" class="shortcut-tool" type="button" disabled aria-label="Scroll" aria-keyshortcuts="B" title="Scroll (B). Press Space to scroll from head to toe, and again to stop." aria-pressed="true">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/></svg>
     <small>Scroll <kbd>B</kbd></small>
   </button>
@@ -135,6 +134,9 @@
   </div>
   <button id="toggle-volume-rendering" class="shortcut-tool" type="button" disabled aria-pressed="false" aria-controls="volume-rendering" title="Toggle 3D CT rendering">
     <small>3D</small>
+  </button>
+  <button id="toggle-mpr" class="shortcut-tool" type="button" disabled aria-pressed="false" title="MPR: axial, coronal and sagittal views">
+    <small>MPR</small>
   </button>
   <button id="invert" type="button" disabled aria-label="Invert" aria-pressed="false" title="Invert">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5z"/><path d="M5 19 19 5v14z" fill="currentColor" stroke="none"/></svg>
