@@ -84,8 +84,10 @@ function imageModalities(study) {
 const STUDY_ARROW = '<svg class="symbol" viewBox="0 -960 960 960" aria-hidden="true"><path d="M536.92-480.62 342.77-675.15l32.61-32.62 226.77 227.15-226.77 226.77-32.61-32.61 194.15-194.16Z"/></svg>';
 const OTHERS_ICON = '<svg class="symbol" viewBox="0 -960 960 960" aria-hidden="true"><path d="M477-140q-137.85 0-235.5-95.69T140-469.85h45.39Q190-351 273.69-268.19q83.7 82.8 203.31 82.8 124.31 0 210.58-87.07 86.27-87.08 86.27-211.39 0-122.07-86.89-206.42-86.88-84.34-209.96-84.34-64.54 0-121.73 28.3-57.19 28.31-100.42 75.85h100.77v45.38H175.46V-805h45.39v103.69q49.31-55.23 115.8-86.96Q403.15-820 477-820q70.77 0 132.92 26.46 62.16 26.46 108.77 72.46 46.62 46 73.58 107.54 26.96 61.54 26.96 131.92 0 70.77-26.96 133.12-26.96 62.35-73.58 108.46-46.61 46.12-108.77 73.08Q547.77-140 477-140Zm131.85-182.77L458.31-471.69v-210.54h45.38v191.69l137.77 135.16-32.61 32.61Z"/></svg>';
 const OTHERS_LISTED = 10;
+// The same pictures as beside the Patient ID of an open study.
+const COPY_ICONS = '<svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><svg class="copied-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 
-function createStudyTable(table, columns, { reorder = false, reorderColumns = reorder, columnsKey, sortable = reorder, defaultSort, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false, mark, visits = false, others } = {}) {
+function createStudyTable(table, columns, { reorder = false, reorderColumns = reorder, columnsKey, sortable = reorder, defaultSort, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false, mark, visits = false, others, onCopy } = {}) {
   const header = table.tHead.rows[0];
   const body = table.tBodies[0];
   const selected = new Set();
@@ -229,7 +231,7 @@ function createStudyTable(table, columns, { reorder = false, reorderColumns = re
     if (parent && id === "modality" && texts(siblings).length === 1) return ["", own[0]];
     if (!visit) return [own[0] ?? "—"];
     if (id === "date") return [own[0].replace(/\.\d+$/, "")];
-    if (id === "description") return [group.length + " studies", group.map(item => String(read(item) || "—")).join("\n")];
+    if (id === "description") return [String(read(group[0]) || "—"), group.map(item => String(read(item) || "—")).join("\n")];
     if (id === "images") return [String(group.reduce((sum, item) => sum + imageCount(item), 0) || "—")];
     if (id === "modality") return [[...new Set(own.flatMap(text => text.split(", ")))].join(", ") || "—"];
     if (id === "accession" && own.length > 1) return [`${own[0]} +${own.length - 1}`, own.join("\n")];
@@ -389,6 +391,30 @@ function createStudyTable(table, columns, { reorder = false, reorderColumns = re
     });
   }
 
+  // Shown while pointing at the text. Only this sign copies, so a click on the text still selects or opens the row.
+  function copySign(text, label) {
+    const sign = document.createElement("button");
+    sign.type = "button";
+    sign.className = "cell-copy";
+    sign.tabIndex = -1; // For the keyboard there is the toolbar.
+    sign.title = "Copy " + label;
+    sign.setAttribute("aria-label", sign.title);
+    sign.innerHTML = COPY_ICONS;
+    let timer;
+    sign.onclick = async event => {
+      event.stopPropagation();
+      if (!await onCopy(text)) return;
+      clearTimeout(timer);
+      sign.classList.add("is-copied");
+      sign.title = "Copied";
+      timer = setTimeout(() => {
+        sign.classList.remove("is-copied");
+        sign.title = "Copy " + label;
+      }, 1400);
+    };
+    return sign;
+  }
+
   function renderRows() {
     const focused = body.contains(document.activeElement) ? document.activeElement.closest("tr")?.dataset.key : undefined;
     body.replaceChildren();
@@ -416,11 +442,26 @@ function createStudyTable(table, columns, { reorder = false, reorderColumns = re
           toggle.setAttribute("aria-expanded", String(entry.open));
           toggle.setAttribute("aria-label", `Show the ${entry.items.length} studies`);
           toggle.onclick = event => { event.stopPropagation(); toggleVisit(entry); };
-          cell.append(toggle);
-        }
-        if (others && !entry.parent && column[0] === "patient") {
           const name = document.createElement("span");
           name.textContent = text;
+          const more = document.createElement("b");
+          more.textContent = "+" + (entry.items.length - 1);
+          const line = document.createElement("div");
+          line.className = "visit-name";
+          line.append(name, more, toggle);
+          cell.replaceChildren(line);
+        }
+        const copied = onCopy && !entry.parent && text !== "—" && { patient: "name", id: "patient ID" }[column[0]];
+        if (!entry.parent && (copied || (others && column[0] === "patient"))) {
+          const name = document.createElement("span");
+          name.textContent = name.title = text;
+          const line = document.createElement("div");
+          line.className = "study-patient";
+          line.append(name);
+          if (copied) line.append(copySign(text, copied));
+          cell.removeAttribute("title"); // It would cover the signs.
+          cell.replaceChildren(line);
+          if (column[0] !== "patient" || !others) continue;
           const sign = document.createElement("span");
           sign.className = "study-others";
           sign.hidden = true;
@@ -428,12 +469,7 @@ function createStudyTable(table, columns, { reorder = false, reorderColumns = re
           sign.innerHTML = OTHERS_ICON + "<b></b>";
           sign.onpointerenter = () => { const found = others(entry.items); if (found?.studies.length) showOthers(sign, found, text); };
           sign.onpointerleave = () => { othersList.hidden = true; };
-          const line = document.createElement("div");
-          line.className = "study-patient";
-          line.append(name, sign);
-          cell.removeAttribute("title"); // It would cover the list of the sign.
-          name.title = text;
-          cell.replaceChildren(line);
+          line.append(sign);
         }
       }
       if (mark) {
