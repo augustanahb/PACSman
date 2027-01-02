@@ -1,3 +1,6 @@
+/* Clicking or Ctrl+A does not highlight the text of this page. What is typed and the messages can still be copied. */
+.search-window { user-select: none; }
+.search-window :is(input, textarea, #notices) { user-select: text; }
 .search-window { display: block; min-height: 0; height: 100dvh; }
 .search-window .search-layout { display: grid; grid-template-columns: clamp(226px, 24%, 290px) minmax(0, 1fr); gap: 8px; height: 100%; min-height: 0; padding: 8px; }
 .search-filters { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 12px; overflow: auto; background: var(--surface); border-radius: 20px; }
