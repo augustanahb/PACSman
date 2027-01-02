@@ -13,7 +13,7 @@ const files = [
 await rm(output, { recursive: true, force: true });
 await mkdir(new URL("./desktop/icons/", output), { recursive: true });
 await Promise.all(files.map(file => copyFile(new URL(file, root), new URL(file, output))));
-await Promise.all(["desktop-bridge.js", "windows-titlebar.js", "windows-titlebar.css"].map(file =>
+await Promise.all(["desktop-bridge.js", "windows-titlebar.js", "windows-titlebar.css", "app.css"].map(file =>
   copyFile(new URL(file, import.meta.url), new URL(file, output))));
 await Promise.all(["viewer/", "vendor/", "images/", "References/"].map(folder =>
   cp(new URL(folder, root), new URL(folder, output), { recursive: true })));
@@ -22,7 +22,7 @@ for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html
   const titlebar = page === "index.html"
     ? `\n<meta name="pacsman-version" content="${version}">\n<link rel="stylesheet" href="./windows-titlebar.css">\n<link rel="stylesheet" href="./desktop/export-dialog.css">\n<link rel="stylesheet" href="./desktop/start-page.css">\n<script defer src="./desktop/study-table.js"></script>\n<script defer src="./desktop/pacs-settings.js"></script>\n<script defer src="./desktop/companion-settings.js"></script>\n<script defer src="./desktop/export-dialog.js"></script>\n<script defer src="./desktop/other-studies.js"></script>\n<script defer src="./windows-titlebar.js"></script>\n<script defer src="./desktop/start-page.js"></script>`
     : "";
-  let desktopHtml = html.replace("</title>", '</title>\n<script defer src="/desktop-bridge.js"></script>' + titlebar);
+  let desktopHtml = html.replace("</title>", '</title>\n<link rel="stylesheet" href="/app.css">\n<script defer src="/desktop-bridge.js"></script>' + titlebar);
   if (page === "index.html") {
     desktopHtml = desktopHtml.replace("DICOM Viewer</title>", `DICOM Viewer ${version}</title>`);
     // The patient list comes first, so the empty viewer behind it is never seen.
