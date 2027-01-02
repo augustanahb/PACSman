@@ -6768,7 +6768,6 @@ function start() {
     const updateBars = [notice, settings.querySelector('section[data-section="updates"]')].map(place => place.querySelector("progress-bar"));
     let updating = false;
     let ready = false;
-    let automatic = false;
     function setReady(value) {
       ready = value;
       check.hidden = value;
@@ -6789,8 +6788,7 @@ function start() {
         }
         await window.pacsmanDesktop.portableUpdate(false);
         setReady(true);
-        status.textContent = noticeStatus.textContent = "Update ready. Relaunch PACSman to finish. Open studies will close."
-          + (automatic ? " Or it installs after you close PACSman." : "");
+        status.textContent = noticeStatus.textContent = "Update ready. Relaunch PACSman to finish. Open studies will close.";
         notice.hidden = settings.open;
       } catch (error) {
         // The verified download is kept, so updating again after a failed relaunch is quick.
@@ -6810,13 +6808,12 @@ function start() {
         const available = await window.pacsmanDesktop.checkUpdate();
         if (updating) return;
         if (available) {
-          automatic = available.automatic;
           noticeStatus.textContent = status.textContent = `PACSman ${available.version} is available.`;
           for (const button of [settingsButton, settingsSection("updates")]) button.setAttribute("data-update-available", "");
           settingsButton.setAttribute("aria-label", "Settings, update available");
           now.hidden = false;
           // An installed copy downloads the update in the background and only says when it is ready.
-          if (automatic) void applyUpdate(!manual);
+          if (available.automatic) void applyUpdate(!manual);
           else if (!manual) notice.hidden = false;
         } else if (manual) {
           status.textContent = "PACSman is up to date.";

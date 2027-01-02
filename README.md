@@ -37,7 +37,7 @@ The release executable is `rust/target/release/pacsman-rust.exe`. If Python is c
 
 ## Search and Downloads
 
-Open **Settings > PACS connection**, or use the cog in **Search**, to enter the PACS host, port, remote AE Title, workstation AE Title, and retrieval protocol. Use **Verify** to test the connection. C-MOVE requires a return destination registered on the PACS for this workstation and an available listener port. The app stores its own settings and cache. **Downloads** reopens cached studies and manages that cache.
+Open **Settings > Server**, or use the cog in **Search**, to enter the PACS host, port, remote AE Title, workstation AE Title, and retrieval protocol. Use **Verify** to test the connection. C-MOVE requires a return destination registered on the PACS for this workstation and an available listener port. The app stores its own settings and cache. **Downloads** reopens cached studies and manages that cache.
 
 Studies you download stay on the PC. A study you only open is removed when you close it. One added from **Other Studies** follows the study it was added to: it stays if that one was downloaded, and is deleted together with it. It stays longer if you also downloaded it, or if it was added to another study that is still kept. **Settings > Downloads > Storage limit** sets how much space the downloaded ones may take. Above it, PACSman removes the studies you have not used for the longest time, whatever their study date. Opening a study counts as using it. A study that is open or still arriving is never cleared, and studies on the PACS are not touched. The first limit is 50 GB, or 10 GB more than the studies already there.
 
@@ -64,7 +64,7 @@ Earlier versions of Companion were a separate program with a tray icon. Turning 
 One PC with Companion can share its studies. PACSman on other PCs copies them from there.
 
 1. On the cache PC, turn on Companion, then **Share these studies on this network** in **Settings > Companion**. Other PCs must be able to reach its sharing port, normally TCP 11114.
-2. On each other PC, open **Settings > PACS connection > Cache PC**. Enter the computer name, port and pairing code that the cache PC shows, use **Verify**, and save.
+2. On each other PC, open **Settings > Server > Cache PC**. Enter the computer name, port and pairing code that the cache PC shows, use **Verify**, and save.
 
 PACSman looks on this PC first, in its downloads and in what its own Companion stored. Only what is missing here comes from the cache PC, and only what both lack comes from the PACS. This also holds when a stored study has received new images: the stored ones are kept and only the new ones are fetched.
 
@@ -154,8 +154,6 @@ output directory. Publish the generated installer manifest and signature beside
 the setup EXE. Installed copies use the signed setup package for updates.
 
 An installed copy looks for an update a minute after it starts and then every 3 hours,
-downloads it in the background and says when it is ready. **Relaunch** installs it at
-once. Otherwise PACSman installs it after you close it, without showing a window, so it
-simply opens in the new version the next time. If you open PACSman, a RIS study or a DICOM
-file during those few seconds, it opens as soon as the installation is done. If Windows
-restarts halfway, the installation finishes at the next sign-in. The portable EXE asks first.
+downloads it in the background and says when it is ready. It is installed only when you
+click **Relaunch**, without showing a window, and PACSman then opens again. Closing or
+opening PACSman never installs an update. The portable EXE asks first.
