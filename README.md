@@ -41,6 +41,8 @@ Open **Settings > PACS connection**, or use the cog in **Search**, to enter the 
 
 Studies you download stay on the PC. A study you only open is removed when you close it. One added from **Other Studies** follows the study it was added to: it stays if that one was downloaded, and is deleted together with it. It stays longer if you also downloaded it, or if it was added to another study that is still kept. **Settings > Downloads > Storage limit** sets how much space the downloaded ones may take. Above it, PACSman removes the studies you have not used for the longest time, whatever their study date. Opening a study counts as using it. A study that is open or still arriving is never cleared, and studies on the PACS are not touched. The first limit is 50 GB, or 10 GB more than the studies already there.
 
+PACSman removes structured reports (SR), such as dose reports, from the studies it retrieves, because it cannot show them. This also holds for Companion, and exports then have none either. The reports stay on the PACS, and a study without them still counts as complete. Files you open from a folder or ZIP are not changed. A study that has nothing but reports keeps them, and so do studies saved by versions before this one until they get new images.
+
 ## Download studies in the background
 
 PACSman Companion downloads the CT and MR studies of today and yesterday, so they are ready before you open them. It comes with the installed Windows version and is off until you turn on **Settings > Companion > Download studies in the background**. Windows asks for an administrator when you turn it on or off. The portable EXE and the Mac version do not have it.
