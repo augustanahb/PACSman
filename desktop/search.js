@@ -177,7 +177,7 @@ function keepPlace(change) {
 
 function showCount() {
   if (!search.matches) return;
-  const count = studies.tBodies[0].rows.length;
+  const count = searchResults.count();
   if (!search.running || search.listed) {
     showNote(search.narrowing && !count ? "searching" : search.total || search.problem ? "" : "empty");
   }
@@ -212,6 +212,56 @@ function storedMatch(query) {
   };
 }
 
+// Which patients have studies on other dates. The PACS can only be asked about one patient at a time, so it is asked
+// one question after another, for the rows on screen, and the answers are kept for a while.
+const patientStudies = new Map(); // By server and patient ID: when it was asked, and the studies.
+const PATIENT_ASK_AGAIN = 60 * 60000; // Milliseconds.
+const PATIENT_RETRY = 60000;
+const patientKey = ({ server, patient }) => JSON.stringify([server || "", String(patient ?? "")]);
+let patientsPaused = 0; // After a failure, no patient is asked about until this time.
+let askingPatients = false;
+
+// The patient's studies on other dates than these, with at least one of their modalities.
+function otherDates(entries) {
+  const known = patientStudies.get(patientKey(entries[0]))?.studies;
+  const date = studyDate(entries[0]);
+  const modalities = [...new Set(entries.flatMap(imageModalities))];
+  if (!known || !date || !modalities.length) return;
+  return { modalities, studies: known.filter(study => studyDate(study) && studyDate(study) !== date &&
+    imageModalities(study).some(modality => modalities.includes(modality))) };
+}
+
+async function askPatients() {
+  if (askingPatients) return;
+  askingPatients = true;
+  try {
+    while (!document.hidden && !window.frameElement?.inert && !searching && !search.running && !search.narrowing &&
+           performance.now() >= patientsPaused) {
+      // The rows can change or move while the PACS answers, so the next patient is chosen each time.
+      const next = searchResults.onScreen().map(([entry]) => entry).find(entry => {
+        const id = String(entry.patient ?? "");
+        const asked = patientStudies.get(patientKey(entry))?.asked;
+        return id && id.length <= 64 && !/[*?\\]/.test(id) && (asked === undefined || performance.now() - asked > PATIENT_ASK_AGAIN);
+      });
+      if (!next) return;
+      const id = String(next.patient);
+      const query = new URLSearchParams({ PatientID: id, limit: SEARCH_LIMIT });
+      if (next.server) query.set("server", next.server);
+      try {
+        const found = await json("/dicomweb/studies?" + query);
+        patientStudies.set(patientKey(next), { asked: performance.now(), studies: found
+          .filter(study => String(studyField(study, "00100020")) === id && String(studyField(study, "00201208")) !== "0")
+          .sort((a, b) => studyDateTime(a) < studyDateTime(b) ? 1 : -1) });
+        searchResults.paintOthers();
+      } catch (error) {
+        console.warn(error);
+        patientsPaused = performance.now() + PATIENT_RETRY;
+      }
+    }
+  } finally { askingPatients = false; }
+}
+if (startPage) setInterval(askPatients, 700);
+
 const searchResults = createStudyTable(studies, studyColumns(), {
   sortable: true,
   reorderColumns: true,
@@ -220,11 +270,13 @@ const searchResults = createStudyTable(studies, studyColumns(), {
   defaultSort: { id: "date", direction: -1 },
   openSelection: true,
   mark: storedMark,
+  visits: true,
+  others: otherDates,
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {
     const selected = searchResults.selection();
     byId("search-study-menu").querySelector('[data-action="patient"]').disabled =
-      selected.length !== 1 || !selected[0].patient;
+      !selected[0]?.patient || selected.some(({ patient }) => patient !== selected[0].patient);
     searchStudyMenu.show(event, row);
   },
 });
