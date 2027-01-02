@@ -294,7 +294,8 @@ const searchResults = createStudyTable(studies, studyColumns(), {
 // The toolbar above the list, in the viewer window only.
 function paintToolbar(selected) {
   for (const id of ["open-study", "open-more", "download-study", "export-study"]) byId(id).disabled = !selected.length;
-  byId("copy-study").disabled = selected.length !== 1;
+  // The studies of one visit share their patient, so it can be copied from all of them together.
+  byId("copy-study").disabled = !selected.length || selected.some(study => study !== selected[0] && !(studyVisit(study) && studyVisit(study) === studyVisit(selected[0])));
 }
 // Clear filters is there while a box is in use. The time is that of the PACS answer that is listed.
 function paintListState() {
@@ -318,9 +319,8 @@ const copyMenu = byId("copy-menu");
 const copyText = byId("copy-study").querySelector("span");
 let copyTimer;
 function copyValue(id) {
-  const [study] = searchResults.selection();
   const [, , read] = studyColumns().find(([column]) => column === id);
-  return study ? String(read(study)).trim() : "";
+  return [...new Set(searchResults.selection().map(study => String(read(study)).trim()).filter(Boolean))].join(", ");
 }
 byId("copy-study").addEventListener("click", () => {
   for (const button of copyMenu.children) {
