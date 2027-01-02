@@ -406,6 +406,21 @@ test("a thin series still fits in memory on a nearly full 8 GB PC", () => {
   }
 });
 
+test("only PCs with memory to spare keep many MPR series ready", () => {
+  const gib = 1024 ** 3;
+  const performanceContext = vm.createContext({ Math });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "viewer", "viewer-performance.js"), "utf8") +
+    "\nthis.choose = viewerPerformance.choose;", performanceContext);
+  const retained = (total, available, adapters = []) => performanceContext.choose(
+    { totalBytes: total * gib, availableBytes: available * gib, commitAvailableBytes: null, logicalCores: 12, viewers: 1, adapters },
+    { available: true, renderer: "" }, "auto").retained;
+  const card = [{ name: "Card", dedicatedBytes: 16 * gib }];
+  assert.strictEqual(retained(32, 20, card), 16);
+  assert.strictEqual(retained(16, 9), 8);
+  assert.strictEqual(retained(8, 5), 4);
+  assert.strictEqual(retained(32, 1, card), 4, "memory is short");
+});
+
 test("a series opens at the level of the image it replaces", () => {
   const stack = (levels, { frame = "1.2", axes = [1, 0, 0, 0, 1, 0], x = 0 } = {}) => levels.map(z => ({
     "00200052": { Value: [frame] }, "00200037": { Value: axes }, "00200032": { Value: [x, 0, z] },
@@ -430,3 +445,43 @@ test("a series opens at the level of the image it replaces", () => {
 
 // The GitHub check runs this file, so the slice reader's tests run with it.
 require("./slice-reader.test.js");
+
+test("a plane keeps its position while the crosshair moves inside it or the other planes rotate", () => {
+  vm.runInContext("this.dot = mprDot; this.cross = mprCross", context);
+  const { dot, cross } = context;
+  const move = (frame, delta) => {
+    frame.pivot = frame.pivot.map((value, i) => value + delta[i]);
+    for (const view of Object.values(frame.views)) {
+      view.x += dot(delta, view.h) / view.sx;
+      view.y += dot(delta, view.v) / view.sy;
+    }
+  };
+  for (const axes of [[1, 0, 0, 0, 1, 0], [-1, 0, 0, 0, -1, 0]]) {
+    const source = volume(axes);
+    const frame = context.makeObliqueMpr(source, { x: 9, y: 8, z: 5 });
+    const slice = plane => context.unrotatedMprSlice(source, frame, plane);
+    assert.deepStrictEqual(["axial", "coronal", "sagittal"].map(slice), [5, 8, 9]);
+
+    // Rotate inside the axial view.
+    const axis = cross(frame.views.axial.h, frame.views.axial.v);
+    for (const plane of ["coronal", "sagittal"]) {
+      for (const key of ["h", "v", "n"]) frame.views[plane][key] = context.rotateMprVector(frame.views[plane][key], axis, .4);
+    }
+    assert.strictEqual(slice("axial"), 5);
+    assert.strictEqual(slice("coronal"), undefined);
+
+    const coronal = context.mprPlanePosition(frame, "coronal");
+    const along = frame.views.coronal.h;
+    for (let i = 0; i < 500; i++) move(frame, along.map(value => value * (i % 2 ? -1.1 : 1.3) / 10));
+    assert.ok(context.sameMprPlane(coronal, context.mprPlanePosition(frame, "coronal")));
+    assert.strictEqual(slice("axial"), 5);
+
+    // Less than a slice away is already another plane.
+    move(frame, frame.views.coronal.n.map(value => value * .05));
+    assert.ok(!context.sameMprPlane(coronal, context.mprPlanePosition(frame, "coronal")));
+    move(frame, [0, 0, .1]);
+    assert.strictEqual(slice("axial"), undefined);
+    move(frame, [0, 0, 1.2]);
+    assert.strictEqual(slice("axial"), 6);
+  }
+});

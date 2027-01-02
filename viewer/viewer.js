@@ -874,7 +874,7 @@ function start() {
         decodedLimitBytes: decodedBudget, gpuTextureBytes: grayscaleRenderer?.bytes ?? 0, gpuTextureLimitBytes: sliceTextureBudget,
         volumeTextureBytes: volumeRenderJob?.textureBytes ?? 0, gpuBudgetBytes: effectiveProfile?.gpu ?? 0,
         mprBytes: (comparison?.columns.reduce((total, column) => total + (column.reservedBytes ?? 0), 0) ?? 0) +
-          [...completedVolumes.values()].reduce((total, retained) => total + retained.bytes, 0) + reservedMprBytes(),
+          keptVolumeBytes() + reservedMprBytes(),
       });
     }, 3000);
   }
@@ -3537,6 +3537,7 @@ function start() {
 
   function renderComparisonOblique(column, preview = false, changedPlanes) {
     if (column.obliqueScroll) {
+      if (changedPlanes) changedPlanes = new Set([...changedPlanes, ...column.obliqueScroll.planes]);
       cancelAnimationFrame(column.obliqueScroll.id);
       column.obliqueScroll = undefined;
     }
@@ -3588,7 +3589,7 @@ function start() {
       view.y += mprDot(shift, view.v) / view.sy;
     }
     if (!scrolling) {
-      renderComparisonOblique(column, preview);
+      renderComparisonOblique(column, preview, planesMovedBy(shift, frame));
       return;
     }
     if (!column.obliqueScroll) {
@@ -3601,9 +3602,7 @@ function start() {
       });
       column.obliqueScroll = { id, planes };
     }
-    for (const [plane, view] of Object.entries(frame.views)) {
-      if (Math.abs(mprDot(shift, view.n)) > 1e-6) column.obliqueScroll.planes.add(plane);
-    }
+    for (const plane of planesMovedBy(shift, frame)) column.obliqueScroll.planes.add(plane);
   }
 
   function paneSize(surface) {
@@ -5221,7 +5220,7 @@ function start() {
   }
 
   function clearMprCache() {
-    const freed = [...completedVolumes.values()].reduce((sum, entry) => sum + entry.bytes, 0);
+    const freed = keptVolumeBytes();
     completedVolumes.clear();
     if (desktopMemory && freed) {
       // A comparison may start before the memory is measured again. It gets the usual share of what this frees.
@@ -5244,6 +5243,7 @@ function start() {
   }
 
   // Once MPR is on screen, the series after it is prepared too, and then the one before it, so that they open at once.
+  // With memory to spare the others follow, nearest first.
   let nextMprGroup;
   let nextMprTimer;
   function scheduleNextMpr(delay = 300) {
@@ -5261,22 +5261,26 @@ function start() {
     const listed = [...seriesList.querySelectorAll("button[data-series-group]")]
       .map(button => groups[Number(button.dataset.seriesGroup)]).filter(group => group && visibleSeries(group));
     const position = listed.indexOf(active);
-    for (const step of [1, -1]) {
+    const nearby = effectiveProfile.tier === "low" ? 1 : listed.length - 1;
+    const steps = Array.from({ length: nearby }, (_, i) => [i + 1, -i - 1]).flat();
+    for (const step of steps) {
       const group = position < 0 ? undefined : listed[position + step];
       if (!group || completedVolumes.has(group) || isJoinedSeries(group) || !usesMprByDefault(group)) continue;
-      // The series before this one was probably read already, so it is not worth dropping another for it.
-      if (step < 0 && completedVolumes.size >= maxRetainedVolumes) continue;
+      // Only the next series is worth dropping another for.
+      if (step !== 1 && completedVolumes.size >= maxRetainedVolumes) continue;
       if (pacsLoadingStudies.has(value(group[0], "0020000D")) && !seriesReceived(group)) return scheduleNextMpr(1000);
       const { geometry } = orderSeries(group);
       if (!geometry) continue;
       const bytes = estimatedMprBytes(geometry);
+      // Series farther away only get as much memory as stays free for other programs.
+      if (Math.abs(step) > 1 && keptVolumeBytes() + bytes > effectiveProfile.spare) continue;
       if (bytes > spareForVolumes()) {
-        if (step < 0 || !spareForVolumes() || completedVolumes.size < 2) continue;
+        if (step !== 1 || !spareForVolumes() || completedVolumes.size < 2) continue;
         // Make room by dropping the series that was read longest ago, then look again.
         trimRetainedVolumes(bytes);
         return scheduleNextMpr(0);
       }
-      nextMprGroup = step > 0 ? group : undefined;
+      nextMprGroup = step === 1 ? group : undefined;
       mprJobs.set(group, { group, geometry, count: 0, preview: null });
       void runNextMprJob();
       return scheduleNextMpr(500);
@@ -5359,6 +5363,12 @@ function start() {
     return items.sort((a, b) => distance(a) - distance(b)).slice(0, count);
   }
 
+  // Requests for a series at once. A PC with few cores, or short of memory, has nothing to spare for more than one.
+  function seriesReaders() {
+    if (!effectiveProfile || effectiveProfile.pressure) return 1;
+    return Math.max(1, Math.min(3, Math.floor(effectiveProfile.logicalCores / 4)));
+  }
+
   // Slices of a series, read many at a time. The volume uses their memory as it is. Slices that need a decoder, or that
   // are not in PACSman's cache, are left out and then read one by one.
   async function readSeriesAtOnce(items, slices, isCurrent, checkpoint, progress) {
@@ -5366,20 +5376,29 @@ function start() {
     if (!readCachedSlices || !items.length || !dicomHeaders?.(desktopImageId(items[0]))) return slices;
     try {
       const waiting = new Set(items);
+      // At most about 16 MB in one reply, as several can be in memory at once.
+      const count = Math.max(1, Math.min(32, Math.floor(16 * mib / (Number(value(items[0], "00280010")) * Number(value(items[0], "00280011")) * 2))));
+      const reading = new Set();
+      let failed;
       while (waiting.size) {
         if (checkpoint) await checkpoint();
-        if (!isCurrent()) break;
+        if (failed || !isCurrent()) break;
         // The first few show whether the series needs a decoder.
-        const wanted = nextSlicesToRead(waiting, waiting.size < items.length ? 32 : 8);
-        const found = await readCachedSlices(wanted.map(item => desktopImageId(item).replace(/^wadouri:/, "")));
-        wanted.forEach((item, i) => {
-          const slice = keepReadSlice(found[i], item);
-          if (slice) slices.set(item, slice);
-        });
-        if (!slices.size) break;
+        const first = waiting.size === items.length;
+        const wanted = nextSlicesToRead(waiting, first ? Math.min(8, count) : count);
         wanted.forEach(item => waiting.delete(item));
-        progress(slices.size);
+        const request = readCachedSlices(wanted.map(item => desktopImageId(item).replace(/^wadouri:/, ""))).then(found => {
+          wanted.forEach((item, i) => {
+            const slice = keepReadSlice(found[i], item);
+            if (slice) slices.set(item, slice);
+          });
+          progress(slices.size);
+        }).catch(() => { failed = true; }).finally(() => reading.delete(request));
+        reading.add(request);
+        if (first || reading.size >= seriesReaders()) await Promise.race(reading);
+        if (!slices.size) break;
       }
+      if (isCurrent()) await Promise.all(reading);
     } catch { /* The slices that are missing are read one by one, which also reports what is wrong. */ }
     return slices;
   }
@@ -5724,9 +5743,13 @@ function start() {
     return Math.max(0, Math.min(comparisonBudget, effectiveProfile.spare - 128 * mib));
   }
 
+  function keptVolumeBytes() {
+    return [...completedVolumes.values()].reduce((sum, entry) => sum + entry.bytes, 0);
+  }
+
   let volumesDropped = false;
   function trimRetainedVolumes(incomingBytes = 0) {
-    let retainedBytes = [...completedVolumes.values()].reduce((sum, entry) => sum + entry.bytes, 0);
+    let retainedBytes = keptVolumeBytes();
     // On the desktop this is what is free beside the volumes already kept, so dropping one adds to it.
     let free = spareForVolumes();
     for (const [key, retained] of completedVolumes) {
@@ -6130,21 +6153,32 @@ function start() {
     });
   }
 
-  function renderOblique(except = "", preview = false) {
+  // With changedPlanes, a plane outside it keeps its image if that is already final, so its measurements stay visible.
+  function renderOblique(except = "", preview = false, changedPlanes) {
+    const unscrolled = new Set();
     for (const [surface, job] of obliqueScrollJobs) {
       if (surface.closest(".pane").dataset.plane === except) continue;
       cancelAnimationFrame(job.frame);
       obliqueScrollJobs.delete(surface);
+      unscrolled.add(surface);
     }
     obliqueRevision++;
     for (const surface of mprSurfaces) {
       const plane = surface.closest(".pane").dataset.plane;
-      if (plane !== except) {
+      const image = core.getImage(surface);
+      const kept = changedPlanes && !changedPlanes.has(plane) && !unscrolled.has(surface) && !pendingDraws.has(surface) &&
+        image?.imageId.startsWith("oblique:") && !image.fromChip;
+      if (plane !== except && !kept) {
         displayOblique(surface, oblique, plane, obliqueRevision, preview);
       }
       drawMeasurements(surface);
     }
     updateViewportOverlays();
+  }
+
+  // Moving the crosshair along a plane leaves that plane's image as it is.
+  function planesMovedBy(delta, frame) {
+    return new Set(Object.keys(frame.views).filter(plane => Math.abs(mprDot(delta, frame.views[plane].n)) > 1e-6));
   }
 
   function moveOblique(delta, scrollSurface) {
@@ -6160,7 +6194,7 @@ function start() {
       view.y += mprDot(delta, view.v) / view.sy;
     }
     if (scrollSurface) scheduleObliqueScroll(scrollSurface);
-    else renderOblique("", dragging?.mode === "crosshair");
+    else renderOblique("", dragging?.mode === "crosshair", planesMovedBy(delta, oblique));
   }
 
   function scheduleObliqueScroll(surface) {
@@ -6255,12 +6289,19 @@ function start() {
     const grid = gridPanes.get(surface.id);
     const plane = grid?.view ?? surface.closest(".pane").dataset.plane;
     const group = grid ? surface.id + ":" + grid.group : stackItems.length ? Number(series.value) : -1;
-    const frame = grid ? comparison?.byPane.get(grid)?.oblique : oblique;
+    const column = grid && comparison?.byPane.get(grid);
+    const frame = grid ? column?.oblique : oblique;
     if (frame) {
-      const view = frame.views[plane];
-      // A plane is identified by its orientation and physical position, not its render revision.
-      return [group, plane, "oblique", ...view.h, ...view.v, mprDot(frame.pivot, view.n), view.x, view.y]
-        .map(value => typeof value === "number" ? value.toFixed(4) : value).join(":");
+      // Rotating the other planes leaves this one on its slice, and so its measurements.
+      const slice = unrotatedMprSlice(grid ? column.volume : volume, frame, plane);
+      if (slice !== undefined) return group + ":" + plane + ":" + slice;
+      // Otherwise a plane is identified by its position in the volume, not by the crosshair or its render revision.
+      const prefix = group + ":" + plane + ":oblique:";
+      const position = mprPlanePosition(frame, plane);
+      for (const key of measurements.keys()) {
+        if (key.startsWith(prefix) && sameMprPlane(key.slice(prefix.length).split(":").map(Number), position)) return key;
+      }
+      return prefix + position.join(":");
     }
     return group + ":" + plane + ":" + (grid ? grid.displayedAxial ?? grid.index : plane === "axial" ? index : positions[plane]);
   }
@@ -7614,7 +7655,7 @@ function start() {
         }
       } else if (dragging.mode === "crosshair") {
         locateCrosshair(event, dragging);
-        if (oblique) renderOblique();
+        if (oblique) renderOblique("", false, new Set());
       }
       if (dragging.mode === "scroll" && !dragging.moved) selectMeasurementAt(event, surface);
       if (dragging.mode === "swap-view") {

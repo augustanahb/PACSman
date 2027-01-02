@@ -29,3 +29,21 @@
 }
 .export-actions button:hover { background: var(--hover); }
 .export-actions button:last-child { background: var(--active-tool); color: #fff; font-weight: 650; }
+
+.export-jobs { display: grid; grid-template-columns: minmax(0, 1fr); flex: none; gap: 6px; min-width: 0; margin: 8px 0; }
+.export-jobs:empty { display: none; }
+.export-job { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; padding: 12px 14px; border-radius: 16px; background: var(--control); color: var(--text); font-size: 12.5px; line-height: 1.35; }
+.export-job strong { font-weight: 650; }
+.export-job .export-percent { justify-self: end; font-variant-numeric: tabular-nums; }
+.export-job progress-bar { grid-column: 1 / -1; }
+.export-job .export-detail { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.export-job button { min-height: 28px; padding: 2px 14px; border: 0; border-radius: 14px; background: var(--raised); color: var(--text); font-size: 12.5px; }
+.export-job button:hover:enabled { background: #3d4044; }
+.export-job .close-button { grid-area: 1 / 2; display: grid; place-items: center; width: 22px; min-height: 22px; margin-right: -6px; padding: 0; border-radius: 50%; background: none; font-size: 17px; line-height: 1; }
+.export-job.is-finished .export-percent { display: none; }
+.export-job.is-finished .export-detail { grid-column: 1 / -1; }
+.export-job.is-failed strong { color: var(--error); }
+/* Downloads has no sidebar, so there it is one line. */
+body > .export-jobs { margin-bottom: 0; }
+body > .export-jobs .export-job:not(.is-finished) { grid-template-columns: auto minmax(0, 1fr) auto auto auto; gap: 14px; padding: 8px 14px; }
+body > .export-jobs progress-bar { grid-area: 1 / 2; }

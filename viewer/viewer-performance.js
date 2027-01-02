@@ -4,8 +4,8 @@ const viewerPerformance = (() => {
   const mib = 1024 ** 2;
   const profiles = {
     low: { ramMiB: 384, gpuMiB: 64, workers: 2, lookahead: 3, retained: 4, frameMs: 26 },
-    medium: { ramMiB: 1200, gpuMiB: 144, workers: 4, lookahead: 8, retained: 4, frameMs: 16 },
-    high: { ramMiB: 2800, gpuMiB: 320, workers: 6, lookahead: 16, retained: 6, frameMs: 16 },
+    medium: { ramMiB: 1200, gpuMiB: 144, workers: 4, lookahead: 8, retained: 8, frameMs: 16 },
+    high: { ramMiB: 2800, gpuMiB: 320, workers: 6, lookahead: 16, retained: 16, frameMs: 16 },
   };
   const levels = Object.keys(profiles);
 

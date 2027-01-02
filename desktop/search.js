@@ -179,15 +179,25 @@ function keepPlace(change) {
   if (same) list.scrollTop += same.getBoundingClientRect().top - before;
 }
 
-// The gateway sends no more than SEARCH_LIMIT, so older studies can be missing. This stays until it is closed, and then
-// comes back with the next search.
+// The gateway sends no more than SEARCH_LIMIT, so older studies can be missing. This is shown for a moment, and again
+// only with another search, or once more for the filter boxes. Updates of the list do not bring it back.
+let cutTimer;
+let cutText = ""; // What is on screen.
 function showCut() {
   const cut = search.matches && (search.extra ? search.extra.cut : search.found.length >= SEARCH_LIMIT);
   const text = cut ? `Only the newest ${SEARCH_LIMIT} studies from the PACS are listed. ${
     search.extra ? "Type more in the filters" : "Narrow the search"} to see older ones.` : "";
   const notice = byId("cut-notice");
   if (notice.firstElementChild.textContent !== text) notice.firstElementChild.textContent = text;
-  notice.hidden = !text || Boolean(search.cutClosed);
+  notice.hidden = !text || Boolean(search.cutClosed || search.cutSeen?.has(text));
+  const shown = notice.hidden ? "" : text;
+  if (shown === cutText) return;
+  clearTimeout(cutTimer);
+  cutText = shown;
+  if (shown) cutTimer = setTimeout(() => {
+    search.cutSeen = new Set(search.cutSeen).add(shown);
+    showCut();
+  }, COUNT_SHOWN);
 }
 byId("cut-notice").querySelector("button").onclick = () => { search.cutClosed = true; showCut(); };
 
@@ -996,11 +1006,9 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     const ready = selected.map(entry => results.get(entry)).filter(Boolean);
     const completed = ready.length;
     if (completed && action === "export") {
-      const exported = await window.pacsmanDesktop.exportStudies(ready, exportOptions.zip, exportOptions.format, exportOptions.fps);
-      status.textContent = exported
-        ? exportStatus(exported, exportOptions.format) + (lastError ? " " + lastError : "")
-        : "Export canceled.";
+      status.textContent = lastError || "";
       if (contactedPacs) pacsTransfer("PACS transfer complete", status.textContent, true);
+      void exportStudies(ready, exportOptions); // It reports for itself, so that searching and opening go on.
       return;
     }
     let movedOn = false;
