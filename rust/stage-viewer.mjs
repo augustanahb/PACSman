@@ -25,12 +25,15 @@ for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html
   const titlebar = page === "index.html"
     ? `\n<meta name="pacsman-version" content="${version}">\n<link rel="stylesheet" href="./windows-titlebar.css">\n<link rel="stylesheet" href="./desktop/export-dialog.css">\n<link rel="stylesheet" href="./desktop/start-page.css">\n<script defer src="./desktop/study-table.js"></script>\n<script defer src="./desktop/pacs-settings.js"></script>\n<script defer src="./desktop/companion-settings.js"></script>\n<script defer src="./desktop/export-dialog.js"></script>\n<script defer src="./desktop/other-studies.js"></script>\n<script defer src="./windows-titlebar.js"></script>\n<script defer src="./desktop/start-page.js"></script>`
     : "";
-  const tab = browser ? '\n<link rel="stylesheet" href="/desktop/browser-tab.css">\n<script defer src="/desktop/browser-tab.js"></script>' : "";
-  let desktopHtml = html.replace("</title>", "</title>" + tab + '\n<script defer src="/desktop-bridge.js"></script>' + titlebar);
+  let desktopHtml = html.replace("</title>", '</title>\n<script defer src="/desktop-bridge.js"></script>' + titlebar);
   if (page === "index.html") {
     desktopHtml = desktopHtml.replace("DICOM Viewer</title>", `DICOM Viewer ${version}</title>`);
     // The patient list comes first, so the empty viewer behind it is never seen.
     desktopHtml = desktopHtml.replace(/<html\b/, `<html class="show-study-list${linuxToolbar ? " windows-titlebar linux-toolbar" : ""}"`);
+  }
+  if (browser) {
+    desktopHtml = desktopHtml.replace('<script defer src="/desktop-bridge.js">',
+      '<link rel="stylesheet" href="/desktop/browser-tab.css">\n<script defer src="/desktop/browser-tab.js"></script>\n$&');
   }
   await writeFile(new URL(page, output), desktopHtml);
 }
