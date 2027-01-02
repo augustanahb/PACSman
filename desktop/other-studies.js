@@ -170,7 +170,8 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
       showTransfer({ ...progress, state: "Ready", finished: true });
       const ready = [{ study, cache: result.cache }];
       if (action === "export") {
-        onStatus(exportStatus(await desktop.exportStudies(ready, options.zip, options.format, options.fps), options.format));
+        onStatus("");
+        void exportStudies(ready, options); // It reports for itself.
       } else if (!previewOpened && !unwanted()) {
         await desktop.openCachedStudies(ready, action, false, request);
         onStatus("");

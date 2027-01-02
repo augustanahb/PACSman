@@ -53,25 +53,33 @@ def render_frame(frame, dataset):
     return Image.fromarray(pixels)
 
 
-def series_frames(paths):
-    for path in sorted(paths, key=image_order):
+def series_frames(paths, progress):
+    """Yield every frame in order. After each, progress gets how many files are done; a clip counts bit by bit."""
+    def order(path):
+        progress(0)
+        return image_order(path)
+
+    for number, path in enumerate(sorted(paths, key=order)):
         dataset = dcmread(path)
         if not any(tag in dataset for tag in ("PixelData", "FloatPixelData", "DoubleFloatPixelData")):
+            progress(number + 1)
             continue
-        for frame in iter_pixels(dataset):
+        frames = max(1, int(dataset.get("NumberOfFrames") or 1))
+        for count, frame in enumerate(iter_pixels(dataset), 1):
             yield render_frame(frame, dataset)
+            progress(number + min(1, count / frames))
 
 
-def write_series_images(paths, directory):
+def write_series_images(paths, directory, progress):
     count = 0
-    for count, frame in enumerate(series_frames(paths), 1):
+    for count, frame in enumerate(series_frames(paths, progress), 1):
         directory.mkdir(parents=True, exist_ok=True)
         frame.save(directory / f"Image-{count:06d}.jpg", quality=95, subsampling=0)
     return count
 
 
-def write_series_video(paths, target, fps):
-    with closing(series_frames(paths)) as frames:
+def write_series_video(paths, target, fps, progress):
+    with closing(series_frames(paths, progress)) as frames:
         first = next(frames, None)
         if first is None:
             return 0

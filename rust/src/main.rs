@@ -558,7 +558,7 @@ async fn save_snapshot(window: WebviewWindow, request: tauri::ipc::Request<'_>) 
 }
 
 #[tauri::command]
-async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool, format: String, fps: u32) -> Result<Option<Value>, String> {
+async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool, format: String, fps: u32, id: String) -> Result<Option<Value>, String> {
     if !viewer_label(window.label()) {
         owner_label(&window)?;
     }
@@ -569,12 +569,12 @@ async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>,
     let folder = folder.path().to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
         let (connection, export_token) = app.state::<GatewayState>().export_credentials(&app)?;
-        let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(900)).build().map_err(message)?;
+        let client = reqwest::blocking::Client::builder().no_proxy().timeout(None::<Duration>).build().map_err(message)?;
         let response = client.post(format!("{}/api/downloads/export", connection.origin))
             .header("Origin", connection.origin.as_str())
             .header("X-PACSman-Session", connection.token.as_str())
             .header("X-PACSman-Export", export_token)
-            .json(&json!({ "entries": entries, "zip": zip, "folder": folder, "format": format, "fps": fps }))
+            .json(&json!({ "entries": entries, "zip": zip, "folder": folder, "format": format, "fps": fps, "id": id }))
             .send().map_err(message)?;
         let status = response.status();
         let data: Value = response.json().map_err(message)?;
