@@ -6655,7 +6655,8 @@ function start() {
   };
   const annotationToggle = byId("toggle-annotations");
   async function snapshot(copy = false) {
-    const pane = dropZone.querySelector(".pane-main:not([hidden])");
+    // Grid and comparison layouts have no main pane, so the selected one is saved.
+    const pane = gridLayout ? null : dropZone.querySelector(".pane-main:not([hidden])");
     const surface = pane?.contains(viewport) ? viewport
       : mprSurfaces.find(surface => pane?.contains(surface)) ?? activeSurface;
     if (!core.getImage(surface)) return;
@@ -6665,7 +6666,16 @@ function start() {
     }
     const canvas = core.getEnabledElement(surface).canvas;
     if (!canvas?.width || !canvas.height) return;
-    const png = new Promise((resolve, reject) => canvas.toBlob(blob => {
+    // The crosshair is drawn above the image on screen, so it is added to a copy. Both draw nothing when it is off.
+    const picture = document.createElement("canvas");
+    picture.width = canvas.width;
+    picture.height = canvas.height;
+    const context = picture.getContext("2d");
+    context.drawImage(canvas, 0, 0);
+    const center = crosshairCanvasPoint(surface);
+    if (center) drawCrosshair(context, surface, center, crosshairLines(surface, center), picture.width, picture.height);
+    drawComparisonReference(context, surface, picture.width, picture.height);
+    const png = new Promise((resolve, reject) => picture.toBlob(blob => {
       if (blob) resolve(blob);
       else reject(Error("Could not capture the main pane."));
     }, "image/png"));

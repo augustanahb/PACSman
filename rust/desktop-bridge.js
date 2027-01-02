@@ -137,7 +137,7 @@
     reportRisStatus: (text, choose = false) => invoke("pacs_handoff_status", { text, choose }),
     onRisStatus: callback => listen("pacsman-ris-status", event => callback(event.payload)),
     closeCachedStudies: () => invoke("pacs_close_studies"),
-    exportStudies: (entries, zip, format) => invoke("pacs_export", { entries, zip, format }),
+    exportStudies: (entries, zip, format, fps) => invoke("pacs_export", { entries, zip, format, fps }),
     onCachedStudies(callback) {
       const receive = ({ entries, append, progressive, requested, name }) => callback(entries, append, progressive, { requested, name });
       listen("pacsman-cached-studies", event => receive(event.payload))

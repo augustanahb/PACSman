@@ -862,7 +862,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     const ready = selected.map(entry => results.get(entry)).filter(Boolean);
     const completed = ready.length;
     if (completed && action === "export") {
-      const exported = await window.pacsmanDesktop.exportStudies(ready, exportOptions.zip, exportOptions.format);
+      const exported = await window.pacsmanDesktop.exportStudies(ready, exportOptions.zip, exportOptions.format, exportOptions.fps);
       status.textContent = exported
         ? exportStatus(exported, exportOptions.format) + (lastError ? " " + lastError : "")
         : "Export canceled.";
