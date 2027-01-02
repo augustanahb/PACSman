@@ -2205,6 +2205,7 @@ function start() {
     selectedMeasurement = undefined;
     thumbnailGeneration++;
     studyMetadata = null;
+    document.title = defaultTitle;
     otherStudies?.show("", []);
     byId("study-empty").hidden = false;
     byId("patient-summary").hidden = true;
@@ -2547,8 +2548,11 @@ function start() {
     return JSON.stringify(identity);
   }
 
+  const defaultTitle = document.title;
   function showPatientDetails(item) {
     studyMetadata = item;
+    document.title = [name(item), value(item, "00081030"), "PACSman"]
+      .map(part => String(part || "").trim()).filter(Boolean).join(" - ");
     const study = value(item, "0020000D");
     otherStudies?.show(String(value(item, "00100020") || ""),
       [study, ...groups.map(items => value(items[0], "0020000D"))],

@@ -20,11 +20,14 @@
   message.id = "study-list-message";
   message.setAttribute("role", "status");
 
-  // The name of the app, where the image tools are while a study is open.
+  // The window title, where the image tools are while a study is open. It names the study behind the list.
   const title = document.createElement("div");
   title.id = "app-title";
-  title.innerHTML = '<img src="/desktop/icons/pacsman.png" width="20" height="20" alt="">PACSman';
+  title.innerHTML = '<img src="/desktop/icons/pacsman.png" width="20" height="20" alt=""><span></span>';
   document.querySelector("header").append(title);
+  function showTitle() { title.lastChild.textContent = noStudy.hidden ? document.title : "PACSman"; }
+  showTitle();
+  new MutationObserver(showTitle).observe(document.querySelector("title"), { childList: true });
 
   // A study that arrived after the person moved on does not open by itself. It is offered here for a while.
   const readyStudies = document.createElement("div");
@@ -76,7 +79,8 @@
     close.className = "close-button";
     close.setAttribute("aria-label", "Close message");
     row.studies = entries.map(entry => entry.study);
-    open.onclick = () => {
+    open.onclick = async () => {
+      if (!await mayReplace(row.studies, name || "the study that is ready")) return;
       row.remove();
       desktop.openCachedStudies(entries, "parent").catch(error => { byId("image-status").textContent = String(error); });
     };
@@ -106,9 +110,62 @@
   const refresh = () => frame?.contentWindow.dispatchEvent(new frame.contentWindow.Event("pacs-search-refresh"));
   const isShown = () => root.classList.contains("show-study-list");
 
+  // What is on screen: the name of each study, after its patient if the sidebar lists several.
+  function openStudies() {
+    let patient = byId("patient-name").textContent;
+    return [...seriesList.children].flatMap(row => {
+      if (row.matches(".series-patient-heading")) patient = row.querySelector("h2").textContent;
+      if (!row.dataset.study) return [];
+      const [title, date] = ["strong", "small"].map(tag => row.querySelector(tag).textContent);
+      return [{ study: row.dataset.study, patient, detail: `${title}, ${date}` }];
+    });
+  }
+
+  const warning = document.createElement("dialog");
+  warning.id = "replace-warning";
+  warning.className = "export-dialog";
+  warning.setAttribute("aria-labelledby", "replace-title");
+  warning.innerHTML = `
+    <form method="dialog">
+      <h2 id="replace-title"></h2>
+      <ul></ul>
+      <p></p>
+      <div class="export-actions">
+        <button value="cancel">Cancel</button>
+        <button value="open" autofocus>Close and open</button>
+      </div>
+    </form>`;
+  document.body.append(warning);
+
+  // Asks before these studies take the place of others that are on screen. Resolves to false to leave those open.
+  function mayReplace(studies, name) {
+    const closing = noStudy.hidden ? openStudies().filter(({ study }) => !studies.includes(study)) : [];
+    if (!closing.length) return Promise.resolve(true);
+    if (warning.open) return Promise.resolve(false);
+    browsed(); // A study that is still on its way must not change the screen behind the question.
+    warning.querySelector("h2").textContent = closing.length > 1 ? `Close the ${closing.length} open studies?` : "Close the open study?";
+    warning.querySelector("ul").replaceChildren(...closing.map(({ patient, detail }) => {
+      const row = document.createElement("li");
+      const who = document.createElement("strong");
+      who.textContent = patient;
+      row.append(who, detail);
+      return row;
+    }));
+    warning.querySelector("p").textContent = `To open: ${name}`;
+    warning.returnValue = "cancel";
+    warning.showModal();
+    return new Promise(resolve => {
+      warning.addEventListener("close", () => {
+        if (isShown()) frame.contentWindow.focus(); // The arrow keys go on in the list.
+        resolve(warning.returnValue === "open");
+      }, { once: true });
+    });
+  }
+
   // The Search page uses the viewer's own connection. Links from the RIS still go to the separate Search window.
   window.pacsmanStartPage = Object.freeze({
     desktop: Object.freeze({ ...desktop, takeHandoff: async () => null, reportRisStatus: async () => {} }),
+    mayReplace,
     choose: kind => byId("choose-" + kind).click(),
     drag(type, dataTransfer) {
       window.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
@@ -128,6 +185,7 @@
   function update() {
     if (!noStudy.hidden) overStudy = false;
     else waiting = false;
+    showTitle();
     const shown = overStudy || (!noStudy.hidden && loading.hidden && !waiting);
     const changed = shown !== isShown() || (shown && !frame);
     root.classList.toggle("show-study-list", shown);
@@ -162,6 +220,7 @@
   }).observe(seriesList, { childList: true });
   window.addEventListener("pacsman-opening-studies", event => {
     if (!event.detail.length) browsed(Date.now(), true); // Files from this PC.
+    if (warning.open) warning.close("cancel"); // What it asks about is changing.
     for (const row of [...readyStudies.children]) if (row.studies.some(study => event.detail.includes(study))) row.remove();
     const open = studiesOnScreen();
     if (overStudy && event.detail.every(study => open.has(study))) show(false);

@@ -5,8 +5,17 @@ html:not(.show-study-list) #study-list { visibility: hidden; }
 /* The menus of the title bar open over the list. */
 .show-study-list header { z-index: 8; }
 #app-title { grid-area: tools; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 13px; font-weight: 650; pointer-events: none; }
+#app-title { min-width: 0; padding: 0 12px; }
+#app-title span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html:not(.show-study-list) #app-title { display: none; }
 .windows-titlebar .study-menus #pacs-menu[aria-pressed="true"] { background: var(--active-tool); color: #fff; }
+
+/* The question before a study from the list takes the place of the open one. */
+#replace-warning { width: min(400px, 92vw); }
+#replace-warning ul { display: grid; gap: 6px; max-height: 40vh; margin: .85rem 0 .6rem; padding: 0; overflow: auto; list-style: none; }
+#replace-warning li { padding: 8px 12px; border-radius: 12px; background: var(--control); overflow-wrap: anywhere; }
+#replace-warning li strong { display: block; }
+#replace-warning p { min-height: 0; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
 
 /* Transfers keep their place in front of the list. Every other notice is shown in its sidebar (#notices). */
 .show-study-list.windows-titlebar main .worklist { z-index: auto; visibility: hidden; transform: none; box-shadow: none; }

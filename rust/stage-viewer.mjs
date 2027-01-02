@@ -24,6 +24,7 @@ for (const page of ["index.html", "desktop/search.html", "desktop/downloads.html
     : "";
   let desktopHtml = html.replace("</title>", '</title>\n<script defer src="/desktop-bridge.js"></script>' + titlebar);
   if (page === "index.html") {
+    desktopHtml = desktopHtml.replace("DICOM Viewer</title>", `DICOM Viewer ${version}</title>`);
     // The patient list comes first, so the empty viewer behind it is never seen.
     desktopHtml = desktopHtml.replace(/<html\b/, `<html class="show-study-list${linuxToolbar ? " windows-titlebar linux-toolbar" : ""}"`);
   }

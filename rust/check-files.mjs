@@ -93,6 +93,9 @@ try {
   open("IM0002", "Open in PACSman");
   await expectImages(page, 6);
   await expectNoSidewaysScrolling(page);
+  const titles = execFileSync("powershell", ["-NoProfile", "-Command",
+    "Get-Process pacsman-rust | ForEach-Object MainWindowTitle"], { encoding: "utf8", timeout: 60000 }).trim();
+  if (!/^SYNTHETIC - Cranial .+ - PACSman$/m.test(titles)) throw Error(`The window title does not name the study: ${titles}`);
   if (await evaluate(page, `document.querySelector("#default-app").hidden`)) throw Error("Settings does not offer the default app.");
   console.log("Windows opened files with and without an extension in PACSman.");
 } catch (error) {

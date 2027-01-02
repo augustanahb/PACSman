@@ -161,6 +161,8 @@ fn viewer(app: &AppHandle, label: &str, visible: bool) -> tauri::Result<WebviewW
         .min_inner_size(500.0, 350.0)
         .initialization_script("window.pacsmanWindowsTitlebar = true;");
     let window = builder
+        // The page names the study on screen.
+        .on_document_title_changed(|window, title| { let _ = window.set_title(&title); })
         .title(concat!("PACSman - DICOM Viewer ", env!("CARGO_PKG_VERSION")))
         .inner_size(1440.0, 900.0)
         .visible(visible && label != "viewer-1")
