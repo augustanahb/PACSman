@@ -2950,7 +2950,46 @@ def extended_io_path(path):
     return Path("\\\\?\\UNC\\" + name[2:] if name.startswith("\\\\") else "\\\\?\\" + name)
 
 
-def export_downloads(body):
+class ExportCanceled(Exception):
+    """The person canceled the export. Nothing of it is left in the folder."""
+
+
+class Export:
+    """How far a running export is. Its window asks for this, and can cancel it."""
+    def __init__(self):
+        self.stage, self.done, self.total, self.canceled = "preparing", 0, 0, False
+
+    def check(self):
+        if self.canceled:
+            raise ExportCanceled
+
+    def step(self, done=None):
+        self.check()
+        self.done = self.done + 1 if done is None else done
+
+
+EXPORTS = {}  # Export ID from the window: the running export
+
+
+def run_export(body):
+    key = str(body.get("id", ""))
+    if not re.fullmatch(r"[a-f0-9-]{36}", key) or key in EXPORTS:
+        raise Problem(400, "Invalid export.")
+    export = EXPORTS[key] = Export()
+    try:
+        while not CACHE_MUTATION_LOCK.acquire(timeout=.2):
+            export.check()
+        try:
+            return export_downloads(body, export)
+        finally:
+            CACHE_MUTATION_LOCK.release()
+    except ExportCanceled:
+        return {"canceled": True}
+    finally:
+        del EXPORTS[key]
+
+
+def export_downloads(body, export):
     entries = body.get("entries")
     folder = body.get("folder")
     zipped = body.get("zip")
@@ -3012,17 +3051,22 @@ def export_downloads(body):
             for number, paths_in_series in enumerate(series.values(), 1):
                 series_exports[directory / f"Series-{number:03d}"] = paths_in_series
 
+    export.stage, export.total = "exporting", sum(len(paths) for paths in studies.values())
     with tempfile.TemporaryDirectory(prefix=".px-", dir=destination) as temporary:
         staging = Path(temporary) / "studies"
         count = len(sources)
         if series_exports:
             from dicom_export import write_series_images, write_series_video
 
+            rendered = 0
             for relative, paths in series_exports.items():
                 target = staging / relative
+                def progress(files, before=rendered):
+                    export.step(before + files)
+                rendered += len(paths)
                 try:
-                    count += (write_series_images(paths, target) if export_format == "jpeg"
-                              else write_series_video(paths, target.with_suffix(".mp4"), fps))
+                    count += (write_series_images(paths, target, progress) if export_format == "jpeg"
+                              else write_series_video(paths, target.with_suffix(".mp4"), fps, progress))
                 except (NotImplementedError, RuntimeError, ValueError) as error:
                     raise Problem(400, f"Could not render {relative.name} as {export_format.upper()}: {error}") from None
             if not count:
@@ -3032,8 +3076,11 @@ def export_downloads(body):
                 target = staging / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
+                export.step()
 
         if zipped:
+            if series_exports:
+                export.stage = "zipping"
             files_by_patient = {}
             files = (
                 ((file, file.relative_to(staging)) for file in sorted(staging.rglob("*")) if file.is_file())
@@ -3047,11 +3094,16 @@ def export_downloads(body):
             for name, files in files_by_patient.items():
                 with ZipFile(archives / f"{name}.zip", "x", compression=ZIP_DEFLATED, compresslevel=1) as archive:
                     for source, relative in files:
+                        export.check()
                         archive.write(source, relative.as_posix())
+                        if not series_exports:
+                            export.step()
+            export.check()
             exported = [move_export(archives / f"{name}.zip", destination, name, ".zip")
                         for name in files_by_patient]
             output = exported[0] if len(exported) == 1 else destination
         else:
+            export.check()
             folders = [move_export(folder, destination, folder.name)
                        for folder in sorted(staging.iterdir()) if folder.is_dir()]
             output = folders[0] if len(folders) == 1 else destination
@@ -3239,10 +3291,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path in ("/api/download-jobs", "/api/download-jobs/control", "/api/retrieve", "/api/downloads/open-folder",
-                         "/api/downloads/newer"):
+                         "/api/downloads/newer", "/api/downloads/export", "/api/downloads/export/cancel"):
             self.run_route(self.post)
             return
-        lock = CACHE_MUTATION_LOCK if self.path in ("/api/downloads/export", "/api/downloads/delete", "/api/download-location") else POST_LOCK
+        lock = CACHE_MUTATION_LOCK if self.path in ("/api/downloads/delete", "/api/download-location") else POST_LOCK
         with lock:
             self.run_route(self.post)
 
@@ -3300,7 +3352,7 @@ class Handler(BaseHTTPRequestHandler):
             if not EXPORT_TOKEN or not compare_digest(self.headers.get("X-PACSman-Export", "").encode(), EXPORT_TOKEN.encode()):
                 raise Problem(403, "Use the desktop export dialog.")
             try:
-                self.json(200, export_downloads(self.read_json(1048576)))
+                self.json(200, run_export(self.read_json(1048576)))
             except OSError as error:
                 code = getattr(error, "winerror", None)
                 if code in (5, 32, 33) or error.errno in (errno.EACCES, errno.EPERM):
@@ -3314,6 +3366,11 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     detail = f"Could not write the export (system error {code or error.errno or 'unknown'})."
                 raise Problem(400, detail) from None
+        elif self.path == "/api/downloads/export/cancel":
+            export = EXPORTS.get(str(self.read_json(1024).get("id")))
+            if export:
+                export.canceled = True
+            self.json(200, {"ok": True})
         elif self.path == "/api/downloads/delete":
             self.json(200, delete_downloads(self.read_json(1024)))
         elif self.path == "/api/downloads/newer":
@@ -3567,6 +3624,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/api/downloads":
             self.json(200, downloaded_studies())
+            return
+        if url.path == "/api/downloads/export":
+            export = EXPORTS.get(parse_qs(url.query).get("id", [""])[0])
+            self.json(200, {"stage": export.stage, "done": export.done, "total": export.total} if export else {})
             return
         if url.path == "/api/companion":
             self.json(200, companion_settings.describe(sys.modules[__name__]))

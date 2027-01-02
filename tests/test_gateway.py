@@ -14,6 +14,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
+from uuid import uuid4
 
 from imageio_ffmpeg import read_frames
 from pydicom import dcmread
@@ -203,7 +204,7 @@ class GatewayTests(unittest.TestCase):
         for fps in (5, 12, 30, 60):
             with self.subTest(fps=fps), tempfile.TemporaryDirectory() as folder:
                 body = {"entries": [{"study": study, "cache": final["cache"]}], "folder": folder, "zip": False,
-                        "format": "mp4", "fps": fps}
+                        "format": "mp4", "fps": fps, "id": str(uuid4())}
                 self.call("/api/downloads/export", body)
                 video, = Path(folder).rglob("*.mp4")
                 reader = read_frames(str(video))
@@ -212,8 +213,40 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(sum(1 for _ in reader), 30)
         for fps in (0, 61, "12", True):
             with self.subTest(fps=fps), self.assertRaises(urllib.error.HTTPError) as caught:
-                self.call("/api/downloads/export", {**body, "fps": fps})
+                self.call("/api/downloads/export", {**body, "fps": fps, "id": str(uuid4())})
             self.assertEqual(json.load(caught.exception)["error"], "Choose 1 to 60 frames per second.")
+
+    def test_export_tells_how_far_it_is_and_can_be_canceled(self):
+        study, count = ROOT_UID + ".161", 150
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, count + 1)]
+        final, _ = self.retrieve(study)
+        for export_format, zipped, cancel in (("dicom", False, False), ("dicom", True, False), ("dicom", True, True),
+                                              ("jpeg", False, False), ("jpeg", True, True), ("mp4", False, True)):
+            with self.subTest(format=export_format, zip=zipped, cancel=cancel), \
+                    tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(1) as pool:
+                key = str(uuid4())
+                export = pool.submit(self.call, "/api/downloads/export", {
+                    "entries": [{"study": study, "cache": final["cache"]}], "folder": folder, "zip": zipped,
+                    "format": export_format, "fps": 12, "id": key})
+                seen = []
+                while not export.done():
+                    state = json.loads(self.call("/api/downloads/export?id=" + key))
+                    if state.get("stage") == "exporting":
+                        self.assertEqual(state["total"], count)
+                        seen.append(state["done"])
+                        if cancel and state["done"]:
+                            self.call("/api/downloads/export/cancel", {"id": key})
+                self.assertTrue(any(0 < done < count for done in seen), seen)
+                self.assertEqual(seen, sorted(seen))
+                result = json.loads(export.result())
+                if cancel:
+                    self.assertEqual(result, {"canceled": True})
+                    self.assertEqual(list(Path(folder).iterdir()), [])
+                else:
+                    self.assertEqual(result["instances"], count)
+                    self.assertEqual(len([file for file in Path(folder).rglob("*") if file.is_file()]),
+                                     1 if zipped else count)
+                self.assertEqual(json.loads(self.call("/api/downloads/export?id=" + key)), {})
 
     def check_grown_study(self, study, temporary):
         STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
