@@ -13,7 +13,7 @@ const hostMessages = {
 };
 
 // Brave starts the PACSman host for this one message, with no page navigation and no prompt.
-// With `newTab` set, the study opens in a browser tab instead of the app. The reply has a `url` if that needs a new tab.
+// With `newTab` set, the study opens in the browser instead of the app. The reply has a `url` if that needs a new window.
 async function askPacsman(accession, automatic = false, newTab = undefined) {
   let error;
   try {

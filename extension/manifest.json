@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "RIS to PACSman Desktop",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA+1znt17iwCcU0UE0X0kSFhYthfCd2p3WpuOq/63dpSQeWBA1QF30WKq2D8m2+/Zu8iVEEYkR1qX/lPSoKi4G4ZioFV1qRbWMD0UAYTvOkVwPpAig4tO/yH05yneLeIvAukSfAoiiAfuPQbBPFyfxvmpK6hyJdWLQ7VFkPJRRbkoSUK5FIZIT/gtg5BE5gKz20QsZeUaM2zrl6qAr/elEC63X7C0yAfs2TlVGX4BKGcrX6VPXS/V1hOTjhYWXMTKi0TOqdj+tbgupeVEAmaIUNYJ5NIIDyxSDlDcvksoEELiWYWoJepTXndfUL5j6IZf7ZngvRYJ1Qqm/oI4kgZNaFwIDAQAB",
   "description": "Open a RIS study in the installed PACSman using its accession number.",
   "permissions": ["storage", "nativeMessaging", "scripting", "activeTab"],

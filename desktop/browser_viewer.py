@@ -383,7 +383,7 @@ def make_handler(gateway, data, pages, secret):
             if study:
                 self.json(200, {"token": gateway.SESSION_TOKEN, "study": study})
             else:
-                self.json(403, {"error": "This tab was opened too late."})
+                self.json(403, {"error": "This window was opened too late."})
 
         def get(self):
             url = urlsplit(self.path)

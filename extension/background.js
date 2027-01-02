@@ -59,11 +59,28 @@ async function openStudy(tab, accession, automatic) {
   const isNew = await noteStudy(tab, accession);
   if (automatic && !isNew) return { ok: true };
   const { target } = await chrome.storage.local.get({ target: "app" });
-  return target === "tab" ? openInTab(accession, automatic) : askPacsman(accession, automatic);
+  return target === "tab" ? openInWindow(accession, automatic) : askPacsman(accession, automatic);
 }
 
-// One tab shows the studies, like the app's window. Companion gives the address, which works once.
-async function openInTab(accession, automatic) {
+// The window opens where it was last, and fills the screen the first time. "popup" has a title bar but no address bar.
+async function createViewer(url) {
+  const { place: { state, ...bounds } } = await chrome.storage.local.get({ place: { state: "maximized" } });
+  // The browser refuses a place on a screen that is no longer there.
+  const created = await chrome.windows.create({ type: "popup", url, ...bounds })
+    .catch(() => chrome.windows.create({ type: "popup", url }));
+  await chrome.storage.session.set({ viewer: created.tabs[0].id, viewerWindow: created.id });
+  if (state === "maximized") await chrome.windows.update(created.id, { state });
+  return created.tabs[0];
+}
+
+chrome.windows.onBoundsChanged.addListener(async ({ id, state, left, top, width, height }) => {
+  const { viewerWindow } = await chrome.storage.session.get("viewerWindow");
+  if (id !== viewerWindow || (state !== "normal" && state !== "maximized")) return;
+  await chrome.storage.local.set({ place: { state, left, top, width, height } });
+});
+
+// One window shows the studies, like the app's. Companion gives the address, which works once.
+async function openInWindow(accession, automatic) {
   const { viewer } = await chrome.storage.session.get("viewer");
   const tab = viewer && await chrome.tabs.get(viewer).catch(() => null);
   const open = /^http:\/\/127\.0\.0\.1:\d+\//.test(tab?.url);
@@ -72,9 +89,8 @@ async function openInTab(accession, automatic) {
   let shown = tab;
   if (reply.url) {
     if (!/^http:\/\/127\.0\.0\.1:\d+\/#[a-f0-9]{32}$/.test(reply.url)) return { ok: false, message: hostMessages.no_reply };
-    shown = await chrome.tabs.create({ url: reply.url });
-    await chrome.storage.session.set({ viewer: shown.id });
-  } else await chrome.tabs.update(tab.id, { active: true });
+    shown = await createViewer(reply.url);
+  }
   await chrome.windows.update(shown.windowId, { focused: true });
   return { ok: true };
 }

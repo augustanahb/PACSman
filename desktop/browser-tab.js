@@ -30,7 +30,7 @@ if (window.parent === window) (() => {
     // After a refresh, the last study comes back.
     const last = sessionStorage.getItem("pacsman-accession");
     if (token && !first && last) first = { accession: last, automatic: false };
-    if (!token) throw Error("Open a study from the RIS to use PACSman in this tab.");
+    if (!token) throw Error("Open a study from the RIS to use PACSman in this window.");
     return { origin: location.origin, token };
   })();
   connecting.catch(() => {});
@@ -57,7 +57,7 @@ if (window.parent === window) (() => {
       void reportStudies();
       return true;
     }
-    if (target !== "parent" && target !== "add") throw Error("This is not available in a browser tab.");
+    if (target !== "parent" && target !== "add") throw Error("This is not available in the browser.");
     if (requested < (target === "add" ? changed : Math.max(browsed, changed))) {
       if (name && !progressive) {
         open = merge(open, entries);
@@ -229,7 +229,7 @@ if (window.parent === window) (() => {
   window.__TAURI__ = {
     core: {
       async invoke(command, args) {
-        if (!Object.hasOwn(commands, command)) throw Error("This is not available in a browser tab.");
+        if (!Object.hasOwn(commands, command)) throw Error("This is not available in the browser.");
         return commands[command](args);
       },
     },

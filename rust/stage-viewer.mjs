@@ -28,7 +28,8 @@ for (const page of ["index.html", ...(browser ? [] : ["desktop/search.html", "de
     : "";
   let desktopHtml = html.replace("</title>", '</title>\n<link rel="stylesheet" href="/app.css">\n<script defer src="/desktop-bridge.js"></script>' + titlebar);
   if (page === "index.html") {
-    desktopHtml = desktopHtml.replace("DICOM Viewer</title>", `DICOM Viewer ${version}</title>`);
+    desktopHtml = browser ? desktopHtml.replace(" - DICOM Viewer</title>", "</title>")
+      : desktopHtml.replace("DICOM Viewer</title>", `DICOM Viewer ${version}</title>`);
     // The patient list comes first, so the empty viewer behind it is never seen.
     desktopHtml = desktopHtml.replace(/<html\b/, `<html class="${browser ? "" : "show-study-list "}${linuxToolbar ? "windows-titlebar linux-toolbar" : ""}"`);
   }
