@@ -1593,6 +1593,12 @@ function start() {
     return new Set(groups.map(items => value(items[0], "0020000D")));
   }
 
+  // What desktop/start-page.js needs to know before a study from the RIS takes the place of the ones on screen.
+  window.pacsmanViewer = Object.freeze({
+    accessions: () => groups.map(items => String(value(items[0], "00080050") ?? "").trim()),
+    hasMeasurements: () => measurements.size > 0 || volumeRulers.length > 0,
+  });
+
   // Whether the person went on with something else after they asked for these studies. They then stay off the screen.
   async function movedOn(request) {
     return Boolean(request?.requested && await window.pacsmanDesktop.movedOn?.(request.requested));

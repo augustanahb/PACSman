@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 import win32api
 import win32con
@@ -72,6 +73,43 @@ def processes():
             if name == service.EXECUTABLE and sid and sid == service.account_sid()]
 
 
+def check_browser_tab(user):
+    """Open a study for a browser tab, as PACSman's native messaging host and the page do."""
+    (DATA / "browser-start").touch()
+    connection = DATA / "browser.json"
+    wait("it starts the viewer for browser tabs", connection.is_file, 30)
+    require("only the person signed in, the service and Windows can read the viewer's secret",
+            access(connection).keys() <= {user, win32security.ConvertSidToStringSid(service.account_sid()),
+                                          "S-1-5-18", "S-1-5-32-544"})
+    details = json.loads(connection.read_text())
+    origin = f"http://127.0.0.1:{details['port']}"
+
+    def ask(path, body=None, **headers):
+        request = urllib.request.Request(origin + path, body and json.dumps(body).encode(),
+                                         {"Content-Type": "application/json", "Origin": origin, **headers})
+        if "X-PACSman-Companion" in headers:
+            request.remove_header("Origin")
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read()
+
+    require("it serves the viewer", b"browser-tab.js" in ask("/"))
+    ticket = json.loads(ask("/api/browser/open", {"accession": "SYNTH001", "automatic": False, "newTab": True},
+                            **{"X-PACSman-Companion": details["secret"]}))["ticket"]
+    session = {"X-PACSman-Session": json.loads(ask("/api/browser/session", {"ticket": ticket}))["token"]}
+    found = json.loads(ask("/dicomweb/studies?AccessionNumber=SYNTH001", **session))
+    require("a tab finds the study", len(found) == 1)
+    study = found[0]["0020000D"]["Value"][0]
+    events = [json.loads(line) for line in ask("/api/retrieve", {"studies": [{"study": study, "patient": "DEMO001"}],
+                                                                 "temporary": True}, **session).splitlines()]
+    opened = next(event for event in events if "instances" in event)
+    require("a tab opens it without asking the PACS for the images",
+            opened["instances"] == 16 and not any("started" in event for event in events))
+    items = json.loads(ask(f"/dicomweb/cache/{opened['cache']}/studies/{study}/metadata", **session))
+    path = f"/dicomweb/cache/{opened['cache']}/studies/{study}/series/{items[0]['0020000E']['Value'][0]}" \
+           f"/instances/{items[0]['00080018']['Value'][0]}/file"
+    require("a tab gets its images", len(items) == 16 and ask(path, **session)[128:132] == b"DICM")
+
+
 def access(path):
     """The accounts with access to a file, as {account SID: (rights, inherited)}."""
     dacl = win32security.GetNamedSecurityInfo(
@@ -116,6 +154,11 @@ def main(executable):
         access(path).get(user, (0, False))[0] & 0x1200A9 == 0x1200A9 for path in images))
     require("the service can open the studies from before", sid in access(private / "image.dcm"))
 
+    check_browser_tab(user)
+    require("the viewer has the same account", {(session, account) for _, session, account in processes()} == {(0, service.NAME)})
+    if "--wait" in sys.argv:  # For a check of the browser extension.
+        subprocess.run(sys.argv[sys.argv.index("--wait") + 1:], check=True, shell=True)
+
     manager = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
     handle = win32service.OpenService(manager, service.NAME, win32service.SERVICE_ALL_ACCESS)
     require("it starts with Windows", win32service.QueryServiceConfig(handle)[1] == win32service.SERVICE_AUTO_START)
@@ -125,6 +168,7 @@ def main(executable):
     print(f"stopping took {time.monotonic() - started:.1f} s")
     wait("its processes are gone", lambda: not processes(), 30)
     require("nothing is shared while it is stopped", shared_studies() is None)
+    require("the viewer for browser tabs stops too", not (DATA / "browser.json").exists())
     # What PACSman leaves there when a person opens a study before Companion got to it.
     stored = images[0].parent.parent
     study = json.loads((stored / "download-summary-v1.json").read_text(encoding="utf-8"))["study"]

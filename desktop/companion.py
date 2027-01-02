@@ -13,6 +13,7 @@ from threading import Event, RLock, Thread
 import time
 from uuid import uuid4
 
+import browser_viewer
 from companion_settings import (CHECK_REQUEST, MIB, SETTINGS_NAME, STATUS_FILE, UPDATE_REQUEST, claim, load_settings,
                                 write_json)
 
@@ -524,6 +525,8 @@ def serve(data, stopping, arguments=(), *, prepare=lambda _: None, prepare_updat
         show(sync=NOT_CONFIGURED)
     requested(CHECK_REQUEST)
     requested(UPDATE_REQUEST)
+    requested(browser_viewer.REQUEST)
+    viewer = browser_viewer.Viewer(data)
     engine.start(lambda problem: show(share=problem))
     next_update = time.monotonic() + FIRST_UPDATE_SECONDS
     if len(arguments) == 4 and arguments[2] == "--companion-update-error":
@@ -549,6 +552,11 @@ def serve(data, stopping, arguments=(), *, prepare=lambda _: None, prepare_updat
                     seen = seen[0], signature("share.pem")
             if requested(CHECK_REQUEST):
                 engine.changed.set()
+            if requested(browser_viewer.REQUEST):
+                try:
+                    viewer.start()
+                except OSError:
+                    pass  # The browser extension then says that Companion did not answer.
             if prepare_update is None:
                 continue
             if requested(UPDATE_REQUEST):
@@ -564,7 +572,7 @@ def serve(data, stopping, arguments=(), *, prepare=lambda _: None, prepare_updat
                     asked = False
                     continue
                 engine.update_ready.set()
-            if stage is not None and engine.idle():
+            if stage is not None and engine.idle() and not viewer.in_use():
                 try:
                     start_install(stage)
                 except OSError as error:
@@ -578,7 +586,8 @@ def serve(data, stopping, arguments=(), *, prepare=lambda _: None, prepare_updat
                     installing = True
                     return
     finally:
-        engine.stop(timeout=25)
+        viewer.stop()
+        engine.stop(timeout=20)
         if stage is not None and not installing:
             shutil.rmtree(stage, ignore_errors=True)
         show(update="Installing an update" if installing else "", sync="Stopped", share="")
@@ -604,13 +613,18 @@ def run_service(data):
 
 
 def main(arguments):
-    """PACSman starts the first two as administrator, Windows starts the service, and an update starts the last."""
+    """PACSman starts the first two as administrator, Windows starts the service, and an update starts the next.
+
+    The service itself starts the last one, when a study is opened in a browser tab."""
     action, *values = arguments or [""]
     if (action, len(values)) in (("--install-service", 2), ("--remove-service", 1)):
         import companion_service
         return companion_service.administer(action, *values)
     if (action, len(values)) == ("--service", 1):
         run_service(Path(values[0]))
+        return 0
+    if (action, len(values)) == (browser_viewer.ACTION, 2):
+        browser_viewer.serve(Path(values[0]), int(values[1]))
         return 0
     if (action, len(values)) == ("--apply-companion-update", 2):
         import companion_service

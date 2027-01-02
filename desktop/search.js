@@ -726,7 +726,7 @@ function searchEntries(result, server) {
 function showRisMessage(text, choose = false) {
   const message = byId("ris-message");
   message.textContent = text;
-  message.hidden = !text;
+  message.hidden = !text || (Boolean(startPage) && !choose); // The viewer's own message is next to it there.
   window.pacsmanDesktop?.reportRisStatus?.(choose ? "" : text, choose).catch(console.error);
 }
 
@@ -858,7 +858,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     const same = task => task.action === "open" && task.selected.length === selected.length &&
       task.selected.every((entry, index) => entry.study === selected[index].study && entry.server === selected[index].server);
     const findTask = () => [...retrievals, ...queuedTransfers].find(task => same(task) && !task.stopped);
-    if (startPage && !findTask()) {
+    if (startPage && !findTask() && risHandoff?.study !== selected[0]) {
       if (!await startPage.mayReplace(selected.map(({ study }) => study), name.replace(", ", " "))) return;
       requested = Date.now();
     }
@@ -948,7 +948,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
             try {
               task.preview = event.preview;
               previewOpened = await window.pacsmanDesktop.openCachedStudies(event.preview, target, true,
-                { requested: task.requested, name }) !== false;
+                { requested: task.requested, name, focus: !ris?.automatic }) !== false;
               if (previewOpened) reportRisResult();
               if (action === "open" && risHandoff?.running) risHandoff.preview = event.preview;
             } catch (error) {
@@ -1014,7 +1014,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     let movedOn = false;
     if (completed && action !== "download" && !previewOpened) {
       movedOn = await window.pacsmanDesktop.openCachedStudies(ready, target, false,
-        { requested: task.requested, name }) === false;
+        { requested: task.requested, name, focus: !ris?.automatic }) === false;
       reportRisResult();
     } else if (!completed) reportRisResult(lastError);
     const result = movedOn ? "ready" : { download: "downloaded", add: "added", export: "exported" }[action] || (previewOpened ? "received" : "opened");

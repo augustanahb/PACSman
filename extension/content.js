@@ -9,7 +9,7 @@
   const worklistImageLink = "a.img-check.img-synopse";
   const reportImageLink = 'a.img-report-check.img-synopse[title="View Image"]';
   const accessionPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-  let settings = { enabled: false, address: "" };
+  let settings = { enabled: false, automatic: false, address: "" };
   let notice;
 
   function readAccession(row) {
@@ -61,11 +61,11 @@
     setTimeout(() => shown.remove(), 10000);
   }
 
-  async function openInPacsman(accession) {
+  async function openInPacsman(accession, automatic = false) {
     notice?.remove();
     let reply;
     try {
-      reply = await chrome.runtime.sendMessage({ action: "openStudy", accession });
+      reply = await chrome.runtime.sendMessage({ action: "openStudy", accession, automatic });
     } catch {
       showNotice("The PACSman extension did not answer. Refresh this page and try again.");
       return;
@@ -74,14 +74,39 @@
   }
 
   const loadSettings = async () => {
-    settings = await chrome.storage.local.get({ enabled: true, address: "" });
+    settings = await chrome.storage.local.get({ enabled: true, automatic: true, address: "" });
   };
   chrome.storage.onChanged.addListener(() => void loadSettings());
   void loadSettings();
 
+  // Without an ID, the extension was removed or replaced, so the regular Synapse action runs.
+  const isActive = () => chrome.runtime?.id && settings.enabled && settings.address === window.location.origin;
+
+  // The accession number of the report on screen. A row in the worklist does not count, nor do several reports.
+  function readOpenReport() {
+    if (document.visibilityState !== "visible") return null;
+    const reports = Array.from(document.querySelectorAll(reportImageLink))
+      .filter(link => link.checkVisibility({ visibilityProperty: true }));
+    const accessions = new Set(reports.map(readReportAccession));
+    return accessions.size === 1 ? [...accessions][0] : null;
+  }
+
+  // Opens the study of a report that stays on screen for a moment. background.js opens it only once.
+  let lastSeen = null;
+  let lastOpened = null;
+  const watching = setInterval(() => {
+    if (!isActive() || !settings.automatic) return;
+    const accession = readOpenReport();
+    const steady = accession && accession === lastSeen;
+    lastSeen = accession;
+    if (!steady || accession === lastOpened) return;
+    lastOpened = accession;
+    void openInPacsman(accession, true);
+  }, 500);
+  stop.signal.addEventListener("abort", () => clearInterval(watching));
+
   window.addEventListener("click", event => {
-    // Without an ID, the extension was removed or replaced, so the regular Synapse action runs.
-    if (!chrome.runtime?.id || !settings.enabled || settings.address !== window.location.origin) return;
+    if (!isActive()) return;
     if (!event.isTrusted || event.defaultPrevented || event.button !== 0 ||
         event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
 
@@ -94,6 +119,7 @@
     event.preventDefault();
     event.stopImmediatePropagation();
 
+    lastOpened = accession;
     void openInPacsman(accession);
   }, { capture: true, signal: stop.signal });
 })();

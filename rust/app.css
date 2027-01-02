@@ -1,0 +1,5 @@
+/* Loaded by every page of the app (see stage-viewer.mjs). Clicking, dragging or Ctrl+A does not highlight the text of the
+   app, except in boxes that are typed in. What is worth copying has a button or sign for that. */
+/* The browser turns it on again for an open dialog. */
+html, dialog, [popover] { user-select: none; }
+input, textarea, [contenteditable] { user-select: text; }

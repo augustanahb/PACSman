@@ -1,0 +1,4 @@
+/* A browser tab has no window, folders or settings of its own. PACSman itself has these. */
+#downloads-menu, #reference-menu, #open-pacs-settings, #download-study, #export-study,
+.study-menu :is([data-action="new"], [data-action="download"], [data-action="export"], hr),
+#viewer-settings [data-section]:is([data-section="pacs"], [data-section="downloads"], [data-section="companion"], [data-section="ris"], [data-section="updates"]) { display: none !important; }
