@@ -215,7 +215,8 @@ class StudyShare:
                 except FileNotFoundError:
                     return None
             return json.dumps({"files": self.listing(folder),
-                               "accounted": self.gateway.fetched_count(directory)}).encode()
+                               "accounted": self.gateway.fetched_count(directory),
+                               "reports": ["/".join(file) for file in sorted(self.gateway.read_reports(directory))]}).encode()
         finally:
             self.gateway.release_stage(directory)
 

@@ -171,8 +171,30 @@ class GatewayTests(unittest.TestCase):
         study = ROOT_UID + ".1"
         STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]
         STUDIES[study].append(instance(study, 9, 1, sop.BasicTextSRStorage))
-        final, _ = self.retrieve(study)
-        self.assertEqual(final.get("instances"), 4, final)
+        for temporary in (True, False):
+            final, _ = self.retrieve(study, temporary)
+            self.assertEqual(final.get("instances"), 3, final)
+            self.assertEqual(self.images(study, final["cache"]), 3)
+            entries = {"entries": [{"study": study, "cache": final["cache"]}]}
+            self.assertEqual(json.loads(self.call("/api/downloads/newer", entries)), [])
+        self.assertFalse([path for name in ("session", "temp") for path in (self.folder / name).rglob("*.dcm")
+                          if dcmread(path, specific_tags=["Modality", "StudyInstanceUID"]).Modality == "SR"
+                          and study == dcmread(path).StudyInstanceUID])
+
+    def test_a_viewer_can_follow_a_study_whose_report_is_removed(self):
+        study = ROOT_UID + ".90"
+        STUDIES[study] = [instance(study, 9, 1, sop.BasicTextSRStorage)] + [instance(study, 1, n) for n in range(1, 4)]
+        cache, first = self.open_progressively(study)
+        again = json.loads(self.call(f"/dicomweb/cache/{cache}/studies/{study}/progress?offset=0"))
+        for snapshot in (first, again):  # The position in the list stays the same, which the viewer asks by.
+            self.assertEqual((snapshot["finished"], snapshot["error"], len(snapshot["items"])), (True, None, 4))
+            self.assertEqual(sum("0020000E" in item for item in snapshot["items"]), 3)
+
+    def test_a_study_of_only_reports_is_kept(self):
+        study = ROOT_UID + ".91"
+        STUDIES[study] = [instance(study, 9, 1, sop.BasicTextSRStorage)]
+        final, _ = self.retrieve(study, False)
+        self.assertEqual(final.get("instances"), 1, final)
 
     def test_video_export_uses_the_chosen_frame_rate(self):
         study = ROOT_UID + ".160"

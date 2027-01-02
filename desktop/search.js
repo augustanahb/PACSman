@@ -109,7 +109,9 @@ function storedMark(entry) {
   const there = onCachePc[entry.study]?.instances ?? 0;
   const count = Math.max(here, there);
   if (!count) return;
-  const total = Number(studyField(entry, "00201208")) || 0;
+  // The PACS also counts the reports that PACSman removes from its own copy.
+  const reports = (here >= there ? onThisPc : onCachePc)[entry.study].reports ?? 0;
+  const total = Math.max(0, (Number(studyField(entry, "00201208")) || 0) - reports);
   const place = here >= there ? "this PC" : "the cache PC";
   if (entry.stored) return { complete: true, text: `${count} images on ${place}. ${search.problem || search.running ? "Not checked with the PACS." : "The PACS did not list this study."}` };
   if (count < total) return { complete: false, text: `${count} of ${total} images on ${place}. The rest come from the PACS.` };
