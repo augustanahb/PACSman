@@ -17,6 +17,11 @@
   <p id="pacsman-status" role="status">Checking the link to PACSman…</p>
   <label class="switch"><input id="enabled" type="checkbox" disabled> Open View Image in PACSman</label>
   <label class="switch"><input id="automatic" type="checkbox" disabled> Open a study when its report opens</label>
+  <fieldset>
+    <legend>Show studies in</legend>
+    <label><input type="radio" name="target" value="app" disabled> The PACSman app</label>
+    <label><input type="radio" name="target" value="tab" disabled> A browser tab (needs Companion, turned on in PACSman's settings)</label>
+  </fieldset>
   <p>Shift-click View Image to open Synapse.</p>
   <script src="host.js"></script>
   <script src="popup.js"></script>

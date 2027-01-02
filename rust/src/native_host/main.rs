@@ -4,6 +4,7 @@
 
 #[path = "../accession.rs"]
 mod accession;
+mod browser;
 mod registration;
 
 use registration::Registration;
@@ -23,6 +24,9 @@ struct Request {
     /// The report was opened in the RIS, without a click on View Image.
     #[serde(default)]
     automatic: bool,
+    /// For `openInBrowser`: the browser has no tab with PACSman.
+    #[serde(default, rename = "newTab")]
+    new_tab: bool,
 }
 
 /// Reads one message: its length as 32 bits in native byte order, then that many bytes of JSON.
@@ -40,12 +44,14 @@ fn read_request(input: &mut impl Read) -> Option<Request> {
         return None;
     }
     let request: Request = serde_json::from_slice(&message).ok()?;
-    (request.action == "openStudy" && accession::is_valid(&request.accession)).then_some(request)
+    (["openStudy", "openInBrowser"].contains(&request.action.as_str()) && accession::is_valid(&request.accession)).then_some(request)
 }
 
-fn write_response(output: &mut impl Write, result: Result<(), &str>) -> io::Result<()> {
+/// A result can hold the address of a tab that the browser should open.
+fn write_response(output: &mut impl Write, result: &Result<Option<String>, &str>) -> io::Result<()> {
     let response = match result {
-        Ok(()) => json!({ "ok": true }),
+        Ok(None) => json!({ "ok": true }),
+        Ok(Some(url)) => json!({ "ok": true, "url": url }),
         Err(error) => json!({ "ok": false, "error": error }),
     }.to_string();
     output.write_all(&(response.len() as u32).to_ne_bytes())?;
@@ -80,11 +86,14 @@ fn serve(registration: &Registration, caller: Option<&str>) -> ExitCode {
     // Brave checks the caller too. This also covers a start by anything else.
     let result = if caller.is_some_and(|caller| registration.allows(caller)) {
         read_request(&mut io::stdin().lock()).ok_or("invalid_request")
-            .and_then(|request| open_study(&registration.folder, &request).map_err(|_| "launch_failed"))
+            .and_then(|request| match request.action.as_str() {
+                "openInBrowser" => browser::open(&request),
+                _ => open_study(&registration.folder, &request).map(|()| None).map_err(|_| "launch_failed"),
+            })
     } else {
         Err("forbidden")
     };
-    let sent = write_response(&mut io::stdout().lock(), result);
+    let sent = write_response(&mut io::stdout().lock(), &result);
     if result.is_ok() && sent.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
@@ -128,6 +137,7 @@ mod tests {
         assert_eq!(read(br#" { "accession": "a.b_c-9", "action": "openStudy" } "#).as_deref(), Some("a.b_c-9"));
         let longest = format!(r#"{{"action":"openStudy","accession":"{}"}}"#, "\\u0041".repeat(64));
         assert_eq!(read(longest.as_bytes()), Some("A".repeat(64)));
+        assert_eq!(read(br#"{"action":"openInBrowser","accession":"A","automatic":true,"newTab":true}"#).as_deref(), Some("A"));
         for (automatic, expected) in [("", false), (r#","automatic":false"#, false), (r#","automatic":true"#, true)] {
             let message = format!(r#"{{"action":"openStudy","accession":"A"{automatic}}}"#);
             let input = [&(message.len() as u32).to_ne_bytes(), message.as_bytes()].concat();
@@ -168,9 +178,10 @@ mod tests {
 
     #[test]
     fn writes_framed_responses() {
-        for (result, expected) in [(Ok(()), r#"{"ok":true}"#), (Err("forbidden"), r#"{"error":"forbidden","ok":false}"#)] {
+        for (result, expected) in [(Ok(None), r#"{"ok":true}"#),
+            (Ok(Some("http://127.0.0.1/".into())), r#"{"ok":true,"url":"http://127.0.0.1/"}"#), (Err("forbidden"), r#"{"error":"forbidden","ok":false}"#)] {
             let mut output = Vec::new();
-            write_response(&mut output, result).unwrap();
+            write_response(&mut output, &result).unwrap();
             assert_eq!(output[..4], (expected.len() as u32).to_ne_bytes());
             assert_eq!(&output[4..], expected.as_bytes());
         }

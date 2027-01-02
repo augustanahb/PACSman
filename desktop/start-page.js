@@ -195,9 +195,16 @@
     });
   }
 
-  // The Search page uses the viewer's own connection. Links from the RIS still go to the separate Search window.
+  // The Search page uses the viewer's own connection. In the app, links from the RIS go to the separate Search window.
+  // A browser tab has no such window, so the list finds those studies, also while it is out of sight.
+  const handoffs = window.pacsmanBrowserTab ? {} : { takeHandoff: async () => null, reportRisStatus: async () => {} };
+  window.addEventListener("pacsman-ris-search", () => {
+    if (!frame) createFrame(); // It takes the link once it has loaded.
+    else frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("pacs-ris-handoff"));
+  });
+  window.addEventListener("pacsman-ris-choose", () => { if (noStudy.hidden) show(true); });
   window.pacsmanStartPage = Object.freeze({
-    desktop: Object.freeze({ ...desktop, takeHandoff: async () => null, reportRisStatus: async () => {} }),
+    desktop: Object.freeze({ ...desktop, ...handoffs }),
     mayReplace,
     choose: kind => byId("choose-" + kind).click(),
     drag(type, dataTransfer) {

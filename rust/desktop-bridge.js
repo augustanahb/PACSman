@@ -61,8 +61,11 @@
     return zipStorage;
   }
 
+  // A browser tab has no windows, files or updates of its own. The viewer leaves out what is not here.
+  const appOnly = window.pacsmanBrowserTab ? ["saveSnapshot", "setDownloadLocation", "setCompanionFolder", "companionService",
+    "portableUpdate", "checkUpdate", "onOpenedFiles", "defaultApp", "risExtension"] : [];
   const windowLabel = window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? "";
-  window.pacsmanDesktop = Object.freeze({
+  const desktop = {
     diskBackedZip: typeof navigator.storage?.getDirectory === "function",
     prepareZipStorage,
     hardware: () => invoke("viewer_hardware"),
@@ -148,5 +151,7 @@
         .then(payload => { if (payload) receive(payload); })
         .catch(error => { document.querySelector("#image-status").textContent = String(error); });
     },
-  });
+  };
+  for (const name of appOnly) delete desktop[name];
+  window.pacsmanDesktop = Object.freeze(desktop);
 })();

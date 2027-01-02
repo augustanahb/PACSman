@@ -1,0 +1,416 @@
+"""PACSman in a browser tab, for studies that the RIS extension opens. The Companion service runs this as a second program.
+
+It serves the viewer and its studies to this computer only. A page gets in with a ticket that works once. Only the
+extension can ask for one, through PACSman's native messaging host, which reads the secret in Companion's data folder.
+No website can read that folder, and a page from another address gets no answer.
+"""
+from functools import partial
+from hmac import compare_digest
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+from queue import Empty, Queue
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+from threading import Lock, Thread
+import time
+from urllib.parse import parse_qs, urlsplit
+
+from companion_settings import SETTINGS_NAME, load_settings, write_json
+
+ACTION = "--browser-viewer"
+REQUEST = "browser-start"  # The native messaging host makes this file to have the viewer started.
+CONNECTION = "browser.json"  # Where the viewer answers, and the secret that it asks for.
+FOLDER = "Browser"
+# The browser keeps the viewer's preferences for one address, so the port should stay the same.
+PORT = 11115
+TICKET_SECONDS = 60
+# A page that reloads or sleeps for a moment keeps its studies.
+GONE_SECONDS = 120
+IDLE_SECONDS = 20 * 60
+USED_SECONDS = 30 * 60
+PING_SECONDS = 10
+ACCESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+PAGE = re.compile(r"[a-f0-9-]{36}")
+CACHE = re.compile(r"[a-f0-9]{16}")
+KINDS = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png",
+         ".svg": "image/svg+xml", ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8",
+         ".md": "text/plain; charset=utf-8", ".wasm": "application/wasm"}
+# The same rules as in the app. Workers that share memory need the last three.
+HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; worker-src 'self' blob:; "
+                               "connect-src 'self' blob: data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; "
+                               "object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+# What the viewer uses in a tab. Settings, downloads and exports stay in PACSman itself.
+READS = ("/api/settings", "/api/stored-studies", "/api/shared-cache/studies", "/api/download-jobs")
+CHANGES = ("/api/retrieve", "/api/retrieve/stop", "/api/downloads/newer")
+NO_LISTENER = "Studies from a PACS server that uses C-MOVE cannot be fetched for a browser tab. Open this study in the PACSman app."
+
+
+def assets():
+    """The viewer's files. They are made by rust/stage-viewer.mjs --browser."""
+    bundled = getattr(sys, "_MEIPASS", None)
+    return (Path(bundled) if bundled else Path(__file__).resolve().parent.parent / "build") / "browser-viewer"
+
+
+class Pages:
+    """The open tabs: what each should open next, and which studies each of them holds."""
+
+    def __init__(self, release):
+        self.release = release
+        self.lock = Lock()
+        self.tickets = {}
+        self.pages = {}
+        self.held = set()
+        self.last_seen = time.monotonic()
+
+    def open(self, study, new_tab):
+        """Hand a study to the tab that was used last, or return a ticket for a new tab."""
+        with self.lock:
+            connected = [page for page in self.pages.values() if page["connections"]]
+            if connected and not new_tab:
+                max(connected, key=lambda page: page["since"])["queue"].put(study)
+                return None
+            now = time.monotonic()
+            self.tickets = {ticket: entry for ticket, entry in self.tickets.items() if now - entry[0] < TICKET_SECONDS}
+            ticket = secrets.token_hex(16)
+            self.tickets[ticket] = now, study
+            self.last_seen = now
+            return ticket
+
+    def redeem(self, ticket):
+        with self.lock:
+            made, study = self.tickets.pop(ticket, (None, None))
+            return study if made is not None and time.monotonic() - made < TICKET_SECONDS else None
+
+    def page(self, name):
+        return self.pages.setdefault(name, {"queue": Queue(), "connections": 0, "since": 0, "left": time.monotonic(), "studies": set()})
+
+    def connect(self, name):
+        with self.lock:
+            page = self.page(name)
+            page["connections"] += 1
+            page["since"] = time.monotonic()
+            return page["queue"]
+
+    def disconnect(self, name):
+        with self.lock:
+            page = self.page(name)
+            page["connections"] -= 1
+            page["left"] = self.last_seen = time.monotonic()
+
+    def hold(self, name, studies):
+        with self.lock:
+            self.page(name)["studies"] = studies
+            self.held |= studies
+            self.clear()
+
+    def clear(self):
+        """Remove the temporary copies of studies that no tab holds anymore. The lock is taken."""
+        unused = self.held - set().union(*(page["studies"] for page in self.pages.values()))
+        self.held -= unused
+        for study, cache in unused:
+            self.release(study, cache)
+
+    def sweep(self):
+        """Forget tabs that were closed, and tell whether nothing has been open for a while."""
+        now = time.monotonic()
+        with self.lock:
+            self.pages = {name: page for name, page in self.pages.items()
+                          if page["connections"] or now - page["left"] < GONE_SECONDS}
+            self.clear()
+            return not self.pages and now - self.last_seen > IDLE_SECONDS
+
+
+def release_study(session, study, cache):
+    """Remove an opened study, and what is left of a transfer of it that failed."""
+    root = session / cache
+    shutil.rmtree(root / study, ignore_errors=True)
+    for marker in root.glob("*/incomplete-study"):
+        try:
+            unwanted = marker.read_text(encoding="utf-8") == study
+        except OSError:
+            continue
+        if unwanted:
+            shutil.rmtree(marker.parent, ignore_errors=True)
+
+
+def total_memory():
+    """The installed and the available memory, in bytes."""
+    if sys.platform == "win32":
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                        *((name, ctypes.c_ulonglong) for name in ("total", "available", "commit", "commit_available",
+                                                                  "virtual", "virtual_available", "extended"))]
+
+        status = Status(length=ctypes.sizeof(Status))
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            raise OSError("System memory information is unavailable.")
+        return status.total, status.available, status.commit_available
+    size = os.sysconf("SC_PAGE_SIZE")
+    return size * os.sysconf("SC_PHYS_PAGES"), size * os.sysconf("SC_AVPHYS_PAGES"), None
+
+
+def configure(gateway, data):
+    """Use the PACS server of Companion's settings."""
+    settings = load_settings(data)
+    servers = [gateway.clean_server(settings)] if settings["host"] else []
+    gateway.CONFIG = {
+        **gateway.CONFIG, "model": settings["model"], "servers": servers, "selected": servers[0]["id"] if servers else "",
+        "local": {"ae_title": gateway.ae_title(settings["local_ae"] or "PACSMAN", "Local AE"),
+                  "listener_port": settings["listener_port"]},
+        "shared_cache": None,
+    }
+
+
+def signature(path):
+    try:
+        details = path.stat()
+        return details.st_mtime_ns, details.st_size
+    except OSError:
+        return None
+
+
+def make_handler(gateway, data, pages, secret):
+    root = assets()
+    files = {"/" + path.relative_to(root).as_posix(): path for path in root.rglob("*") if path.suffix in KINDS}
+    files["/"] = files["/index.html"]
+    settings = [signature(data / SETTINGS_NAME)]
+    used = [0]
+
+    def note_use():
+        # The service installs its updates when the viewer has not been used for a while.
+        if time.monotonic() - used[0] > 60:
+            used[0] = time.monotonic()
+            os.utime(data / CONNECTION)
+
+    def follow_settings():
+        now = signature(data / SETTINGS_NAME)
+        if now != settings[0]:
+            configure(gateway, data)
+            settings[0] = now
+
+    class Handler(gateway.Handler):
+        def send_header(self, name, value):
+            if name != "Content-Security-Policy" or value == HEADERS[name]:  # Not the gateway's own.
+                super().send_header(name, value)
+
+        def end_headers(self):
+            for name, value in HEADERS.items():
+                self.send_header(name, value)
+            super(gateway.Handler, self).end_headers()
+
+        def do_OPTIONS(self):
+            self.send_error(403)
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if path in files and self.headers.get("Host") in self.hosts():
+                self.reply(200, KINDS[files[path].suffix], files[path].read_bytes())
+            else:
+                super().do_GET()
+
+        def do_POST(self):
+            if self.path == "/api/browser/open":
+                self.run_open()
+            elif self.path == "/api/browser/session":
+                self.run_session()
+            else:
+                self.run_route(self.post)
+
+        def hosts(self):
+            return f"127.0.0.1:{gateway.CONFIG['http_port']}",
+
+        def check(self, allowed):
+            self.close_connection = True
+            if self.headers.get("Host") not in self.hosts() or not allowed:
+                self.json(403, {"error": "forbidden"})
+                return False
+            return True
+
+        def run_open(self):
+            """From the native messaging host. A browser always names the page that a request comes from."""
+            given = self.headers.get("X-PACSman-Companion", "")
+            if not self.check("Origin" not in self.headers and compare_digest(given.encode(), secret.encode())):
+                return
+            try:
+                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1024)))
+                accession, automatic, new_tab = body["accession"], body["automatic"], body["newTab"]
+            except (ValueError, KeyError, TypeError):
+                accession = automatic = new_tab = None
+            if not isinstance(accession, str) or not ACCESSION.fullmatch(accession) or \
+                    not isinstance(automatic, bool) or not isinstance(new_tab, bool):
+                self.json(400, {"error": "invalid_request"})
+                return
+            follow_settings()
+            note_use()
+            self.json(200, {"ticket": pages.open({"accession": accession, "automatic": automatic}, new_tab)})
+
+        def run_session(self):
+            if not self.check(self.headers.get("Origin") == f"http://{self.hosts()[0]}"):
+                return
+            try:
+                study = pages.redeem(str(self.read_json(1024).get("ticket")))
+            except gateway.Problem:
+                study = None
+            if study:
+                self.json(200, {"token": gateway.SESSION_TOKEN, "study": study})
+            else:
+                self.json(403, {"error": "This tab was opened too late."})
+
+        def get(self):
+            url = urlsplit(self.path)
+            if url.path == "/api/browser/events":
+                self.events(parse_qs(url.query).get("page", [""])[0])
+                return
+            if url.path == "/api/browser/hardware":
+                total, available, commit = total_memory()
+                self.json(200, {"totalBytes": total, "availableBytes": available, "commitAvailableBytes": commit,
+                                "logicalCores": os.cpu_count() or 1, "adapters": []})
+                return
+            if url.path not in READS and not url.path.startswith("/dicomweb/"):
+                raise gateway.Problem(404, "Unknown endpoint.")
+            note_use()
+            super().get()
+
+        def post(self):
+            if self.path == "/api/browser/studies":
+                body = self.read_json(1024 * 1024)
+                name, studies = body.get("page"), body.get("studies")
+                if not isinstance(name, str) or not PAGE.fullmatch(name) or not isinstance(studies, list) or len(studies) > 3000:
+                    raise gateway.Problem(400, "Invalid request.")
+                held = set()
+                for entry in studies:
+                    if not isinstance(entry, dict) or not CACHE.fullmatch(str(entry.get("cache"))):
+                        raise gateway.Problem(400, "Invalid cached study.")
+                    held.add((gateway.uid(str(entry.get("study"))), entry["cache"]))
+                pages.hold(name, held)
+                self.json(200, {"ok": True})
+                return
+            if self.path not in CHANGES:
+                raise gateway.Problem(404, "Unknown endpoint.")
+            note_use()
+            super().post()
+
+        def events(self, name):
+            """Tell a tab what to open, for as long as it is there."""
+            if not PAGE.fullmatch(name):
+                raise gateway.Problem(400, "Invalid request.")
+            queue = pages.connect(name)
+            try:
+                self.stream_headers("application/x-ndjson")
+                while True:
+                    try:
+                        study = queue.get(timeout=PING_SECONDS)
+                    except Empty:
+                        study = None
+                    self.wfile.write(json.dumps({"study": study} if study else {}).encode() + b"\n")
+                    self.wfile.flush()
+            finally:
+                pages.disconnect(name)
+
+    return Handler
+
+
+def listen(handler):
+    for port in (PORT, 0):
+        try:
+            return Server(("127.0.0.1", port), handler)
+        except OSError:
+            if port == 0:
+                raise
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows this option would let two programs use the same port.
+    allow_reuse_address = os.name != "nt"
+
+
+def serve(data, service):
+    """Runs as its own program, because the gateway works with one set of settings at a time."""
+    folder = data / FOLDER
+    session = folder / "Session"
+    shutil.rmtree(session, ignore_errors=True)
+    session.mkdir(parents=True, exist_ok=True)
+    os.environ.pop("PACSMAN_COMPANION", None)
+    os.environ.update(PACSMAN_DATA=str(folder), LOCALAPPDATA=str(data.parent.parent),
+                      PACSMAN_GATEWAY_TOKEN=secrets.token_hex(32), PACSMAN_SESSION_CACHE=str(session))
+    import gateway
+
+    gateway.COMPANION_DEFAULT = data / "Studies"
+    gateway.CACHE_BASE = gateway.LEGACY_CACHE_BASE = folder / "Studies"
+    gateway.LISTENER.update(state="off", message=NO_LISTENER)
+    configure(gateway, data)
+    pages = Pages(partial(release_study, session))
+    secret = secrets.token_hex(32)
+    # The handler needs the port, and the port is only known once the server listens.
+    with listen(make_handler(gateway, data, pages, secret)) as server:
+        gateway.CONFIG["http_port"] = server.server_port
+        write_json(data / CONNECTION, {"port": server.server_port, "secret": secret})
+        Thread(target=server.serve_forever, daemon=True).start()
+        Thread(target=wait_for, args=(service,), daemon=True).start()
+        while not pages.sweep():
+            time.sleep(5)
+    (data / CONNECTION).unlink(missing_ok=True)
+    shutil.rmtree(session, ignore_errors=True)
+
+
+def wait_for(service):
+    """End this program when the service that started it is gone."""
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        if process := kernel.OpenProcess(0x00100000, False, service):  # SYNCHRONIZE
+            kernel.WaitForSingleObject(ctypes.c_void_p(process), 0xFFFFFFFF)
+    else:
+        while os.getppid() == service:
+            time.sleep(1)
+    os._exit(0)
+
+
+class Viewer:
+    """The service's side: starts the viewer when it is asked for."""
+
+    def __init__(self, data):
+        self.data = data
+        self.process = None
+
+    def running(self):
+        return self.process is not None and self.process.poll() is None
+
+    def start(self):
+        if self.running():
+            return
+        (self.data / CONNECTION).unlink(missing_ok=True)
+        program = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, str(Path(__file__).with_name("companion.py"))]
+        self.process = subprocess.Popen(
+            [*program, ACTION, str(self.data), str(os.getpid())],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def in_use(self):
+        try:
+            return self.running() and time.time() - (self.data / CONNECTION).stat().st_mtime < USED_SECONDS
+        except OSError:
+            return False
+
+    def stop(self):
+        if self.running():
+            self.process.kill()
+            self.process.wait()
+            shutil.rmtree(self.data / FOLDER / "Session", ignore_errors=True)
+        (self.data / CONNECTION).unlink(missing_ok=True)

@@ -104,13 +104,22 @@ The extension runs only on that address, and the address stays in the browser. P
 
 A report opens its study by itself once it has been on screen for about a second. Rows in the worklist don't. Refreshing the page, or showing the same report in another tab, does not open the study again. **View Image** always does. If the study in PACSman has measurements, it stays, and PACSman offers to open the one from the report. Click the extension's icon to turn this off.
 
+#### In a browser tab
+
+Choose **A browser tab** after clicking the extension's icon to see the studies in the browser instead of the app. This needs Companion on the same PC (**Settings > Companion**). The first study starts the viewer, and later ones replace it in the same tab. They come from what Companion stored on this PC, or otherwise from Companion's PACS server.
+
+Companion answers only on `127.0.0.1`, normally on port 11115, so nothing leaves the PC and no outside website is involved. The extension asks through PACSman's native messaging host, which reads a secret that only your Windows account and Companion can open. It gets a ticket that works once, within a minute. Requests from other websites are refused. The viewer stops when no tab has been open for 20 minutes.
+
+Downloads, exports, references and PACS settings are only in the app. A PACS server that uses C-MOVE cannot send images to a browser tab, so there only studies that Companion already stored open.
+
 The installer also includes `pacsman-native-host.exe`, a native messaging host for this extension. The browser starts it for a single message. It starts PACSman with the same link as above, replies and exits.
 
 - Host name: `io.github.augustanahb.pacsman`
 - Request: `{"action":"openStudy","accession":"TEST123"}`, up to 1,024 bytes
 - Optional: `"automatic":true` for a report that was opened without a click on **View Image**
+- In a browser tab: `{"action":"openInBrowser","accession":"TEST123","newTab":true}`. The answer then has the `url` for a new tab. With `"newTab":false`, an open tab shows the study and there may be no `url`.
 - Success: `{"ok":true}`. PACSman was started or told about the study. PACSman itself shows progress and problems.
-- Failure: `{"ok":false,"error":"..."}` with `invalid_request`, `forbidden` or `launch_failed`
+- Failure: `{"ok":false,"error":"..."}` with `invalid_request`, `forbidden`, `launch_failed`, `companion_off` or `companion_failed`
 
 Installing or updating PACSman registers the extension's ID, `eomcogdfmoaikgjeppegalifcdaipcdc`. The public `key` in its manifest gives it that ID in every folder.
 

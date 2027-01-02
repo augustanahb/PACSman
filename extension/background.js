@@ -2,6 +2,7 @@
 
 importScripts("host.js");
 
+const { host_permissions: manifestOrigins } = chrome.runtime.getManifest();
 const risPattern = address => {
   const { protocol, hostname } = new URL(address);
   return `${protocol}//${hostname}/*`;
@@ -12,7 +13,7 @@ async function connectRis() {
   const { address } = await chrome.storage.local.get("address");
   const pattern = address && risPattern(address);
   const { origins = [] } = await chrome.permissions.getAll();
-  const unused = origins.filter(origin => origin !== pattern);
+  const unused = origins.filter(origin => origin !== pattern && !manifestOrigins.includes(origin));
   if (unused.length) await chrome.permissions.remove({ origins: unused });
   if ((await chrome.scripting.getRegisteredContentScripts()).length) await chrome.scripting.unregisterContentScripts();
   if (!pattern || !origins.includes(pattern)) return;
@@ -56,7 +57,26 @@ const noteStudy = (tab, accession) => noting = noting.catch(() => {}).then(() =>
 
 async function openStudy(tab, accession, automatic) {
   const isNew = await noteStudy(tab, accession);
-  return automatic && !isNew ? { ok: true } : askPacsman(accession, automatic);
+  if (automatic && !isNew) return { ok: true };
+  const { target } = await chrome.storage.local.get({ target: "app" });
+  return target === "tab" ? openInTab(accession, automatic) : askPacsman(accession, automatic);
+}
+
+// One tab shows the studies, like the app's window. Companion gives the address, which works once.
+async function openInTab(accession, automatic) {
+  const { viewer } = await chrome.storage.session.get("viewer");
+  const tab = viewer && await chrome.tabs.get(viewer).catch(() => null);
+  const open = /^http:\/\/127\.0\.0\.1:\d+\//.test(tab?.url);
+  const reply = await askPacsman(accession, automatic, !open);
+  if (!reply.ok) return reply;
+  let shown = tab;
+  if (reply.url) {
+    if (!/^http:\/\/127\.0\.0\.1:\d+\/#[a-f0-9]{32}$/.test(reply.url)) return { ok: false, message: hostMessages.no_reply };
+    shown = await chrome.tabs.create({ url: reply.url });
+    await chrome.storage.session.set({ viewer: shown.id });
+  } else await chrome.tabs.update(tab.id, { active: true });
+  await chrome.windows.update(shown.windowId, { focused: true });
+  return { ok: true };
 }
 
 // Only the content script on the RIS page sends messages.
