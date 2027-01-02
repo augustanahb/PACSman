@@ -65,6 +65,12 @@ def ct(study, number):
     return ds
 
 
+def report(study, number=1):
+    ds = instance(study, 8, number, sop.XRayRadiationDoseSRStorage)
+    ds.StudyDate = date.today().strftime("%Y%m%d")
+    return ds
+
+
 def find(event):
     request = event.identifier
     wanted = request.get("StudyInstanceUID")
@@ -84,12 +90,14 @@ def find(event):
             row.QueryRetrieveLevel, row.StudyInstanceUID, row.SeriesInstanceUID = "SERIES", wanted, wanted + ".9"
             row.SeriesNumber, row.NumberOfSeriesRelatedInstances = 9, COUNTED_ONLY[wanted]
             yield 0xFF00, row
-        row = Dataset()
-        row.QueryRetrieveLevel, row.StudyInstanceUID, row.SeriesInstanceUID = "SERIES", wanted, images[0].SeriesInstanceUID
-        row.SeriesNumber = 1
-        if wanted not in NO_COUNTS:
-            row.NumberOfSeriesRelatedInstances = len(images)
-        yield 0xFF00, row
+        series = [ds.SeriesInstanceUID for ds in images]
+        for uid in dict.fromkeys(series):
+            row = Dataset()
+            row.QueryRetrieveLevel, row.StudyInstanceUID, row.SeriesInstanceUID = "SERIES", wanted, uid
+            row.SeriesNumber = 1
+            if wanted not in NO_COUNTS:
+                row.NumberOfSeriesRelatedInstances = series.count(uid)
+            yield 0xFF00, row
         return
     if wanted in NO_INVENTORY:
         yield 0xA900, None
@@ -101,6 +109,8 @@ def find(event):
             yield 0xFF00, row
         return
     for image in images:
+        if image.SeriesInstanceUID != request.SeriesInstanceUID:
+            continue
         row = Dataset()
         row.QueryRetrieveLevel, row.SOPInstanceUID, row.InstanceNumber = "IMAGE", image.SOPInstanceUID, image.InstanceNumber
         yield 0xFF00, row
@@ -210,7 +220,8 @@ class SharedCacheTests(unittest.TestCase):
         for context in (sop.StudyRootQueryRetrieveInformationModelFind, sop.StudyRootQueryRetrieveInformationModelGet,
                         sop.StudyRootQueryRetrieveInformationModelMove):
             pacs.add_supported_context(context)
-        pacs.add_supported_context(sop.CTImageStorage, ExplicitVRLittleEndian, scu_role=False, scp_role=True)
+        for storage in (sop.CTImageStorage, sop.XRayRadiationDoseSRStorage):
+            pacs.add_supported_context(storage, ExplicitVRLittleEndian, scu_role=False, scp_role=True)
         cls.pacs_port, cls.share_port = free_port(), free_port()
         MOVE_PORT.append(free_port())
         cls.pacs = pacs.start_server(("127.0.0.1", cls.pacs_port), block=False, evt_handlers=[
@@ -612,6 +623,83 @@ class SharedCacheTests(unittest.TestCase):
                 self.check_pixels(study, final["cache"])
                 self.check_index(study, final["cache"])
                 study += "0"
+
+    def test_reports_are_removed_and_not_asked_for_again(self):
+        study = f"{ROOT_UID}.910"
+        SENT.clear()
+        STUDIES[study] = [*(ct(study, n) for n in range(1, 21)), report(study)]
+        self.sync()
+        stored = self.share.directory(study)
+        self.assertEqual((gateway.count_objects(stored), gateway.fetched_count(stored), len(SENT)), (20, 21, 21))
+        # Companion does not get the study again, and neither does a PC that copies it.
+        SENT.clear()
+        self.sync()
+        final, _ = self.open(study)
+        self.assertEqual((final.get("instances"), SENT), (20, []), final)
+        self.check_index_without_reports(study, final["cache"])
+        entries = {"entries": [{"study": study, "cache": final["cache"]}]}
+        self.assertEqual(json.loads(self.call("/api/downloads/newer", entries)), [])
+        # Only new images come from the PACS. A new report is fetched once and removed as well.
+        for listed in (True, False):
+            with self.subTest(listed=listed):
+                count = len(STUDIES[study])
+                (NO_INVENTORY.discard if listed else NO_INVENTORY.add)(study)
+                STUDIES[study] += [ct(study, count), report(study, count)]
+                SENT.clear()
+                self.assertEqual(json.loads(self.call("/api/downloads/newer", entries))[0]["images"], 2)
+                final = self.update(study)
+                images = [ds for ds in STUDIES[study] if ds.Modality == "CT"]
+                self.assertEqual(final.get("instances"), len(images), final)
+                if listed:
+                    self.assertEqual(sorted(SENT), sorted(str(ds.SOPInstanceUID) for ds in STUDIES[study][-2:]))
+                self.check_index_without_reports(study, final["cache"])
+                self.assertEqual(json.loads(self.call("/api/downloads/newer", entries)), [])
+        # A report that the PACS deleted does not hide a new image.
+        NO_INVENTORY.clear()
+        STUDIES[study] = [ds for ds in images] + [ct(study, 90 + n) for n in range(4)]
+        self.assertEqual(self.update(study).get("instances"), len(images) + 4)
+        STUDIES[study].append(ct(study, 95))
+        self.assertEqual(json.loads(self.call("/api/downloads/newer", entries))[0]["images"], 1)
+
+    def check_index_without_reports(self, study, cache):
+        listed = json.loads(self.call(f"/dicomweb/cache/{cache}/studies/{study}/metadata?viewer=1"))
+        self.assertEqual(sorted(item["00080018"]["Value"][0] for item in listed),
+                         sorted(str(ds.SOPInstanceUID) for ds in STUDIES[study] if ds.Modality == "CT"))
+
+    def test_the_list_counts_removed_reports_as_stored(self):
+        study = f"{ROOT_UID}.911"
+        STUDIES[study] = [*(ct(study, n) for n in range(1, 6)), report(study)]
+        self.sync()
+        self.call("/api/retrieve", {"server": "demo", "studies": [{"study": study, "patient": "DEMO"}]})
+        stored = json.loads(self.call("/api/stored-studies"))[study]
+        self.share.listed = None  # The cache PC lists its studies anew only every few seconds.
+        [shared] = [item for item in json.loads(self.call("/api/shared-cache/studies"))["studies"] if item["study"] == study]
+        for item in (stored, shared):
+            self.assertEqual((item["instances"], item["reports"], item["modalities"]), (5, 1, ["CT"]))
+
+    def test_downloading_an_older_copy_removes_its_reports(self):
+        study = f"{ROOT_UID}.912"
+        STUDIES[study] = [*(ct(study, n) for n in range(1, 6)), report(study)]
+        with mock.patch.object(gateway, "remove_reports"):
+            self.sync()  # Stored by an earlier Companion.
+        source = self.share.directory(study)
+        gateway.viewer_metadata(source)
+        self.assertEqual(gateway.count_objects(source), 6)
+        # Once from the cache PC, and once from a Companion on this PC.
+        final, _ = self.open(study)
+        self.assertEqual(final.get("instances"), 5, final)
+        shutil.rmtree(next((self.folder / "session").glob("*/" + study)))
+        stored = self.folder / "data" / "Companion" / "Studies" / "DEMO" / "SR"
+        shutil.copytree(source, stored)
+        self.addCleanup(shutil.rmtree, stored)
+        self.call("/api/download-jobs", {"server": "demo", "studies": [{"study": study, "patient": "DEMO"}]})
+        for _ in range(100):
+            job = next(job for job in json.loads(self.call("/api/download-jobs")) if job["study"] == study)
+            if job["state"] in ("finished", "failed"):
+                break
+            time.sleep(.1)
+        self.assertEqual((job["state"], job["completed"]), ("finished", 5), job)
+        self.check_index_without_reports(study, job["cache"])
 
     def test_background_download_uses_the_cache_pc(self):
         study = self.cache_study(9)

@@ -117,7 +117,7 @@ def choose_folder(gateway, settings, selection):
 # ---------------------------------------------------------- the settings screen in PACSman
 
 IDENTITY = "share.pem"
-# What the settings screen may change. The rest comes from the PACS connection that PACSman already has.
+# What the settings screen may change. The rest comes from the server settings that PACSman already has.
 FIELDS = {"storage", "interval", "speed", "local_ae", "listener_port", "share", "share_port"}
 stopped_at = None
 
@@ -253,7 +253,7 @@ def change(gateway, body):
         raise gateway.Problem(400, "Invalid Companion settings.")
     settings = load(gateway)
     if not settings["host"] and "server" not in body and "folder" not in body:
-        raise gateway.Problem(400, "Add your PACS server under PACS connection first.")
+        raise gateway.Problem(400, "Add your PACS under Settings > Server first.")
     try:
         # An older Companion with a tray icon could turn this off.
         updated = {**settings, "auto_update": True, **{key: body[key] for key in FIELDS & body.keys()}}

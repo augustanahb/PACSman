@@ -101,13 +101,17 @@ let storedRun = 0;
 // `waiting` holds the list back while the PACS is still being asked.
 let search = { found: [], server: "" };
 const SEARCH_LIMIT = 200;
+const COUNT_SHOWN = 3000; // Milliseconds.
+let countTimer;
 
 function storedMark(entry) {
   const here = onThisPc[entry.study]?.instances ?? 0;
   const there = onCachePc[entry.study]?.instances ?? 0;
   const count = Math.max(here, there);
   if (!count) return;
-  const total = Number(studyField(entry, "00201208")) || 0;
+  // The PACS also counts the reports that PACSman removes from its own copy.
+  const reports = (here >= there ? onThisPc : onCachePc)[entry.study].reports ?? 0;
+  const total = Math.max(0, (Number(studyField(entry, "00201208")) || 0) - reports);
   const place = here >= there ? "this PC" : "the cache PC";
   if (entry.stored) return { complete: true, text: `${count} images on ${place}. ${search.problem || search.running ? "Not checked with the PACS." : "The PACS did not list this study."}` };
   if (count < total) return { complete: false, text: `${count} of ${total} images on ${place}. The rest come from the PACS.` };
@@ -176,8 +180,9 @@ function keepPlace(change) {
 }
 
 function showCount() {
+  paintListState();
   if (!search.matches) return;
-  const count = studies.tBodies[0].rows.length;
+  const count = searchResults.count();
   if (!search.running || search.listed) {
     showNote(search.narrowing && !count ? "searching" : search.total || search.problem ? "" : "empty");
   }
@@ -193,7 +198,11 @@ function showCount() {
     ? `${count} of ${search.total} studies match the filters${cut && "." + cut}`
     : cut ? `${search.total} studies.${cut}` : `${search.total} ${kind} ${search.total === 1 ? "study" : "studies"}`;
   // A transfer reports in the same place, so only a changed count is written there.
-  if (search.count !== text) status.textContent = search.count = text;
+  if (search.count === text) return;
+  status.textContent = search.count = text;
+  // The list speaks for itself after a moment, unless it is empty.
+  clearTimeout(countTimer);
+  if (count && !search.narrowing) countTimer = setTimeout(() => { if (status.textContent === text) status.textContent = ""; }, COUNT_SHOWN);
 }
 
 // Whether a stored study is one that the PACS would list for this search.
@@ -212,20 +221,122 @@ function storedMatch(query) {
   };
 }
 
+// Which patients have studies on other dates. The PACS can only be asked about one patient at a time, so it is asked
+// one question after another, for the rows on screen, and the answers are kept for a while.
+const patientStudies = new Map(); // By server and patient ID: when it was asked, and the studies.
+const PATIENT_ASK_AGAIN = 60 * 60000; // Milliseconds.
+const PATIENT_RETRY = 60000;
+const patientKey = ({ server, patient }) => JSON.stringify([server || "", String(patient ?? "")]);
+let patientsPaused = 0; // After a failure, no patient is asked about until this time.
+let askingPatients = false;
+
+// The patient's studies on other dates than these, with at least one of their modalities.
+function otherDates(entries) {
+  const known = patientStudies.get(patientKey(entries[0]))?.studies;
+  const date = studyDate(entries[0]);
+  const modalities = [...new Set(entries.flatMap(imageModalities))];
+  if (!known || !date || !modalities.length) return;
+  return { modalities, studies: known.filter(study => studyDate(study) && studyDate(study) !== date &&
+    imageModalities(study).some(modality => modalities.includes(modality))) };
+}
+
+async function askPatients() {
+  if (askingPatients) return;
+  askingPatients = true;
+  try {
+    while (!document.hidden && !window.frameElement?.inert && !searching && !search.running && !search.narrowing &&
+           performance.now() >= patientsPaused) {
+      // The rows can change or move while the PACS answers, so the next patient is chosen each time.
+      const next = searchResults.onScreen().map(([entry]) => entry).find(entry => {
+        const id = String(entry.patient ?? "");
+        const asked = patientStudies.get(patientKey(entry))?.asked;
+        return id && id.length <= 64 && !/[*?\\]/.test(id) && (asked === undefined || performance.now() - asked > PATIENT_ASK_AGAIN);
+      });
+      if (!next) return;
+      const id = String(next.patient);
+      const query = new URLSearchParams({ PatientID: id, limit: SEARCH_LIMIT });
+      if (next.server) query.set("server", next.server);
+      try {
+        const found = await json("/dicomweb/studies?" + query);
+        patientStudies.set(patientKey(next), { asked: performance.now(), studies: found
+          .filter(study => String(studyField(study, "00100020")) === id && String(studyField(study, "00201208")) !== "0")
+          .sort((a, b) => studyDateTime(a) < studyDateTime(b) ? 1 : -1) });
+        searchResults.paintOthers();
+      } catch (error) {
+        console.warn(error);
+        patientsPaused = performance.now() + PATIENT_RETRY;
+      }
+    }
+  } finally { askingPatients = false; }
+}
+if (startPage) setInterval(askPatients, 700);
+
 const searchResults = createStudyTable(studies, studyColumns(), {
   sortable: true,
+  reorderColumns: true,
+  columnsKey: "patient-list-columns",
+  visits: true,
+  others: otherDates,
   filters: Boolean(startPage),
   defaultSort: { id: "date", direction: -1 },
   openSelection: true,
   mark: storedMark,
+  onSelection: paintToolbar,
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {
     const selected = searchResults.selection();
     byId("search-study-menu").querySelector('[data-action="patient"]').disabled =
-      selected.length !== 1 || !selected[0].patient;
+      !selected[0]?.patient || selected.some(({ patient }) => patient !== selected[0].patient);
     searchStudyMenu.show(event, row);
   },
 });
+
+// The toolbar above the list, in the viewer window only.
+function paintToolbar(selected) {
+  for (const id of ["open-study", "open-more", "download-study", "export-study"]) byId(id).disabled = !selected.length;
+  // The studies of one visit share their patient, so it can be copied from all of them together.
+  byId("copy-study").disabled = !selected.length || selected.some(study => study !== selected[0] && !(studyVisit(study) && studyVisit(study) === studyVisit(selected[0])));
+}
+// Clear filters is there while a box is in use. The time is that of the PACS answer that is listed.
+function paintListState() {
+  byId("clear-filters").hidden = !listFilters.some(input => input.value.trim());
+  const time = (search.extra ?? search).answered?.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  byId("list-updated").textContent = time ? "Updated " + time : "";
+  byId("refresh-list").classList.toggle("is-running", Boolean(search.running || search.narrowing));
+}
+byId("open-study").onclick = () => retrieveSelected("open");
+byId("download-study").onclick = () => retrieveSelected("download");
+byId("export-study").onclick = () => chooseExport(searchResults.selection());
+byId("refresh-list").onclick = refreshSearch;
+byId("clear-filters").onclick = () => {
+  for (const input of listFilters) input.value = "";
+  listFilters[0].dispatchEvent(new Event("input")); // Lists the rows again and drops the search for the boxes.
+  byId("refresh-list").focus(); // The button that was pressed is gone.
+};
+connectMenuButton(byId("open-more"), connectStudyMenu(byId("open-menu"), action => retrieveSelected(action)));
+
+const copyMenu = byId("copy-menu");
+const copyText = byId("copy-study").querySelector("span");
+let copyTimer;
+function copyValue(id) {
+  const [, , read] = studyColumns().find(([column]) => column === id);
+  return [...new Set(searchResults.selection().map(study => String(read(study)).trim()).filter(Boolean))].join(", ");
+}
+byId("copy-study").addEventListener("click", () => {
+  for (const button of copyMenu.children) {
+    const value = copyValue(button.dataset.action);
+    button.lastElementChild.textContent = value || "—";
+    button.disabled = !value;
+  }
+});
+connectMenuButton(byId("copy-study"), connectStudyMenu(copyMenu, async id => {
+  clearTimeout(copyTimer);
+  try {
+    await navigator.clipboard.writeText(copyValue(id));
+    copyText.textContent = "Copied";
+    copyTimer = setTimeout(() => { copyText.textContent = "Copy"; }, 1400);
+  } catch { status.textContent = "Could not copy. Try again."; }
+}));
 
 // The boxes under the column names narrow the listed studies at once. Then the PACS is searched for the same text.
 const listFilters = [...studies.querySelectorAll(".study-filters input")];
@@ -337,7 +448,7 @@ async function searchFilters(query, run) {
     // What an earlier search found stays until the boxes are empty. The list still shows only what the boxes match, and
     // a PACS that does not understand the longer text then takes nothing away.
     for (const entry of current.extra?.found ?? []) if (!found.has(entry.study)) found.set(entry.study, entry);
-    current.extra = { cut, found: [...found.values()] };
+    current.extra = { cut, found: [...found.values()], answered: new Date() };
   }
   if (problem) filterKey = ""; // Typing on tries again.
   current.filterProblem = problem;
@@ -713,11 +824,18 @@ async function queueManagedDownload(selected) {
 
 async function retrieveSelected(action, selected = searchResults.selection(), exportOptions = {}, requested = Date.now()) {
   if (!selected.length) return;
+  const name = selected.length > 1 ? selected.length + " studies"
+    : [patientName(selected[0]), String(studyField(selected[0], "00081030")).trim() || "DICOM study"].filter(Boolean).join(" · ");
   if (action === "open") {
-    browsed(requested); // An earlier study that is still on its way does not open anymore.
     const same = task => task.action === "open" && task.selected.length === selected.length &&
       task.selected.every((entry, index) => entry.study === selected[index].study && entry.server === selected[index].server);
-    const task = [...retrievals, ...queuedTransfers].find(task => same(task) && !task.stopped);
+    const findTask = () => [...retrievals, ...queuedTransfers].find(task => same(task) && !task.stopped);
+    if (startPage && !findTask()) {
+      if (!await startPage.mayReplace(selected.map(({ study }) => study), name.replace(", ", " "))) return;
+      requested = Date.now();
+    }
+    browsed(requested); // An earlier study that is still on its way does not open anymore.
+    const task = findTask();
     if (task) {
       task.requested = Math.max(task.requested, requested);
       if (task.preview) {
@@ -740,8 +858,6 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
   const task = { action, selected: [...selected], requested };
   const searchAtStart = searchRun;
   retrievals.push(task);
-  const name = selected.length > 1 ? selected.length + " studies"
-    : [patientName(selected[0]), String(studyField(selected[0], "00081030")).trim() || "DICOM study"].filter(Boolean).join(" · ");
   const ris = action === "open" && risHandoff?.study === selected[0] ? risHandoff : undefined;
   showRisMessage(ris ? `Opening the study with accession number ${ris.accession}…` : "");
   const progressive = window.pacsmanDesktop?.progressivePacs && ["open", "add", "new"].includes(action);
@@ -862,7 +978,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     const ready = selected.map(entry => results.get(entry)).filter(Boolean);
     const completed = ready.length;
     if (completed && action === "export") {
-      const exported = await window.pacsmanDesktop.exportStudies(ready, exportOptions.zip, exportOptions.format);
+      const exported = await window.pacsmanDesktop.exportStudies(ready, exportOptions.zip, exportOptions.format, exportOptions.fps);
       status.textContent = exported
         ? exportStatus(exported, exportOptions.format) + (lastError ? " " + lastError : "")
         : "Export canceled.";

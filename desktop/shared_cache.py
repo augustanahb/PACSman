@@ -228,17 +228,21 @@ class SharedCache:
     def files(self, connection, study):
         """List the study's files in viewing order, as (series folder, file name).
 
-        Also return how many objects Companion's copy accounts for, with those the PACS counted but did not send.
+        Also return how many objects Companion's copy accounts for, with those the PACS counted but did not send,
+        and the reports that Companion removed.
         """
         listing = self.read_json(connection, f"/v1/studies/{study}")
         if listing is None:
-            return [], 0
+            return [], 0, []
         matches = [STORED_FILE.fullmatch(name) if isinstance(name, str) else None
                    for name in (listing.get("files") if isinstance(listing, dict) else None) or [None]]
         if None in matches:
             raise SharedCacheError("The cache PC sent an unexpected answer.")
-        accounted = listing.get("accounted")
-        return [match.groups() for match in matches], accounted if isinstance(accounted, int) else 0
+        accounted, reports = listing.get("accounted"), listing.get("reports")
+        reports = [STORED_FILE.fullmatch(name) for name in (reports if isinstance(reports, list) else [])
+                   if isinstance(name, str)]
+        return ([match.groups() for match in matches], accounted if isinstance(accounted, int) else 0,
+                [match.groups() for match in reports if match])
 
     def index(self, connection, study):
         """Return the header of each image, or nothing if that Companion is too old to send them."""

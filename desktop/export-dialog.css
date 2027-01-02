@@ -14,6 +14,8 @@
 .export-dialog fieldset { display: flex; gap: .85rem; border: 1px solid var(--line); border-radius: 14px; padding: .7rem .9rem; }
 .export-dialog label { display: inline-flex; align-items: center; gap: .3rem; }
 .export-dialog label input { margin: 0; width: auto; min-height: 0; accent-color: var(--accent); }
+.export-dialog .export-fps { display: flex; justify-content: space-between; margin-top: .85rem; }
+.export-dialog .export-fps[hidden] { display: none; }
 .export-dialog .export-zip { margin-top: .85rem; }
 .export-actions { display: flex; justify-content: flex-end; gap: .4rem; margin-top: 1rem; }
 .export-actions button {

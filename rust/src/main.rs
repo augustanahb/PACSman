@@ -161,6 +161,8 @@ fn viewer(app: &AppHandle, label: &str, visible: bool) -> tauri::Result<WebviewW
         .min_inner_size(500.0, 350.0)
         .initialization_script("window.pacsmanWindowsTitlebar = true;");
     let window = builder
+        // The page names the study on screen.
+        .on_document_title_changed(|window, title| { let _ = window.set_title(&title); })
         .title(concat!("PACSman - DICOM Viewer ", env!("CARGO_PKG_VERSION")))
         .inner_size(1440.0, 900.0)
         .visible(visible && label != "viewer-1")
@@ -556,7 +558,7 @@ async fn save_snapshot(window: WebviewWindow, request: tauri::ipc::Request<'_>) 
 }
 
 #[tauri::command]
-async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool, format: String) -> Result<Option<Value>, String> {
+async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool, format: String, fps: u32) -> Result<Option<Value>, String> {
     if !viewer_label(window.label()) {
         owner_label(&window)?;
     }
@@ -572,7 +574,7 @@ async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>,
             .header("Origin", connection.origin.as_str())
             .header("X-PACSman-Session", connection.token.as_str())
             .header("X-PACSman-Export", export_token)
-            .json(&json!({ "entries": entries, "zip": zip, "folder": folder, "format": format }))
+            .json(&json!({ "entries": entries, "zip": zip, "folder": folder, "format": format, "fps": fps }))
             .send().map_err(message)?;
         let status = response.status();
         let data: Value = response.json().map_err(message)?;
@@ -591,7 +593,7 @@ async fn pacs_check_update(window: WebviewWindow) -> Result<Option<Value>, Strin
     return tauri::async_runtime::spawn_blocking(|| {
         let version = updates::available_version()?;
         let installed = updates::installed(&std::env::current_exe().map_err(message)?);
-        // Only an installed copy gets its updates in the background.
+        // Only an installed copy downloads its updates in the background. Installing always waits for Relaunch.
         Ok(version.map(|version| json!({ "version": version, "automatic": installed })))
     }).await.map_err(message)?;
     #[cfg(not(windows))]
@@ -662,7 +664,7 @@ async fn pacs_relaunch_update(window: WebviewWindow, app: AppHandle) -> Result<(
 
 fn main() {
     #[cfg(windows)]
-    if updates::run_helper() || updates::open_after_install() {
+    if updates::run_helper() {
         return;
     }
     tauri::Builder::default()
@@ -730,10 +732,6 @@ fn main() {
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
                 app.state::<GatewayState>().stop();
-                #[cfg(windows)]
-                if let Ok(folder) = updates_folder(app) {
-                    updates::install_after_close(&folder);
-                }
             }
         });
 }

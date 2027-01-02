@@ -410,7 +410,7 @@ def use_shared_cache():
 
 
 SHARED_STUDY_FIELDS = ("00080020", "00080030", "00080050", "00081030", "00100010", "00100020", "00100030", "00100040",
-                       "instances", "size", "modalities")
+                       "instances", "size", "modalities", "reports")
 
 
 def shared_studies(retry=False):
@@ -1444,7 +1444,7 @@ def reuse_stored_images(study, stage, receipt):
               if study_key(directory)[0] == study]
     if SESSION_CACHE is not None:
         copies += [directory for directory in SESSION_CACHE.glob("*/" + study) if directory.is_dir()]
-    reused = set()
+    reused, reports = set(), read_reports(stage)
     for directory in sorted(map(extended_io_path, copies), key=count_objects, reverse=True):
         headers = {}
         try:
@@ -1455,6 +1455,7 @@ def reuse_stored_images(study, stage, receipt):
                         key, json.dumps(item, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
         except (OSError, InvalidDicomError, ValueError, KeyError, IndexError, TypeError, AttributeError, Problem):
             continue  # A damaged copy is replaced as a whole.
+        reports |= read_reports(directory)
         for (series, name), (key, header) in headers.items():
             target = stage / series / name
             if target.is_file():
@@ -1471,6 +1472,7 @@ def reuse_stored_images(study, stage, receipt):
                     receipt.image_index[key] = header
                 if receipt.received_instances is not None:
                     receipt.received_instances.add(name.removesuffix(".dcm"))
+    write_reports(stage, reports)
     return reused
 
 
@@ -1487,6 +1489,72 @@ def drop_images(stage, receipt, files):
             receipt.received_instances.difference_update(name.removesuffix(".dcm") for _, name in files)
 
 
+REPORTS_NAME = "removed-reports-v1.json"
+REPORT_CLASSES = "1.2.840.10008.5.1.4.1.1.88."
+
+
+def read_reports(directory):
+    """The structured reports that were removed from this copy, as (series folder, file name)."""
+    try:
+        return {(str(series), str(name)) for series, name in
+                json.loads(extended_io_path(directory / REPORTS_NAME).read_bytes())}
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def write_reports(directory, reports):
+    """Remember removed reports, so that a copy without them is not taken for an incomplete one."""
+    path = extended_io_path(directory / REPORTS_NAME)
+    if reports:
+        path.write_text(json.dumps(sorted(reports)), encoding="ascii")
+    else:
+        path.unlink(missing_ok=True)
+
+
+def remove_reports(directory, study, receipt=None):
+    """Remove the structured reports (SR) from a received copy before it gets its final place. PACSman cannot show them.
+
+    Images and every other kind of object stay. A study of nothing but reports is left as it is.
+    """
+    found, others = set(), False
+    for folder in directory.glob("*/"):
+        for path in folder.glob("*.dcm"):
+            try:
+                header = dcmread(path, stop_before_pixels=True, specific_tags=["Modality", "SOPClassUID"])
+                report = header.get("Modality") == "SR" and str(header.get("SOPClassUID", "")).startswith(REPORT_CLASSES)
+            except (OSError, ValueError, InvalidDicomError):
+                report = False
+            if not report:
+                others = True
+                break  # A series has one modality.
+            found.add((folder.name, path.name))
+    if not found or not others:
+        return
+    removed = set()
+    with TRANSFER_LOCK:
+        transfer = TRANSFERS.get((study, directory.parent.name))
+        if transfer and transfer["stage"] == directory:
+            transfer["removed"] = found
+        wait_for_stage_reads(directory)
+        for series, name in found:
+            try:
+                (directory / series / name).unlink()
+                removed.add((series, name))
+            except OSError:
+                continue  # Another program has it open, so it stays in this copy.
+    for series in {series for series, _ in removed}:
+        try:
+            (directory / series).rmdir()
+        except OSError:
+            pass
+    write_reports(directory, read_reports(directory) | removed)
+    if receipt is not None:
+        drop_images(directory, receipt, removed)
+    # A copy of a stored study brings its lists along. They are made again without the reports.
+    for name in (VIEWER_INDEX_NAME, DOWNLOAD_SUMMARY_NAME):
+        (directory / name).unlink(missing_ok=True)
+
+
 def retrieve_missing(study, patient, server, stage, progress, receipt, job, expected=None):
     """Use the images on this PC, then those of the cache PC, and get only what both lack from the PACS.
 
@@ -1497,26 +1565,31 @@ def retrieve_missing(study, patient, server, stage, progress, receipt, job, expe
     count = retrieve_shared(study, patient, server, stage, progress, receipt, job, reused, expected)
     if count is None:
         drop_images(stage, receipt, reused)  # The PACS may have replaced some of them.
+        write_reports(stage, set())
     return count
 
 
 def shared_files(study, with_index):
-    """List the cache PC's files of a study, how many objects they account for, and their headers if wanted."""
+    """List the cache PC's files of a study, how many objects they account for, the reports that were removed from them,
+    and their headers if wanted."""
     cache = SHARED_CACHE
     if cache is None or not cache.available():
-        return [], 0, []
+        return [], 0, [], []
     try:
         with closing(cache.connection()) as connection:
-            files, accounted = cache.files(connection, study)
-            return files, accounted, cache.index(connection, study) if files and with_index else []
+            files, accounted, reports = cache.files(connection, study)
+            return files, accounted, reports, cache.index(connection, study) if files and with_index else []
     except shared_cache.SharedCacheError:
-        return [], 0, []
+        return [], 0, [], []
 
 
 def retrieve_shared(study, patient, server, stage, progress, receipt, job, reused, known):
     """Copy what this PC lacks from the cache PC, and the rest from the PACS. Return as retrieve_missing() does."""
     cache, started = SHARED_CACHE, time.monotonic()
-    files, accounted, index = shared_files(study, job is None and not reused)
+    files, accounted, removed, index = shared_files(study, job is None and not reused)
+    reports = read_reports(stage)
+    files = [file for file in files if file not in reports]
+    write_reports(stage, reports | set(removed))
     if not files and not reused:
         return None
     progress({"phase": "downloading", **({"source": "cache"} if files else {})})
@@ -1570,7 +1643,9 @@ def complete_shared(study, patient, server, stage, progress, receipt, job, liste
     count = count_objects(stage)
     if not count:
         return None
+    reports = read_reports(stage)
     if not own and expected is not None and expected <= count:
+        write_reports(stage, set())  # The PACS no longer has them.
         return count
     if not own and expected is not None and count >= listed and expected <= accounted:
         # The PACS also counts objects that it did not send to Companion.
@@ -1582,13 +1657,15 @@ def complete_shared(study, patient, server, stage, progress, receipt, job, liste
         inventory = None
 
     def absent():
-        present = {(path.parent.name, path.stem) for path in stage.glob("*/*.dcm")}
+        present = {(path.parent.name, path.name) for path in stage.glob("*/*.dcm")} | reports
         return [(series, instance) for series, instance in inventory
-                if (compact_uid(series), compact_uid(instance)) not in present]
+                if (compact_uid(series), compact_uid(instance) + ".dcm") not in present]
 
     if inventory is not None:
         listed_files = {(compact_uid(series), compact_uid(instance) + ".dcm") for series, instance in inventory}
         drop_images(stage, receipt, own - listed_files)
+        reports &= listed_files
+        write_reports(stage, reports)
         count = count_objects(stage)
         missing = absent()
         if not missing:
@@ -1603,8 +1680,12 @@ def complete_shared(study, patient, server, stage, progress, receipt, job, liste
         except (Problem, ValueError, TypeError, AttributeError, RuntimeError):
             counts = {}
         stored = Counter(path.parent.name for path in stage.glob("*/*.dcm"))
-        missing = [(series, None) for series, total in counts.items() if total > stored[compact_uid(series)]]
         totals = {compact_uid(series): total for series, total in counts.items()}
+        if counts:
+            reports = {file for file in reports if file[0] in totals}
+            write_reports(stage, reports)
+        known = stored + Counter(series for series, _ in reports)
+        missing = [(series, None) for series, total in counts.items() if total > known[compact_uid(series)]]
         if counts and any(stored[series] > totals.get(series, 0) for series, _ in own):
             return None  # Some images on this PC are no longer in the PACS.
         if expected is not None and sum(counts.values()) < expected:
@@ -1620,6 +1701,7 @@ def complete_shared(study, patient, server, stage, progress, receipt, job, liste
         progress({"phase": "downloading"})
         whole = {compact_uid(series) for series, _ in missing}
         drop_images(stage, receipt, {file for file in own if file[0] in whole})  # These series are sent again.
+        write_reports(stage, {file for file in reports if file[0] not in whole})
     if missing and not retrieve_images(study, patient, server, stage, receipt, job, missing, whole_series=True):
         return None
     count = count_objects(stage)
@@ -1777,12 +1859,12 @@ def pacs_instance_count(study, patient, server):
 
 
 def fetched_count(directory):
-    """How many objects this copy accounts for, including any the PACS counted but did not send."""
+    """How many objects this copy accounts for, including removed reports and any the PACS counted but did not send."""
     known = count_objects(directory)
     try:
         return max(known, int(extended_io_path(directory / PACS_COUNT_NAME).read_text(encoding="ascii")))
     except (OSError, ValueError):
-        return known
+        return known + len(read_reports(directory))
 
 
 def newer_on_pacs(study, patient, server, directory):
@@ -1878,6 +1960,8 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
                     count = count_objects(staged)
                     if not count or (match and count != match[0]):
                         raise FileNotFoundError("The cached study changed during the copy.")
+                    remove_reports(staged, study)
+                    count = count_objects(staged)
                 except (OSError, shutil.Error):
                     pass
                 else:
@@ -1894,6 +1978,7 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
         with tempfile.TemporaryDirectory(prefix="promote-", dir=root) as temporary_dir:
             staged = Path(temporary_dir) / study
             shutil.copytree(session_study, staged)
+            remove_reports(staged, study)
             with TRANSFER_LOCK:
                 destination = commit_download(staged, study, root.name)
         STUDY_DIRS[study] = destination
@@ -1938,6 +2023,8 @@ def fetch_study(study, patient, server, progress, temporary, job, *, receive_lim
             raise Problem(409, "Download interrupted.")
         receipt.finish()
         progress({"phase": "finalizing"})
+        remove_reports(stage, study, receipt)
+        count = count_objects(stage)
         receipt.save_index(stage, count)
         if root == persistent_root:
             cache_download_summary(stage, study, root.name)
@@ -2489,7 +2576,8 @@ def cache_download_summary(directory, study, cache):
         bytes_on_disk += size
     if item is None:
         return None
-    item.update(study=study, cache=cache, instances=instances, size=bytes_on_disk, modalities=sorted(modalities))
+    item.update(study=study, cache=cache, instances=instances, size=bytes_on_disk, modalities=sorted(modalities),
+                reports=len(read_reports(directory)))
     temporary = directory / ("download-summary-" + uuid4().hex + ".tmp")
     try:
         temporary.write_text(json.dumps(item), encoding="utf-8")
@@ -2869,6 +2957,9 @@ def export_downloads(body):
     export_format = body.get("format", "dicom")
     if export_format not in ("dicom", "jpeg", "mp4"):
         raise Problem(400, "Choose DICOM, JPEG, or MP4.")
+    fps = body.get("fps", 12)
+    if type(fps) is not int or not 1 <= fps <= 60:
+        raise Problem(400, "Choose 1 to 60 frames per second.")
     if not isinstance(entries, list) or not entries or not isinstance(folder, str) or not isinstance(zipped, bool):
         raise Problem(400, "Select studies and a destination folder.")
     selected_folder = Path(folder)
@@ -2931,7 +3022,7 @@ def export_downloads(body):
                 target = staging / relative
                 try:
                     count += (write_series_images(paths, target) if export_format == "jpeg"
-                              else write_series_video(paths, target.with_suffix(".mp4")))
+                              else write_series_video(paths, target.with_suffix(".mp4"), fps))
                 except (NotImplementedError, RuntimeError, ValueError) as error:
                     raise Problem(400, f"Could not render {relative.name} as {export_format.upper()}: {error}") from None
             if not count:
@@ -3498,6 +3589,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(404, "Study transfer is unavailable.")
                 stage = transfer["stage"]
                 position = int(offset)
+                removed = transfer.get("removed", ())  # They still count, as the viewer asks by position.
                 finished = transfer["finished"]
                 complete = not stage and finished and not transfer["error"]
                 window = []
@@ -3515,7 +3607,7 @@ class Handler(BaseHTTPRequestHandler):
                             "awaited": Counter(transfer["awaited"].values())}
             if stage:
                 try:
-                    items = [header if header is not None else json.dumps(metadata(stage.joinpath(*entry))).encode()
+                    items = [b"{}" if entry in removed else header if header is not None else json.dumps(metadata(stage.joinpath(*entry))).encode()
                              for entry, header in window]
                 finally:
                     release_stage(stage)
