@@ -50,14 +50,15 @@ KINDS = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": 
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; worker-src 'self' blob:; "
                                "connect-src 'self' blob: data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; "
-                               "object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
+                               "object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     "Referrer-Policy": "no-referrer",
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Embedder-Policy": "require-corp",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
-# What the viewer uses in a tab. Settings, downloads and exports stay in PACSman itself.
-READS = ("/api/settings", "/api/stored-studies", "/api/shared-cache/studies", "/api/download-jobs")
+# What the viewer uses in a tab, for studies in Scope. Lists, settings, downloads and exports stay in PACSman itself.
+STUDY = re.compile(r"/dicomweb(?:/cache/[a-f0-9]{16})?/studies/([^/]+)(?:/.*)?")
+SEARCH_LIMIT = 200
 CHANGES = ("/api/retrieve", "/api/retrieve/stop", "/api/downloads/newer")
 
 
@@ -134,6 +135,45 @@ class Pages:
                           if page["connections"] or now - page["left"] < GONE_SECONDS}
             self.clear()
             return not self.pages and now - self.last_seen > IDLE_SECONDS
+
+
+class Scope:
+    """What the tabs may see: the studies that the RIS opened, and the other studies of those patients.
+
+    The RIS is where people look for studies. A tab can ask for no others, also when someone edits its requests.
+    """
+
+    def __init__(self):
+        self.accessions = set()
+        self.patients = set()
+        self.studies = set()
+
+    def search(self, query):
+        """Check a search, and return its one criterion."""
+        try:
+            criteria = parse_qs(query, keep_blank_values=True, max_num_fields=20)
+        except ValueError:
+            criteria = {}
+        for name in ("limit", "server", "order", "modality"):
+            criteria.pop(name, None)
+        (name, values), *others = criteria.items() or [("", [])]
+        allowed = {"AccessionNumber": self.accessions, "PatientID": self.patients}.get(name, ())
+        return (name, values[0]) if not others and len(values) == 1 and values[0] in allowed else None
+
+    def found(self, criterion, studies):
+        """Keep the studies that really match, because a PACS can match loosely, and allow them."""
+        def value(study, tag):
+            return str((study.get(tag, {}).get("Value") or [""])[0] or "").strip()
+
+        name, wanted = criterion
+        tag = {"AccessionNumber": "00080050", "PatientID": "00100020"}[name]
+        studies = [study for study in studies if value(study, tag) == wanted]
+        self.studies.update(value(study, "0020000D") for study in studies)
+        if name == "AccessionNumber":
+            # A patient ID with a wildcard would match other patients.
+            self.patients.update(patient for study in studies if (patient := value(study, "00100020"))
+                                 and not re.search(r"[*?\\]", patient))
+        return studies
 
 
 class Receiver:
@@ -251,6 +291,7 @@ def signature(path):
 
 
 def make_handler(gateway, data, pages, secret):
+    scope = Scope()
     root = assets()
     files = {"/" + path.relative_to(root).as_posix(): path for path in root.rglob("*") if path.suffix in KINDS}
     files["/"] = files["/index.html"]
@@ -269,7 +310,13 @@ def make_handler(gateway, data, pages, secret):
             configure(gateway, data)
             settings[0] = now
 
+    def require(allowed):
+        if not allowed:
+            raise gateway.Problem(403, "Open this study from the RIS.")
+
     class Handler(gateway.Handler):
+        criterion = None
+
         def send_header(self, name, value):
             if name != "Content-Security-Policy" or value == HEADERS[name]:  # Not the gateway's own.
                 super().send_header(name, value)
@@ -323,6 +370,7 @@ def make_handler(gateway, data, pages, secret):
                 return
             follow_settings()
             note_use()
+            scope.accessions.add(accession)
             self.json(200, {"ticket": pages.open({"accession": accession, "automatic": automatic}, new_tab)})
 
         def run_session(self):
@@ -347,10 +395,39 @@ def make_handler(gateway, data, pages, secret):
                 self.json(200, {"totalBytes": total, "availableBytes": available, "commitAvailableBytes": commit,
                                 "logicalCores": os.cpu_count() or 1, "adapters": []})
                 return
-            if url.path not in READS and not url.path.startswith("/dicomweb/"):
+            if url.path == "/api/settings":  # Only what a search needs.
+                self.json(200, {"selected": gateway.CONFIG["selected"], "servers": [
+                    {"id": server["id"], "description": server["description"] or server["ae_title"]}
+                    for server in gateway.CONFIG["servers"]]})
+                return
+            if url.path == "/dicomweb/studies":
+                self.criterion = scope.search(url.query)
+                require(self.criterion)
+            elif study := STUDY.fullmatch(url.path):
+                require(study[1] in scope.studies)
+            else:
                 raise gateway.Problem(404, "Unknown endpoint.")
             note_use()
             super().get()
+
+        def json(self, code, data, *kind):
+            criterion, self.criterion = self.criterion, None
+            if criterion and code == 200:
+                if criterion[0] == "AccessionNumber" and len(data) >= SEARCH_LIMIT:
+                    raise gateway.Problem(502, "The PACS returned too many studies to be sure which one it is.")
+                data = scope.found(criterion, data)
+            super().json(code, data, *kind)
+
+        def read_json(self, limit):
+            body = super().read_json(limit)
+            if self.path in ("/api/retrieve", "/api/downloads/newer"):
+                entries = body.get("studies" if self.path == "/api/retrieve" else "entries")
+                require(isinstance(entries, list) and all(
+                    isinstance(entry, dict) and isinstance(entry.get("study"), str) and entry["study"] in scope.studies
+                    for entry in entries))
+                # A tab keeps nothing on this PC.
+                require(self.path != "/api/retrieve" or body.get("temporary") is True)
+            return body
 
         def post(self):
             if self.path == "/api/browser/studies":

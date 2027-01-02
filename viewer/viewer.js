@@ -1597,6 +1597,8 @@ function start() {
   window.pacsmanViewer = Object.freeze({
     accessions: () => groups.map(items => String(value(items[0], "00080050") ?? "").trim()),
     hasMeasurements: () => measurements.size > 0 || volumeRulers.length > 0,
+    // Opens a study in place of the ones on screen, for desktop/browser-tab.js.
+    open: entry => otherStudies.open(entry),
   });
 
   // Whether the person went on with something else after they asked for these studies. They then stay off the screen.

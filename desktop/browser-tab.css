@@ -1,4 +1,10 @@
-/* A browser tab has no window, folders or settings of its own. PACSman itself has these. */
-#downloads-menu, #reference-menu, #open-pacs-settings, #download-study, #export-study,
+/* A browser tab only shows what the RIS opens. The patient list, files, downloads and settings are in PACSman itself. */
+#pacs-menu, .menu:has(> .file-menu), .startup-actions, #downloads-menu, #reference-menu, #open-pacs-settings, #download-study, #export-study,
 .study-menu :is([data-action="new"], [data-action="download"], [data-action="export"], hr),
 #viewer-settings [data-section]:is([data-section="pacs"], [data-section="downloads"], [data-section="companion"], [data-section="ris"], [data-section="updates"]) { display: none !important; }
+
+#study-choice { width: min(440px, 92vw); }
+#study-choice > div { display: grid; gap: 6px; max-height: 50vh; overflow: auto; }
+#study-choice > div button { padding: 10px 14px; border: 0; border-radius: 12px; background: var(--control); color: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+#study-choice > div button:hover { background: var(--hover); }
+#study-choice > div strong { display: block; }

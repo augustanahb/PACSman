@@ -1,7 +1,8 @@
 "use strict";
 
 // PACSman in a browser tab. Companion on this PC serves the page and the studies (desktop/browser_viewer.py).
-// This stands in for what the Windows app does for its viewer window, for the one viewer in this tab.
+// This stands in for what the Windows app does for its viewer window, for the one viewer in this tab. The tab only
+// shows the studies that the RIS opens and the patient's other studies, and Companion gives it no others.
 if (window.parent === window) (() => {
   const label = "viewer-1";
   const page = crypto.randomUUID();
@@ -26,6 +27,9 @@ if (window.parent === window) (() => {
         sessionStorage.setItem("pacsman-session", token);
       }
     }
+    // After a refresh, the last study comes back.
+    const last = sessionStorage.getItem("pacsman-accession");
+    if (token && !first && last) first = { accession: last, automatic: false };
     if (!token) throw Error("Open a study from the RIS to use PACSman in this tab.");
     return { origin: location.origin, token };
   })();
@@ -73,17 +77,88 @@ if (window.parent === window) (() => {
 
   // Studies from the RIS, as in rust/src/handoff.rs.
   let report = null;
-  let handoff = null;
-  function search(accession, automatic) {
-    handoff = { accession, automatic };
-    emit("pacsman-ris-status", "Opening the study from the RIS…");
-    window.dispatchEvent(new Event("pacsman-ris-search"));
+  let searches = 0;
+  let choice;
+  async function json(path) {
+    const response = await request(path);
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || "Companion did not answer.");
+    return data;
   }
+
+  // Finds the study with this accession number and opens it. It never picks one of several by itself.
+  async function search(accession) {
+    const turn = ++searches;
+    const say = text => { if (turn === searches) emit("pacsman-ris-status", text); };
+    const requested = Date.now();
+    browsed = Math.max(browsed, requested);
+    choice?.close();
+    sessionStorage.setItem("pacsman-accession", accession);
+    try {
+      say(`Searching PACS for accession number ${accession}…`);
+      const settings = await json("/api/settings");
+      const server = settings.servers.find(({ id }) => id === settings.selected);
+      if (!server) throw Error("Companion has no PACS server. Choose one in PACSman under Settings > Companion.");
+      const found = await json("/dicomweb/studies?" +
+        new URLSearchParams({ limit: 200, order: "newest", server: server.id, AccessionNumber: accession }));
+      if (turn !== searches) return;
+      const studies = found.map(item => otherStudyEntry(item, server.id));
+      if (!studies.length) throw Error(`No study with accession number ${accession} was found on ${server.description}.`);
+      say("");
+      const entry = studies.length === 1 ? studies[0] : await choose(studies, accession);
+      if (!entry || turn !== searches) return;
+      if (document.querySelector(`#series-list [data-study="${CSS.escape(entry.study)}"]`)) return; // It is on screen.
+      await window.pacsmanViewer.open({ ...entry, requested: studies.length === 1 ? requested : Date.now(),
+        onStatus: (text, failed) => say(failed ? `The study with accession number ${accession} was not opened. ${text}` : text) });
+    } catch (error) {
+      say(`The study from the RIS was not opened. ${error.message}`);
+    }
+  }
+
+  function choose(studies, accession) {
+    choice = document.createElement("dialog");
+    const dialog = choice;
+    dialog.id = "study-choice";
+    dialog.className = "export-dialog";
+    dialog.setAttribute("aria-labelledby", "study-choice-title");
+    dialog.innerHTML = '<h2 id="study-choice-title">Which study?</h2><p></p><div></div>' +
+      '<form method="dialog" class="export-actions"><button>Cancel</button></form>';
+    dialog.querySelector("p").textContent =
+      `${studies.length} studies have accession number ${accession}. Check the patient and the date.`;
+    return new Promise(resolve => {
+      dialog.querySelector("div").append(...studies.map(entry => {
+        const button = document.createElement("button");
+        const name = document.createElement("strong");
+        button.type = "button";
+        name.textContent = [entry.name, entry.patient].filter(Boolean).join(" · ");
+        button.append(name, [entry.title, entry.when, entry.modality].filter(Boolean).join(" · "));
+        button.onclick = () => { resolve(entry); dialog.close(); };
+        return button;
+      }));
+      dialog.onclose = () => { resolve(); dialog.remove(); };
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+  }
+
   function receive({ accession, automatic }) {
     report = automatic ? accession : null;
     if (automatic) emit("pacsman-ris-report");
-    else search(accession, false);
+    else void search(accession);
   }
+
+  // Files from this PC don't open here either. Without this, the browser would leave the page to show a dropped file.
+  for (const type of ["dragover", "drop"]) {
+    window.addEventListener(type, event => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      event.dataTransfer.dropEffect = "none";
+    }, true);
+  }
+  document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector(".empty-viewport strong").textContent = "Open a study from the RIS to see it here";
+  });
 
   // Companion sends the next study here, and knows from this connection which studies are still on screen.
   async function follow() {
@@ -113,6 +188,8 @@ if (window.parent === window) (() => {
       await wait(1000);
     }
     sessionStorage.removeItem("pacsman-session");
+    sessionStorage.removeItem("pacsman-accession");
+    searches++;
     emit("pacsman-ris-status", LOST);
   }
 
@@ -130,6 +207,7 @@ if (window.parent === window) (() => {
     pacs_moved_on: ({ requested }) => requested < Math.max(browsed, changed),
     pacs_close_studies() {
       open = [...ready];
+      if (!open.length) sessionStorage.removeItem("pacsman-accession"); // A refresh must not bring it back.
       return reportStudies();
     },
     pacs_transfer_progress: ({ progress }) => emit("pacsman-transfer-progress", progress),
@@ -138,16 +216,7 @@ if (window.parent === window) (() => {
       report = null;
       return accession;
     },
-    pacs_open_report: ({ accession }) => search(accession, true),
-    pacs_take_handoff() {
-      const taken = handoff;
-      handoff = null;
-      return taken;
-    },
-    pacs_handoff_status({ text, choose }) {
-      emit("pacsman-ris-status", text);
-      if (choose) window.dispatchEvent(new Event("pacsman-ris-choose"));
-    },
+    pacs_open_report: ({ accession }) => void search(accession),
     async viewer_hardware() {
       const response = await request("/api/browser/hardware");
       if (!response.ok) throw Error("System memory information is unavailable.");

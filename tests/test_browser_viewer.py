@@ -114,8 +114,9 @@ class ViewerTests(ViewerTestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"browser-tab.js", body)
         self.assertEqual(len(headers.get_all("Content-Security-Policy")), 1)
-        self.assertIn("frame-ancestors 'self'", headers["Content-Security-Policy"])
-        for path in ("/../companion.py", "/%2e%2e/companion.py", "/desktop/companion.py", "/browser.json"):
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        for path in ("/../companion.py", "/%2e%2e/companion.py", "/desktop/companion.py", "/browser.json",
+                     "/desktop/search.html", "/desktop/search.js", "/desktop/downloads.html"):
             self.assertEqual(self.ask(path)[0], 403, path)
 
     def test_only_the_native_host_opens_studies(self):
@@ -140,7 +141,8 @@ class ViewerTests(ViewerTestCase):
         self.assertEqual(self.ask("/api/settings")[0], 403)
         allowed = {"X_PACSman_Session": session["token"]}
         self.assertEqual(self.ask("/api/settings", **allowed)[0], 200)
-        for path in ("/api/companion", "/api/downloads", "/api/download-location"):
+        for path in ("/api/companion", "/api/downloads", "/api/download-location", "/api/stored-studies",
+                     "/api/shared-cache/studies", "/api/download-jobs"):
             self.assertEqual(self.ask(path, **allowed)[0], 404, path)
         for path in ("/api/settings", "/api/companion", "/api/downloads/delete", "/api/download-jobs"):
             self.assertEqual(self.ask(path, {}, Origin=self.origin, **allowed)[0], 404, path)
@@ -148,7 +150,8 @@ class ViewerTests(ViewerTestCase):
 
 class MoveTests(ViewerTestCase):
     """A PACS that uses C-MOVE, which sends Companion's own downloads slowly."""
-    RECENT, OLD = "1.2.826.0.1.3680043.10.543.21", "1.2.826.0.1.3680043.10.543.22"
+    RECENT, OLD, STRANGER = (f"1.2.826.0.1.3680043.10.543.{number}" for number in (21, 22, 23))
+    PATIENTS = {RECENT: "DEMO", OLD: "DEMO", STRANGER: "OTHER"}
 
     @classmethod
     def setUpClass(cls):
@@ -157,7 +160,7 @@ class MoveTests(ViewerTestCase):
         cls.data = Path(folder.name).resolve() / "PACSman" / "Companion"
         cls.data.mkdir(parents=True)
         cls.studies = {study: [instance(study, 1, number) for number in range(1, count + 1)]
-                       for study, count in ((cls.RECENT, 120), (cls.OLD, 10))}
+                       for study, count in ((cls.RECENT, 120), (cls.OLD, 10), (cls.STRANGER, 1))}
         cls.sent = []
         listener = free_port()
 
@@ -172,7 +175,9 @@ class MoveTests(ViewerTestCase):
                 row = Dataset()
                 row.QueryRetrieveLevel, row.StudyInstanceUID = request.QueryRetrieveLevel, study
                 if request.QueryRetrieveLevel == "STUDY":
-                    row.StudyDate, row.StudyTime, row.PatientID = f"{day:%Y%m%d}", "120000", "DEMO"
+                    row.StudyDate, row.StudyTime, row.PatientID = f"{day:%Y%m%d}", "120000", cls.PATIENTS[study]
+                    # This PACS ignores the accession number in a search.
+                    row.AccessionNumber = STUDY["accession"] if study == cls.OLD else "A" + study[-2:]
                     row.NumberOfStudyRelatedInstances = len(images)
                 elif request.QueryRetrieveLevel == "SERIES":
                     row.SeriesInstanceUID, row.SeriesNumber = images[0].SeriesInstanceUID, 1
@@ -230,8 +235,29 @@ class MoveTests(ViewerTestCase):
         (self.data / browser_viewer.REQUEST).touch()
         self.connect()
         token = json.loads(self.ask("/api/browser/session", {"ticket": self.ticket()}, Origin=self.origin)[1])["token"]
-        status, body, _ = self.ask("/api/retrieve", {"studies": [{"study": self.OLD, "patient": "DEMO"}], "temporary": True},
-                                   Origin=self.origin, X_PACSman_Session=token)
+
+        def search(criteria):
+            status, body, _ = self.ask("/dicomweb/studies?limit=200&order=newest" + criteria, X_PACSman_Session=token)
+            return [study["0020000D"]["Value"][0] for study in json.loads(body)] if status == 200 else status
+
+        def retrieve(study, **options):
+            return self.ask("/api/retrieve", {"studies": [{"study": study, "patient": "DEMO"}], "temporary": True, **options},
+                            Origin=self.origin, X_PACSman_Session=token)
+
+        # Before the study from the RIS is found, nothing opens.
+        self.assertEqual((retrieve(self.OLD)[0], search("&PatientID=DEMO")), (403, 403))
+        self.assertEqual(search("&AccessionNumber=" + STUDY["accession"]), [self.OLD])
+        # Only that study and the patient's others can be asked for, however the request is written.
+        for criteria in ("", "&PatientName=*", "&PatientID=", "&PatientID=*", "&PatientID=OTHER", "&AccessionNumber=A23",
+                         "&AccessionNumber=", "&AccessionNumber=*", "&PatientID=DEMO&PatientID=OTHER",
+                         f"&PatientID=DEMO&StudyInstanceUID={self.STRANGER}", "&turn=a.1&PatientID=DEMO"):
+            self.assertEqual(search(criteria), 403, criteria)
+        self.assertEqual(retrieve(self.RECENT)[0], 403)
+        self.assertCountEqual(search("&PatientID=DEMO"), [self.RECENT, self.OLD])
+        self.assertEqual((retrieve(self.STRANGER)[0], retrieve(self.OLD, temporary=False)[0]), (403, 403))
+        for path in (f"/dicomweb/studies/{self.STRANGER}/metadata", f"/dicomweb/cache/{'0' * 16}/studies/{self.STRANGER}/progress"):
+            self.assertEqual(self.ask(path, X_PACSman_Session=token)[0], 403)
+        status, body, _ = retrieve(self.OLD)
         events = [json.loads(line) for line in body.splitlines()]
         self.assertEqual((status, [event["instances"] for event in events if "instances" in event]), (200, [10]), events)
         self.assertLess(self.sent.count(self.RECENT), 120)

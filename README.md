@@ -112,7 +112,9 @@ Choose **A browser tab** after clicking the extension's icon to see the studies 
 
 Companion answers only on `127.0.0.1`, normally on port 11115, so nothing leaves the PC and no outside website is involved. The extension asks through PACSman's native messaging host, which reads a secret that only your Windows account and Companion can open. It gets a ticket that works once, within a minute. Requests from other websites are refused. The viewer stops when no tab has been open for 20 minutes.
 
-Downloads, exports, references and PACS settings are only in the app. With a PACS server that uses C-MOVE, Companion receives the study at its own AE Title and listener port, and its background downloads wait meanwhile.
+A tab is only a viewer. It shows the study that the RIS opens and, under **Other Studies**, the same patient's other studies. It has no patient list, search or way to open files, and Companion refuses requests for any other study. Two studies with the same accession number are shown to choose from.
+
+The patient list, downloads, exports, references and PACS settings are only in the app. With a PACS server that uses C-MOVE, Companion receives the study at its own AE Title and listener port, and its background downloads wait meanwhile.
 
 The installer also includes `pacsman-native-host.exe`, a native messaging host for this extension. The browser starts it for a single message. It starts PACSman with the same link as above, replies and exits.
 
