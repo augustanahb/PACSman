@@ -45,11 +45,13 @@ PACSman removes structured reports (SR), such as dose reports, from the studies 
 
 ## Download studies in the background
 
-PACSman Companion downloads the CT and MR studies of today and yesterday, so they are ready before you open them. It comes with the installed Windows version and is off until you turn on **Settings > Companion > Download studies in the background**. Windows asks for an administrator when you turn it on or off. The portable EXE and the Mac version do not have it.
+PACSman Companion downloads the CT and MR studies of today and yesterday, so they are ready before you open them. It comes with the installed Windows version and is off until you turn on **Settings > Companion > Use Companion on this PC**. Windows asks for an administrator when you turn it on or off. The portable EXE and the Mac version do not have it.
 
 Companion runs as a Windows service, without a window or a tray icon. It starts about two minutes after the PC does, before anyone signs in, and Windows starts it again if it stops unexpectedly. The PC must be on and awake. All its settings are in **Settings > Companion**, which also shows what it is doing.
 
 If you open a CT or MR study of today or yesterday before Companion has it, PACSman gives Companion the copy it opened. The study then opens from this PC the next time, and Companion gets only what is missing from the PACS. Other studies that were only opened still go when they are closed.
+
+Turn off **Download recent studies** to use Companion only for what you open in a browser tab. It then asks the PACS for nothing else. The studies it already has stay, within its storage limit. A study that was only opened in a tab is removed about two minutes after the tab closes, or once another study replaces it there.
 
 Companion has a storage limit of its own, so background downloads never push out the studies you downloaded. When it is full, the oldest studies make room for newer ones. A study you have open stays readable even if Companion clears it. To keep one for good, download it.
 
@@ -110,7 +112,7 @@ Choose **A browser tab** after clicking the extension's icon to see the studies 
 
 Companion answers only on `127.0.0.1`, normally on port 11115, so nothing leaves the PC and no outside website is involved. The extension asks through PACSman's native messaging host, which reads a secret that only your Windows account and Companion can open. It gets a ticket that works once, within a minute. Requests from other websites are refused. The viewer stops when no tab has been open for 20 minutes.
 
-Downloads, exports, references and PACS settings are only in the app. A PACS server that uses C-MOVE cannot send images to a browser tab, so there only studies that Companion already stored open.
+Downloads, exports, references and PACS settings are only in the app. With a PACS server that uses C-MOVE, Companion receives the study at its own AE Title and listener port, and its background downloads wait meanwhile.
 
 The installer also includes `pacsman-native-host.exe`, a native messaging host for this extension. The browser starts it for a single message. It starts PACSman with the same link as above, replies and exits.
 

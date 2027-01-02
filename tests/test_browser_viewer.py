@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
@@ -9,9 +10,15 @@ import unittest
 import urllib.error
 import urllib.request
 
+from pydicom.dataset import Dataset
+from pydicom.uid import ExplicitVRLittleEndian
+from pynetdicom import AE, build_context, evt
+from pynetdicom import sop_class as sop
+
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "desktop"))
+sys.path[:0] = [str(ROOT / "desktop"), str(ROOT / "tests")]
 import browser_viewer  # noqa: E402
+from test_gateway import free_port, instance  # noqa: E402
 
 STUDY = {"accession": "TEST123", "automatic": False}
 
@@ -59,16 +66,9 @@ class PagesTests(unittest.TestCase):
 
 
 @unittest.skipUnless((browser_viewer.assets() / "index.html").is_file(), "Run node rust/stage-viewer.mjs --browser first.")
-class ViewerTests(unittest.TestCase):
+class ViewerTestCase(unittest.TestCase):
     @classmethod
-    def setUpClass(cls):
-        folder = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(folder.cleanup)
-        cls.data = Path(folder.name).resolve() / "PACSman" / "Companion"
-        cls.data.mkdir(parents=True)
-        cls.viewer = browser_viewer.Viewer(cls.data)
-        cls.viewer.start()
-        cls.addClassCleanup(cls.viewer.stop)
+    def connect(cls):
         deadline = time.monotonic() + 30
         while not (cls.data / browser_viewer.CONNECTION).is_file():
             if time.monotonic() > deadline:
@@ -88,11 +88,26 @@ class ViewerTests(unittest.TestCase):
         except urllib.error.HTTPError as error:
             with error:
                 return error.code, error.read(), error.headers
+        except ConnectionError:  # Windows can report the closed connection before the refusal arrives.
+            return 403, b"", {}
 
     def ticket(self):
         status, body, _ = self.ask("/api/browser/open", {**STUDY, "newTab": True}, X_PACSman_Companion=self.secret)
         self.assertEqual(status, 200)
         return json.loads(body)["ticket"]
+
+
+class ViewerTests(ViewerTestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.data = Path(folder.name).resolve() / "PACSman" / "Companion"
+        cls.data.mkdir(parents=True)
+        cls.viewer = browser_viewer.Viewer(cls.data)
+        cls.viewer.start()
+        cls.addClassCleanup(cls.viewer.stop)
+        cls.connect()
 
     def test_serves_only_the_viewer(self):
         status, body, headers = self.ask("/")
@@ -129,6 +144,101 @@ class ViewerTests(unittest.TestCase):
             self.assertEqual(self.ask(path, **allowed)[0], 404, path)
         for path in ("/api/settings", "/api/companion", "/api/downloads/delete", "/api/download-jobs"):
             self.assertEqual(self.ask(path, {}, Origin=self.origin, **allowed)[0], 404, path)
+
+
+class MoveTests(ViewerTestCase):
+    """A PACS that uses C-MOVE, which sends Companion's own downloads slowly."""
+    RECENT, OLD = "1.2.826.0.1.3680043.10.543.21", "1.2.826.0.1.3680043.10.543.22"
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.data = Path(folder.name).resolve() / "PACSman" / "Companion"
+        cls.data.mkdir(parents=True)
+        cls.studies = {study: [instance(study, 1, number) for number in range(1, count + 1)]
+                       for study, count in ((cls.RECENT, 120), (cls.OLD, 10))}
+        cls.sent = []
+        listener = free_port()
+
+        def find(event):
+            request = event.identifier
+            for study, images in cls.studies.items():
+                day = date.today() - timedelta(days=0 if study == cls.RECENT else 30)
+                first, _, last = (request.get("StudyDate") or "-").partition("-")
+                if request.get("StudyInstanceUID") not in ("", None, study) or not (
+                        (first or "0") <= f"{day:%Y%m%d}" <= (last or first or "9")):
+                    continue
+                row = Dataset()
+                row.QueryRetrieveLevel, row.StudyInstanceUID = request.QueryRetrieveLevel, study
+                if request.QueryRetrieveLevel == "STUDY":
+                    row.StudyDate, row.StudyTime, row.PatientID = f"{day:%Y%m%d}", "120000", "DEMO"
+                    row.NumberOfStudyRelatedInstances = len(images)
+                elif request.QueryRetrieveLevel == "SERIES":
+                    row.SeriesInstanceUID, row.SeriesNumber = images[0].SeriesInstanceUID, 1
+                    row.NumberOfSeriesRelatedInstances = len(images)
+                else:
+                    continue
+                yield 0xFF00, row
+
+        def move(event):
+            study = event.identifier.StudyInstanceUID
+            yield "127.0.0.1", listener, {"contexts": [build_context(sop.CTImageStorage, ExplicitVRLittleEndian)]}
+            yield len(cls.studies[study])
+            for image in cls.studies[study]:
+                if study == cls.RECENT:
+                    time.sleep(.05)
+                cls.sent.append(study)
+                yield 0xFF00, image
+
+        pacs = AE(ae_title="DEMO_PACS")
+        pacs.add_supported_context(sop.StudyRootQueryRetrieveInformationModelFind)
+        pacs.add_supported_context(sop.StudyRootQueryRetrieveInformationModelMove)
+        port = free_port()
+        server = pacs.start_server(("127.0.0.1", port), block=False,
+                                   evt_handlers=[(evt.EVT_C_FIND, find), (evt.EVT_C_MOVE, move)])
+        cls.addClassCleanup(server.shutdown)
+        (cls.data / "settings.json").write_text(json.dumps({
+            "host": "127.0.0.1", "port": port, "ae_title": "DEMO_PACS", "retrieve": "C-MOVE", "local_ae": "CACHE",
+            "listener_port": listener, "auto_update": False}))
+        (cls.data / "stop").unlink(missing_ok=True)
+        program = ("import sys; sys.path.insert(0, sys.argv[1]); import companion; from pathlib import Path; "
+                   "data = Path(sys.argv[2]); companion.serve(data, type('Stop', (), {'wait': lambda self, seconds: "
+                   "companion.time.sleep(seconds) or (data / 'stop').exists(), 'is_set': lambda self: False})())")
+        cls.service = subprocess.Popen([sys.executable, "-c", program, str(ROOT / "desktop"), str(cls.data)])
+        cls.addClassCleanup(cls.stop)
+
+    @classmethod
+    def stop(cls):
+        (cls.data / "stop").touch()
+        cls.service.wait(60)
+
+    def until(self, check, seconds):
+        deadline = time.monotonic() + seconds
+        while not check():
+            self.assertLess(time.monotonic(), deadline, self.status())
+            time.sleep(.05)
+
+    def status(self):
+        try:
+            return json.loads((self.data / "service-status.json").read_text())["status"]
+        except (OSError, ValueError):
+            return ""
+
+    def test_a_tab_receives_a_study_while_companion_downloads(self):
+        self.until(lambda: self.sent.count(self.RECENT) > 5, 30)
+        (self.data / browser_viewer.REQUEST).touch()
+        self.connect()
+        token = json.loads(self.ask("/api/browser/session", {"ticket": self.ticket()}, Origin=self.origin)[1])["token"]
+        status, body, _ = self.ask("/api/retrieve", {"studies": [{"study": self.OLD, "patient": "DEMO"}], "temporary": True},
+                                   Origin=self.origin, X_PACSman_Session=token)
+        events = [json.loads(line) for line in body.splitlines()]
+        self.assertEqual((status, [event["instances"] for event in events if "instances" in event]), (200, [10]), events)
+        self.assertLess(self.sent.count(self.RECENT), 120)
+        self.assertEqual(len(list((self.data / browser_viewer.FOLDER / "Session").glob("*/*/*/*.dcm"))), 10)
+        # Companion goes on by itself afterwards.
+        self.until(lambda: self.status().startswith("Idle · 1 studies"), 60)
+        self.assertFalse((self.data / browser_viewer.RECEIVING).exists())
 
 
 if __name__ == "__main__":

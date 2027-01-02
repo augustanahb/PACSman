@@ -16,16 +16,22 @@ import secrets
 import shutil
 import subprocess
 import sys
-from threading import Lock, Thread
+from threading import Lock, RLock, Thread
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from companion_settings import SETTINGS_NAME, load_settings, write_json
+from companion_settings import SETTINGS_NAME, claim, load_settings, write_json
 
 ACTION = "--browser-viewer"
 REQUEST = "browser-start"  # The native messaging host makes this file to have the viewer started.
 CONNECTION = "browser.json"  # Where the viewer answers, and the secret that it asks for.
 FOLDER = "Browser"
+# A PACS that uses C-MOVE sends images to one port, and only one program can receive there. Windows would let two
+# programs listen on it together, so the one that holds the lock listens. Companion's own downloads stop for a tab.
+LISTENER_LOCK = "listener.lock"
+RECEIVING = "browser-receiving"
+RECEIVE_WAIT_SECONDS = 30
+RECEIVE_REST_SECONDS = 10
 # The browser keeps the viewer's preferences for one address, so the port should stay the same.
 PORT = 11115
 TICKET_SECONDS = 60
@@ -53,7 +59,6 @@ HEADERS = {
 # What the viewer uses in a tab. Settings, downloads and exports stay in PACSman itself.
 READS = ("/api/settings", "/api/stored-studies", "/api/shared-cache/studies", "/api/download-jobs")
 CHANGES = ("/api/retrieve", "/api/retrieve/stop", "/api/downloads/newer")
-NO_LISTENER = "Studies from a PACS server that uses C-MOVE cannot be fetched for a browser tab. Open this study in the PACSman app."
 
 
 def assets():
@@ -129,6 +134,69 @@ class Pages:
                           if page["connections"] or now - page["left"] < GONE_SECONDS}
             self.clear()
             return not self.pages and now - self.last_seen > IDLE_SECONDS
+
+
+class Receiver:
+    """Receives studies for the tabs from a PACS that uses C-MOVE."""
+
+    def __init__(self, gateway, data):
+        self.gateway = gateway
+        self.data = data
+        self.lock = RLock()
+        self.users = 0
+        self.used = 0
+        self.held = None  # The open lock file.
+        self.local = None  # The AE Title and port that are listening.
+
+    def __enter__(self):
+        with self.lock:
+            if self.held is None:
+                self.claim()
+            if self.local != self.gateway.CONFIG["local"] and not self.users:
+                self.local = self.gateway.CONFIG["local"]
+                self.gateway.start_listener()
+            self.users += 1
+
+    def __exit__(self, *_):
+        with self.lock:
+            self.users -= 1
+            self.used = time.monotonic()
+            if self.gateway.LISTENER["state"] != "listening":
+                self.rest(0)  # Another program uses the port, so the next study tries again.
+
+    def claim(self):
+        held = open(self.data / LISTENER_LOCK, "ab")
+        try:
+            (self.data / RECEIVING).touch()
+            deadline = time.monotonic() + RECEIVE_WAIT_SECONDS
+            while not claim(held):
+                if time.monotonic() > deadline:
+                    raise self.gateway.Problem(503, "Companion is still receiving another study. Try again in a moment.")
+                time.sleep(.1)
+        except BaseException:
+            held.close()
+            (self.data / RECEIVING).unlink(missing_ok=True)
+            raise
+        self.held = held
+
+    def rest(self, after=RECEIVE_REST_SECONDS):
+        """Let Companion's own downloads go on once no tab has needed a study for a moment."""
+        with self.lock:
+            if self.held is None or self.users or time.monotonic() - self.used < after:
+                return
+            self.gateway.stop_listener()
+            self.held.close()
+            self.held = self.local = None
+            (self.data / RECEIVING).unlink(missing_ok=True)
+
+    def around(self, retrieve):
+        """Listen while this function of the gateway gets images from a PACS that uses C-MOVE."""
+        def receive(study, patient, server, *rest, **options):
+            if server["retrieve"] != "C-MOVE":
+                return retrieve(study, patient, server, *rest, **options)
+            with self:
+                return retrieve(study, patient, server, *rest, **options)
+        return receive
 
 
 def release_study(session, study, cache):
@@ -351,7 +419,9 @@ def serve(data, service):
 
     gateway.COMPANION_DEFAULT = data / "Studies"
     gateway.CACHE_BASE = gateway.LEGACY_CACHE_BASE = folder / "Studies"
-    gateway.LISTENER.update(state="off", message=NO_LISTENER)
+    receiver = Receiver(gateway, data)
+    gateway.retrieve_move = receiver.around(gateway.retrieve_move)
+    gateway.retrieve_images = receiver.around(gateway.retrieve_images)
     configure(gateway, data)
     pages = Pages(partial(release_study, session))
     secret = secrets.token_hex(32)
@@ -362,7 +432,9 @@ def serve(data, service):
         Thread(target=server.serve_forever, daemon=True).start()
         Thread(target=wait_for, args=(service,), daemon=True).start()
         while not pages.sweep():
+            receiver.rest()
             time.sleep(5)
+    receiver.rest(0)
     (data / CONNECTION).unlink(missing_ok=True)
     shutil.rmtree(session, ignore_errors=True)
 
@@ -395,12 +467,17 @@ class Viewer:
     def start(self):
         if self.running():
             return
-        (self.data / CONNECTION).unlink(missing_ok=True)
+        for name in (CONNECTION, RECEIVING):
+            (self.data / name).unlink(missing_ok=True)
         program = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, str(Path(__file__).with_name("companion.py"))]
         self.process = subprocess.Popen(
             [*program, ACTION, str(self.data), str(os.getpid())],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def receiving(self):
+        """Whether a tab needs the port where a PACS that uses C-MOVE sends its images."""
+        return self.running() and (self.data / RECEIVING).exists()
 
     def in_use(self):
         try:
