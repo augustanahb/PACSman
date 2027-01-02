@@ -39,7 +39,11 @@ svg.symbol { width: 18px; height: 18px; flex: none; fill: currentColor; stroke: 
 .study-menu hr { width: 100%; margin: 2px 0; border: 0; border-top: 1px solid var(--line); }
 
 /* A visit with several studies. Opened, it and its studies are one block. */
-.visit-toggle { display: inline-grid; place-items: center; width: 26px; min-height: 26px; height: 26px; margin: -5px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); vertical-align: middle; }
+/* A long name is cut off before the number of other studies, never the number. */
+.visit-name { display: flex; align-items: center; }
+.visit-name span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.visit-name b { flex: none; margin-left: 5px; font-weight: inherit; }
+.visit-toggle { flex: none; display: inline-grid; place-items: center; width: 26px; min-height: 26px; height: 26px; margin: -5px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); vertical-align: middle; }
 .visit-toggle:hover:enabled { background: var(--raised); color: var(--text); }
 .visit-toggle svg.symbol { width: 16px; height: 16px; transition: rotate .15s; }
 .visit-toggle[aria-expanded="true"] svg { rotate: 90deg; }
@@ -56,9 +60,18 @@ svg.symbol { width: 18px; height: 18px; flex: none; fill: currentColor; stroke: 
 
 /* How many studies of the same kind the patient has on other dates. */
 .study-patient { display: flex; align-items: center; }
-.study-patient > span:not([class]) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The sign for copying follows the text. */
+.cell-copy { display: none; flex: none; place-items: center; width: 24px; height: 24px; min-height: 24px; margin: -4px 0 -4px -5px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--accent); }
+.cell-copy:last-child { margin-right: -12px; } /* Into the empty edge, so an ID is not cut off. */
+.study-patient:hover .cell-copy, .cell-copy.is-copied { display: grid; }
+.cell-copy:hover:enabled { background: var(--raised); }
+.cell-copy svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.cell-copy:not(.is-copied) .copied-icon, .cell-copy.is-copied .copy-icon { display: none; }
+[aria-selected="true"] .cell-copy { color: #fff; }
+[aria-selected="true"] .cell-copy:hover:enabled { background: #fff3; }
+.study-patient > span:not([class]) { min-width: 0; margin-right: 8px; overflow: hidden; text-overflow: ellipsis; }
 .study-patient > .study-mark { flex: none; }
-.study-others:not([hidden]) { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 20px; margin: 0 -6px 0 8px; padding: 0 8px 0 6px; border-radius: 10px; background: var(--tonal); color: var(--tonal-text); font-size: 11.5px; }
+.study-others:not([hidden]) { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 20px; margin: 0 -6px 0 auto; padding: 0 8px 0 6px; border-radius: 10px; background: var(--tonal); color: var(--tonal-text); font-size: 11.5px; }
 .study-others b { font-weight: 600; }
 .study-others svg.symbol { width: 14px; height: 14px; }
 .study-others-list { position: fixed; z-index: 12; max-width: min(480px, 90vw); padding: 10px 14px; border-radius: 14px; background: #2b2e32; box-shadow: 0 .5rem 1rem #0009; font-size: 12.5px; line-height: 1.7; pointer-events: none; }
