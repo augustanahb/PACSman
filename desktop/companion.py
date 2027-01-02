@@ -1,6 +1,6 @@
 """The background service that keeps recent PACS studies on this PC. PACSman installs it and changes its settings."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date, timedelta
 import json
 import os
@@ -106,10 +106,11 @@ def tree_bytes(directory):
 
 
 def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausing=lambda: False,
-              prepare=lambda _: None):
+              prepare=lambda _: None, claim_listener=lambda _: True):
     """Bring the cache up to date. Interrupting drops the current downloads, and pausing lets them finish first.
 
     prepare is called with the folder that holds each received or moved study before that study gets its final name.
+    claim_listener waits until no browser tab receives images, and returns False if this was interrupted first.
     """
     server = gateway.clean_server(settings)
     gateway.CONFIG = {
@@ -249,6 +250,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
     lock = RLock()
     reservations = {}
     downloading = {}
+    transfers = {}  # The same studies, to stop them with.
 
     def download(study):
         nonlocal total, failures, storage_blocked, next_receipt
@@ -323,6 +325,7 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
             queue[study]["state"] = "downloading"
             save_queue()
             show_downloads()
+            transfers[study] = gateway.CURRENT_OPENING.opening = gateway.Opening("", [study])
         try:
             gateway.retrieve_study(study, tag(items[study], "00100020"), server, lambda _: None,
                                    False, None, receive_limit=receive, before_commit=before_commit)
@@ -351,12 +354,15 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
             with lock:
                 reservations.pop(study, None)
                 downloading.pop(study)
+                transfers.pop(study)
                 save_queue()
                 show_downloads()
 
     try:
         pending = [study for study in order if study in eligible and (study not in existing or study in outdated)]
         if pending and server["retrieve"] == "C-MOVE":
+            if not claim_listener(interrupted):
+                return
             gateway.start_listener()
         waiting = iter(pending)
         ended = False
@@ -379,8 +385,16 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
                 first = False
 
         with ThreadPoolExecutor(max_workers=4) as pool:
-            for _ in pool.map(work, [True] * 4):
-                pass
+            workers = [pool.submit(work, True) for _ in range(4)]
+            # An interrupted transfer stops here, also when the PACS has not sent anything yet.
+            while wait(workers, timeout=.2).not_done:
+                if interrupted():
+                    with lock:
+                        stopped = list(transfers.values())
+                    for transfer in stopped:
+                        transfer.stop()
+            for worker in workers:
+                worker.result()
         if ended:
             return
     finally:
@@ -409,6 +423,8 @@ class Engine:
         self.stopping = Event()
         self.syncing = Event()
         self.update_ready = Event()  # A downloaded update is waiting, so no new downloads start.
+        self.receiving_for_tab = lambda: False  # Whether a browser tab needs the port that a C-MOVE sends to.
+        self.listener_lock = None
         self.thread = None
         self.failure = None
 
@@ -453,7 +469,25 @@ class Engine:
                 return f"Could not share studies on port {port}: {error}"
             return None
 
+    def claim_listener(self, interrupted):
+        self.listener_lock = open(self.data / browser_viewer.LISTENER_LOCK, "ab")
+        while not claim(self.listener_lock):
+            if interrupted() or self.stopping.wait(.2):
+                return False
+        return True
+
+    def release_listener(self):
+        if self.listener_lock:
+            self.listener_lock.close()
+            self.listener_lock = None
+
     def work(self):
+        def giving_way():
+            return current["retrieve"] == "C-MOVE" and self.receiving_for_tab()
+
+        def interrupted():
+            return self.stopping.is_set() or self.changed.is_set() or giving_way()
+
         while not self.stopping.is_set():
             self.changed.clear()
             current = self.settings
@@ -462,11 +496,18 @@ class Engine:
             self.syncing.set()
             if current["host"] and not self.update_ready.is_set():
                 try:
-                    reconcile(self.gateway, current, lambda: self.stopping.is_set() or self.changed.is_set(), self.status,
-                              next_check=next_check, pausing=self.update_ready.is_set, prepare=self.prepare)
+                    reconcile(self.gateway, current, interrupted, self.status, next_check=next_check,
+                              pausing=self.update_ready.is_set, prepare=self.prepare, claim_listener=self.claim_listener)
                 except (self.gateway.Problem, OSError, ValueError) as error:
                     self.status(f"Stopped · PACS sync failed · {error}")
+                finally:
+                    self.release_listener()
             self.syncing.clear()
+            if giving_way():
+                self.status("Waiting while a study opens in the browser")
+                while giving_way() and not self.changed.wait(.5):
+                    pass
+                continue
             if not self.stopping.is_set():
                 self.changed.wait(max(0, next_check - time.monotonic()))
 
@@ -527,6 +568,7 @@ def serve(data, stopping, arguments=(), *, prepare=lambda _: None, prepare_updat
     requested(UPDATE_REQUEST)
     requested(browser_viewer.REQUEST)
     viewer = browser_viewer.Viewer(data)
+    engine.receiving_for_tab = viewer.receiving
     engine.start(lambda problem: show(share=problem))
     next_update = time.monotonic() + FIRST_UPDATE_SECONDS
     if len(arguments) == 4 and arguments[2] == "--companion-update-error":
