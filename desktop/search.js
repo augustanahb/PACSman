@@ -266,12 +266,12 @@ const searchResults = createStudyTable(studies, studyColumns(), {
   sortable: true,
   reorderColumns: true,
   columnsKey: "patient-list-columns",
+  visits: true,
+  others: otherDates,
   filters: Boolean(startPage),
   defaultSort: { id: "date", direction: -1 },
   openSelection: true,
   mark: storedMark,
-  visits: true,
-  others: otherDates,
   onOpen: selected => retrieveSelected("open", selected),
   onContext(event, row) {
     const selected = searchResults.selection();
