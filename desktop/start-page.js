@@ -1,7 +1,7 @@
 "use strict";
 
 // The patient list. It is the Search page inside the viewer window: the first thing PACSman shows, and the
-// Patient list button brings it back while a study is open.
+// Patient list button brings it back while a study is open. A browser tab has no list, only the notes in this file.
 (() => {
   const byId = id => document.getElementById(id);
   const root = document.documentElement;
@@ -10,6 +10,7 @@
   const loading = byId("dicom-loading");
   const seriesList = byId("series-list");
   const desktop = window.pacsmanDesktop;
+  const listed = !window.pacsmanBrowserTab;
   let frame;
   let overStudy = false; // The list was asked for while a study is open.
   let expected; // The studies that were on screen then. Any other one takes the list away.
@@ -195,16 +196,9 @@
     });
   }
 
-  // The Search page uses the viewer's own connection. In the app, links from the RIS go to the separate Search window.
-  // A browser tab has no such window, so the list finds those studies, also while it is out of sight.
-  const handoffs = window.pacsmanBrowserTab ? {} : { takeHandoff: async () => null, reportRisStatus: async () => {} };
-  window.addEventListener("pacsman-ris-search", () => {
-    if (!frame) createFrame(); // It takes the link once it has loaded.
-    else frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("pacs-ris-handoff"));
-  });
-  window.addEventListener("pacsman-ris-choose", () => { if (noStudy.hidden) show(true); });
+  // The Search page uses the viewer's own connection, but links from the RIS go to the separate Search window.
   window.pacsmanStartPage = Object.freeze({
-    desktop: Object.freeze({ ...desktop, ...handoffs }),
+    desktop: Object.freeze({ ...desktop, takeHandoff: async () => null, reportRisStatus: async () => {} }),
     mayReplace,
     choose: kind => byId("choose-" + kind).click(),
     drag(type, dataTransfer) {
@@ -225,7 +219,7 @@
   function update() {
     if (!noStudy.hidden) overStudy = false;
     else waiting = false;
-    const shown = overStudy || (!noStudy.hidden && loading.hidden && !waiting);
+    const shown = listed && (overStudy || (!noStudy.hidden && loading.hidden && !waiting));
     const changed = shown !== isShown() || (shown && !frame);
     root.classList.toggle("show-study-list", shown);
     showTitle();
@@ -240,7 +234,7 @@
   }
 
   function show(wanted) {
-    overStudy = wanted && noStudy.hidden;
+    overStudy = listed && wanted && noStudy.hidden;
     expected = studiesOnScreen();
     update();
     if (overStudy) frame.contentWindow.focus();

@@ -1,5 +1,14 @@
 "use strict";
 
+// A study as the PACS lists it, with what opening it needs.
+function otherStudyEntry(item, server) {
+  return { study: studyField(item, "0020000D"), patient: studyField(item, "00100020"), server, when: studyDateTime(item),
+    date: studyDate(item), modality: (item["00080061"]?.Value || []).join(", "),
+    title: studyField(item, "00081030") || "DICOM study",
+    instances: Number(String(item.instances ?? studyField(item, "00201208")) || NaN),
+    name: studyField(item, "00100010")?.Alphabetic?.replaceAll("^", " ").trim() || "" };
+}
+
 function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, placeStudy) {
   const panel = document.getElementById("other-studies");
   const list = panel.querySelector("ul");
@@ -64,10 +73,13 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
       return;
     }
     // A study that was still loading when the viewer was closed can be asked for again.
-    const repeated = [running, ...waiting].some(task =>
+    const requested = entry.requested ?? Date.now();
+    const repeated = [running, ...waiting].find(task => !task?.stopped &&
       task?.action === action && task.entry.study === entry.study && task.session === session);
-    if (repeated && action !== "export") return;
-    const requested = Date.now();
+    if (repeated && action !== "export") {
+      if (action === "parent") repeated.requested = requested; // It is wanted again, whatever happened in between.
+      return;
+    }
     // An added study stays on this PC for as long as the ones it was added to.
     const task = { action, entry, options, session, requested, main: action === "add" ? [...first] : [] };
     if (action === "parent") {
@@ -114,17 +126,21 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
     }
   }
 
-  async function retrieve({ action, entry, options, main, session: asked, requested }) {
+  // An entry can have an onStatus of its own. Its second argument tells that the study did not open.
+  async function retrieve(task) {
+    const { action, entry, options, main, session: asked } = task;
+    const say = entry.onStatus ?? onStatus;
     const { study, patient, server } = entry;
     const progress = { message: entry.title, patient: entry.name, detail: entry.date, state: "Opening",
       total: entry.instances > 0 ? entry.instances : undefined };
     const progressive = Boolean(desktop.progressivePacs) && action !== "export";
     const unwanted = () => action === "add" && session !== asked;
-    const request = { requested, name: [entry.name, entry.title].filter(Boolean).join(" · ") };
+    const request = () => ({ requested: task.requested, name: [entry.name, entry.title].filter(Boolean).join(" · ") });
+    let note = "";
     let previewOpened = false;
     let stopped = false; // Another study was opened instead.
     try {
-      onStatus("Opening study…");
+      say("Opening study…");
       showTransfer(progress);
       const response = await desktop.request("/api/retrieve", post({ server, temporary: true, progressive, with: main,
         // Without an id nothing stops it: it does not belong to what this viewer shows.
@@ -143,8 +159,8 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
             const event = JSON.parse(line);
             if (event.preview && !previewOpened && !unwanted()) {
               // The viewer follows the transfer from here and shows each image as it arrives.
-              previewOpened = await desktop.openCachedStudies(event.preview, action, true, request) !== false;
-              if (previewOpened) onStatus("");
+              previewOpened = await desktop.openCachedStudies(event.preview, action, true, request()) !== false;
+              if (previewOpened) say(note);
             }
             if (event.started) progress.state = "Contacting PACS…";
             if (event.phase === "downloading") progress.state = "Downloading";
@@ -155,8 +171,11 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
             if (event.total > 0 && !progress.total) progress.total = event.total;
             if (Number.isInteger(event.instances) && event.cache) result = event;
             if (event.error) failure = event.error;
-            if (event.stopped) stopped = true;
-            if (event.warning) window.alert(event.warning);
+            if (event.stopped) stopped = task.stopped = true;
+            if (event.warning && entry.onStatus) {
+              note = event.warning;
+              if (previewOpened) say(note);
+            } else if (event.warning) window.alert(event.warning);
             if (event.finished) finished = true;
             showTransfer(progress);
           }
@@ -173,15 +192,15 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
         onStatus("");
         void exportStudies(ready, options); // It reports for itself.
       } else if (!previewOpened && !unwanted()) {
-        await desktop.openCachedStudies(ready, action, false, request);
-        onStatus("");
+        await desktop.openCachedStudies(ready, action, false, request());
+        say(note);
       }
     } catch (error) {
       showTransfer({ ...progress, state: stopped ? "Stopped" : "Failed", finished: true });
       if (!previewOpened) placed.delete(study);
       if (placing === study && !previewOpened) placeStudy(placing = undefined);
       // Once a study is on screen, the viewer reports what is missing and offers to retry.
-      if (!previewOpened) onStatus(stopped ? "" : error.message);
+      if (!previewOpened) say(stopped ? "" : error.message, !stopped);
     }
   }
 
@@ -302,11 +321,7 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
         return studyField(item, "00100020") === id && studyField(item, "0020000D")
           && (!values.length || values.some(modality => requested.includes(modality)));
       })
-        .map(item => ({ study: studyField(item, "0020000D"), patient: id, server, when: studyDateTime(item),
-          date: studyDate(item), modality: (item["00080061"]?.Value || []).join(", "),
-          title: studyField(item, "00081030") || "DICOM study",
-          instances: Number(String(item.instances ?? studyField(item, "00201208")) || NaN),
-          name: studyField(item, "00100010")?.Alphabetic?.replaceAll("^", " ").trim() || "" }))
+        .map(item => otherStudyEntry(item, server))
         .concat(added)
         .filter((entry, i, all) => all.findIndex(other => other.study === entry.study) === i)
         .sort((a, b) => (b.when > a.when) - (b.when < a.when));
@@ -317,5 +332,5 @@ function createOtherStudies(desktop, onStatus, showTransfer, monitorDownloads, p
       if (ticket === revision) patientId = undefined;
     }
   }
-  return { show };
+  return { show, open: entry => run("parent", entry) };
 }
