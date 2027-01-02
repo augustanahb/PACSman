@@ -2,15 +2,18 @@
 
 The service runs under its own virtual account, which has no password, no privileges and no access to anything
 except its program folder, Companion's data folder and the folders that hold the cached studies.
+It can also read, but not change, the studies that PACSman downloaded.
 """
 
 import ctypes
 from ctypes import wintypes
 from functools import wraps
+from hashlib import sha1
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 from threading import Event
@@ -33,6 +36,7 @@ ACCOUNT = "NT SERVICE\\" + NAME
 FIREWALL_RULE = "PACSmanCompanionService"
 EXECUTABLE = "PACSman-Companion.exe"
 MODIFY = 0x001301BF  # Read, write, run and delete, but not change permissions or ownership.
+READ = 0x00120089
 STATE_TIMEOUT = 60
 
 
@@ -164,14 +168,14 @@ def windows_errors(function):
 
 
 @windows_errors
-def change_access(folder, sids, mode):
+def change_access(folder, sids, mode, rights=MODIFY):
     """Change what these accounts may do in a folder and everything in it."""
     dacl = win32security.GetNamedSecurityInfo(
         str(folder), win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
     if dacl is None:  # Drives without permissions, such as exFAT, are open to every account.
         return
     dacl.SetEntriesInAcl([{
-        "AccessPermissions": MODIFY, "AccessMode": mode,
+        "AccessPermissions": rights, "AccessMode": mode,
         "Inheritance": win32security.CONTAINER_INHERIT_ACE | win32security.OBJECT_INHERIT_ACE,
         "Trustee": {"TrusteeForm": win32security.TRUSTEE_IS_SID, "TrusteeType": win32security.TRUSTEE_IS_UNKNOWN,
                     "Identifier": sid},
@@ -204,6 +208,40 @@ def open_folder(folder, sids, mode=win32security.GRANT_ACCESS):
     for study in folder.glob("*/*/"):
         if study.resolve() == study:
             inherit_access(study)
+
+
+@windows_errors
+def rights_of_service(folder):
+    """What the folder itself lets the service do. None without permissions, where every account may do anything."""
+    dacl = win32security.GetNamedSecurityInfo(
+        str(folder), win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
+    if dacl is None:
+        return None
+    entries = [dacl.GetAce(index) for index in range(dacl.GetAceCount())]
+    return next((rights for (kind, flags), rights, sid in entries if sid == service_sid()
+                 and kind == win32security.ACCESS_ALLOWED_ACE_TYPE and not flags & win32security.INHERITED_ACE), 0)
+
+
+def service_sid():
+    """The same as account_sid(), also when the service is not installed anymore. Windows derives it from the name."""
+    digest = sha1(NAME.upper().encode("utf-16-le")).digest()
+    return win32security.ConvertStringSidToSid("S-1-5-80-" + "-".join(map(str, struct.unpack("<5I", digest))))
+
+
+def allow_reading(folder):
+    if rights_of_service(folder) == 0:
+        change_access(folder, [service_sid()], win32security.GRANT_ACCESS, READ)
+
+
+def share_folder(folder, shared):
+    """Let the service read PACSman's downloads, or not any longer. Nobody else gets or loses access."""
+    for path in (folder, *folder.glob("*/*/")):
+        if path != folder and path.resolve() != path:
+            continue
+        if shared:
+            allow_reading(path)
+        elif rights_of_service(path):
+            change_access(path, [service_sid()], win32security.REVOKE_ACCESS)
 
 
 def powershell(script, **values):

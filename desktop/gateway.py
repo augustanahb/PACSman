@@ -103,6 +103,8 @@ COMPANION_DEFAULT = CACHE_BASE.parent / "Companion" / "Studies" if sys.platform 
 # The folder chosen in Companion's settings. Companion sets it; PACSman reads it from Companion's settings file.
 COMPANION_FOLDER = None
 COMPANION_FOLDER_READ = None
+# Companion's browser viewer reads the studies that PACSman downloaded from here. It never changes or removes them.
+READ_ONLY_ROOTS = ()
 COMPANION_MODE = os.environ.get("PACSMAN_COMPANION") == "1"
 SESSION_CACHE = Path(os.environ["PACSMAN_SESSION_CACHE"]).resolve() if os.environ.get("PACSMAN_SESSION_CACHE") else None
 SETTINGS_FILE = DATA / "pacs.json"
@@ -227,12 +229,20 @@ def companion_root():
     return COMPANION_FOLDER or COMPANION_DEFAULT
 
 
+def foreign_roots():
+    """The folders with studies that another program keeps and can clear at any moment."""
+    return (*((companion_root(),) if companion_root() is not None else ()), *READ_ONLY_ROOTS)
+
+
+def own_roots():
+    current, previous = DOWNLOAD_LOCATION
+    return tuple(dict.fromkeys((current or CACHE_BASE, CACHE_BASE, *previous, LEGACY_CACHE_BASE)))
+
+
 def download_roots():
     if COMPANION_MODE:
         return (companion_root(),)
-    current, previous = DOWNLOAD_LOCATION
-    companion = (companion_root(),) if companion_root() is not None else ()
-    return tuple(dict.fromkeys((current or CACHE_BASE, CACHE_BASE, *previous, LEGACY_CACHE_BASE, *companion)))
+    return tuple(dict.fromkeys((*own_roots(), *foreign_roots())))
 
 
 def download_location():
@@ -309,6 +319,7 @@ def set_download_location(folder):
                 os.replace(temporary, DOWNLOAD_LOCATION_FILE)
                 DOWNLOAD_LOCATION = current, previous
                 STUDY_LOCATIONS.clear()
+                companion_settings.follow_downloads(sys.modules[__name__])
             except OSError:
                 raise Problem(400, "PACSman could not save the download folder. Choose a folder it can write to.") from None
     finally:
@@ -1891,7 +1902,7 @@ def newer_studies(body):
         directory = cached_directory(study, cache)
         # Companion keeps its copies under a name of its own.
         companion = (cache not in servers and (study, cache) in HELD_STUDIES) or (
-            companion_root() is not None and directory.is_relative_to(companion_root()))
+            any(directory.is_relative_to(root) for root in foreign_roots()))
         server = pick_server() if companion and CONFIG["servers"] else servers.get(cache)
         if not server or server["id"] in unreachable or not extended_io_path(directory).is_dir():
             continue
@@ -2515,7 +2526,7 @@ def viewer_metadata(directory, progress=None):
 
 def cache_study_directories(*, companion=False):
     for base in download_roots():
-        if (base == companion_root()) != companion:
+        if (base in foreign_roots()) != companion:
             continue
         for root in base.glob("*/"):
             if not re.fullmatch(r"[a-f0-9]{16}", root.name):
@@ -2780,7 +2791,7 @@ def hold_opened_study(study, cache):
     try:
         with study_access(study):
             source = persistent_study_directory(study, cache)
-            if source and companion_root() is not None and source.is_relative_to(companion_root()):
+            if source and any(source.is_relative_to(root) for root in foreign_roots()):
                 hold_study(study, cache, source)
     except (Problem, OSError, ValueError, shutil.Error) as error:
         print(f"Opened study not held: {type(error).__name__}", flush=True)
@@ -2940,6 +2951,7 @@ def commit_download(stage, study, cache):
         destination = patient / f"{timestamp} ({suffix})"
     extended_io_path(stage).rename(extended_io_path(destination))
     remember_study(study, cache, destination)
+    companion_settings.share_study(destination)
     return destination
 
 
@@ -3775,6 +3787,7 @@ if __name__ == "__main__":
     DOWNLOAD_LOCATION = load_download_location()
     CONFIG = load_config()
     use_shared_cache()
+    companion_settings.follow_downloads(sys.modules[__name__])
     try:
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             CONFIG["http_port"] = server.server_port

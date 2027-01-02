@@ -20,7 +20,7 @@ from threading import Lock, RLock, Thread
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from companion_settings import SETTINGS_NAME, claim, load_settings, write_json
+from companion_settings import DOWNLOADS_NAME, SETTINGS_NAME, claim, load_settings, read_downloads, write_json
 
 ACTION = "--browser-viewer"
 REQUEST = "browser-start"  # The native messaging host makes this file to have the viewer started.
@@ -271,7 +271,8 @@ def total_memory():
 
 
 def configure(gateway, data):
-    """Use the PACS server of Companion's settings."""
+    """Use the PACS server of Companion's settings, and the studies that PACSman downloaded."""
+    gateway.READ_ONLY_ROOTS = read_downloads(data)
     settings = load_settings(data)
     servers = [gateway.clean_server(settings)] if settings["host"] else []
     gateway.CONFIG = {
@@ -282,12 +283,15 @@ def configure(gateway, data):
     }
 
 
-def signature(path):
-    try:
-        details = path.stat()
-        return details.st_mtime_ns, details.st_size
-    except OSError:
-        return None
+def signature(data):
+    result = []
+    for name in (SETTINGS_NAME, DOWNLOADS_NAME):
+        try:
+            details = (data / name).stat()
+            result.append((details.st_mtime_ns, details.st_size))
+        except OSError:
+            result.append(None)
+    return result
 
 
 def make_handler(gateway, data, pages, secret):
@@ -295,7 +299,7 @@ def make_handler(gateway, data, pages, secret):
     root = assets()
     files = {"/" + path.relative_to(root).as_posix(): path for path in root.rglob("*") if path.suffix in KINDS}
     files["/"] = files["/index.html"]
-    settings = [signature(data / SETTINGS_NAME)]
+    settings = [signature(data)]
     used = [0]
 
     def note_use():
@@ -305,7 +309,7 @@ def make_handler(gateway, data, pages, secret):
             os.utime(data / CONNECTION)
 
     def follow_settings():
-        now = signature(data / SETTINGS_NAME)
+        now = signature(data)
         if now != settings[0]:
             configure(gateway, data)
             settings[0] = now

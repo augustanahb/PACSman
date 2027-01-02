@@ -108,7 +108,9 @@ A report opens its study by itself once it has been on screen for about a second
 
 #### In the browser
 
-Choose **A browser window without an address bar** or **A browser tab** after clicking the extension's icon to see the studies in the browser instead of the app. To switch between the two, first close the window or tab that is open. This needs Companion on the same PC (**Settings > Companion**). The window has the patient and study in its title bar, and opens in the same place the next time. Later studies replace the first one in the same window or tab. They come from what Companion stored on this PC, or otherwise from Companion's PACS server.
+Choose **A browser window without an address bar** or **A browser tab** after clicking the extension's icon to see the studies in the browser instead of the app. To switch between the two, first close the window or tab that is open. This needs Companion on the same PC (**Settings > Companion**). The window has the patient and study in its title bar, and opens in the same place the next time. Later studies replace the first one in the same window or tab. They come from what Companion stored or PACSman downloaded on this PC. Only what is missing there comes from Companion's PACS server.
+
+While Companion is on, PACSman lets it read the download folders. Companion cannot change them, and no other account gets access. This is set once per folder, without a question from Windows, and ends when Companion is turned off. A download folder on a network drive cannot be read this way. The storage limit for downloads stays PACSman's, and opening a study in the browser does not count as using it. A study that PACSman clears stays readable in the browser until it is closed there.
 
 Companion answers only on `127.0.0.1`, normally on port 11115, so nothing leaves the PC and no outside website is involved. The extension asks through PACSman's native messaging host, which reads a secret that only your Windows account and Companion can open. It gets a ticket that works once, within a minute. Requests from other websites are refused. The viewer stops when none has been open for 20 minutes.
 
