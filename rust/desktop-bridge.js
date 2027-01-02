@@ -110,9 +110,9 @@
     reportTransferProgress: progress => invoke("pacs_transfer_progress", { progress }),
     onTransferProgress: callback => listen("pacsman-transfer-progress", event => callback(event.payload)),
     // Resolves to false if the person moved on after they asked for the studies, at `requested`. Once they
-    // have arrived, the viewer then says that they are ready, by this `name`.
-    openCachedStudies: (entries, target, progressive = false, { requested = Date.now(), name } = {}) =>
-      invoke("pacs_open_studies", { entries, target, progressive, requested, name: name?.slice(0, 250) }),
+    // have arrived, the viewer then says that they are ready, by this `name`. Without `focus`, the window in front stays there.
+    openCachedStudies: (entries, target, progressive = false, { requested = Date.now(), name, focus } = {}) =>
+      invoke("pacs_open_studies", { entries, target, progressive, requested, name: name?.slice(0, 250), focus }),
     // The person looked at something else at this time. `changed` if the study on screen went away too.
     browsed: (at = Date.now(), changed = false) => invoke("pacs_browsed", { at, changed }),
     // Whether they did so after they asked for a study at this time.
@@ -133,6 +133,9 @@
     readOpenedFile: (id, limit) => invoke("pacs_read_file", { id, limit }),
     defaultApp: (show = false) => invoke("pacs_default_app", { show }),
     risExtension: (show = false) => invoke("pacs_ris_extension", { show }),
+    onRisReport: callback => listen("pacsman-ris-report", callback).then(callback),
+    takeRisReport: () => invoke("pacs_take_report"),
+    openRisReport: accession => invoke("pacs_open_report", { accession }),
     takeHandoff: () => invoke("pacs_take_handoff"),
     reportRisStatus: (text, choose = false) => invoke("pacs_handoff_status", { text, choose }),
     onRisStatus: callback => listen("pacsman-ris-status", event => callback(event.payload)),

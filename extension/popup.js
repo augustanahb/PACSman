@@ -3,15 +3,18 @@
 const byId = id => document.getElementById(id);
 const address = byId("address");
 const enabled = byId("enabled");
+const automatic = byId("automatic");
 const risStatus = byId("ris-status");
 
 // Same form as in background.js. A match pattern without a port covers every port.
 const risPattern = ({ protocol, hostname }) => `${protocol}//${hostname}/*`;
 
 async function showRis() {
-  const saved = await chrome.storage.local.get({ enabled: true, address: "" });
+  const saved = await chrome.storage.local.get({ enabled: true, automatic: true, address: "" });
   enabled.checked = saved.enabled;
   enabled.disabled = false;
+  automatic.checked = saved.automatic;
+  automatic.disabled = !saved.enabled;
   if (saved.address) {
     address.value = saved.address;
     const allowed = await chrome.permissions.contains({ origins: [risPattern(new URL(saved.address))] });
@@ -39,7 +42,11 @@ byId("ris").addEventListener("submit", async event => {
   await showRis();
 });
 
-enabled.addEventListener("change", () => chrome.storage.local.set({ enabled: enabled.checked }));
+enabled.addEventListener("change", () => {
+  automatic.disabled = !enabled.checked;
+  void chrome.storage.local.set({ enabled: enabled.checked });
+});
+automatic.addEventListener("change", () => chrome.storage.local.set({ automatic: automatic.checked }));
 
 async function checkLink() {
   // The host refuses an empty accession and starts nothing, so this only shows whether it answers.

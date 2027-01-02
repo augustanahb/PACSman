@@ -94,7 +94,7 @@ To try this without a real PACS, run `python desktop/mock_pacs.py` and add the s
 
 ### From the browser extension, without prompts
 
-The `extension` folder holds an extension for Brave and Chrome. It opens the studies behind **View Image** in the Synapse RIS worklist and report in PACSman. The Windows installer puts it in `%LOCALAPPDATA%\PACSman\extension` for the current user and never adds it to a browser. To use it, load it in the browser profile where you want it:
+The `extension` folder holds an extension for Brave and Chrome. It opens a study in PACSman when its report opens in the Synapse RIS, or when **View Image** is clicked in the worklist or report. The Windows installer puts it in `%LOCALAPPDATA%\PACSman\extension` for the current user and never adds it to a browser. To use it, load it in the browser profile where you want it:
 
 1. In that profile, open `brave://extensions` or `chrome://extensions`, turn on **Developer mode** and leave it on.
 2. Click **Load unpacked** and select the folder. In PACSman, **Settings > RIS extension** can copy its path.
@@ -102,10 +102,13 @@ The `extension` folder holds an extension for Brave and Chrome. It opens the stu
 
 The extension runs only on that address, and the address stays in the browser. PACSman updates replace the files. The extension reloads itself after the next study it opens, or when the browser restarts. Raise `version` in `extension/manifest.json` with every change to the folder, because the extension compares it to notice an update.
 
+A report opens its study by itself once it has been on screen for about a second. Rows in the worklist don't. Refreshing the page, or showing the same report in another tab, does not open the study again. **View Image** always does. If the study in PACSman has measurements, it stays, and PACSman offers to open the one from the report. Click the extension's icon to turn this off.
+
 The installer also includes `pacsman-native-host.exe`, a native messaging host for this extension. The browser starts it for a single message. It starts PACSman with the same link as above, replies and exits.
 
 - Host name: `io.github.augustanahb.pacsman`
 - Request: `{"action":"openStudy","accession":"TEST123"}`, up to 1,024 bytes
+- Optional: `"automatic":true` for a report that was opened without a click on **View Image**
 - Success: `{"ok":true}`. PACSman was started or told about the study. PACSman itself shows progress and problems.
 - Failure: `{"ok":false,"error":"..."}` with `invalid_request`, `forbidden` or `launch_failed`
 

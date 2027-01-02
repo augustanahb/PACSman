@@ -7,11 +7,15 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 const SCHEME: &str = "pacsman-ris:";
 const STATUS_EVENT: &str = "pacsman-ris-status";
+const REPORT_EVENT: &str = "pacsman-ris-report";
+/// Comes before the link when a report was opened in the RIS, without a click on View Image. A web page cannot add it.
+const AUTOMATIC: &str = "--automatic";
 
 /// `accession` is `None` when the link was not valid. The search window reports that.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Handoff {
     accession: Option<String>,
+    automatic: bool,
 }
 
 #[derive(Default)]
@@ -20,6 +24,8 @@ struct State {
     ready: HashSet<String>,
     /// The newest link for each viewer, until its search window takes it.
     pending: HashMap<String, Handoff>,
+    /// The study of the newest report for each viewer, until the viewer takes it and decides whether it may open.
+    reports: HashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -38,8 +44,9 @@ pub fn is_link(argument: &str) -> bool {
 /// Reads the arguments that follow the program name.
 fn from_arguments(arguments: &[String]) -> Option<Handoff> {
     let link = arguments.iter().find(|argument| is_link(argument))?;
-    let accession = if arguments.len() == 1 { accession(link) } else { None };
-    Some(Handoff { accession: accession.map(str::to_owned) })
+    let automatic = arguments[0] == AUTOMATIC;
+    let accession = if arguments.len() == 1 + usize::from(automatic) { accession(link) } else { None };
+    Some(Handoff { accession: accession.map(str::to_owned), automatic })
 }
 
 /// Call after the viewer window exists. A viewer that is still loading gets the link when it is ready.
@@ -50,6 +57,15 @@ pub fn receive(app: &AppHandle, arguments: &[String]) {
         .min_by_key(|label| (label.len(), label.as_str())) else { return };
     let handoffs = app.state::<Handoffs>();
     let Ok(mut state) = handoffs.0.lock() else { return };
+    if let Handoff { accession: Some(accession), automatic: true } = handoff {
+        state.reports.insert(viewer.clone(), accession);
+        if let Some(window) = windows.get(viewer) {
+            show_viewer(window);
+        }
+        let _ = app.emit_to(viewer, REPORT_EVENT, ());
+        return;
+    }
+    state.reports.remove(viewer);
     state.pending.insert(viewer.clone(), handoff);
     if state.ready.contains(viewer) {
         start_search(app, viewer.clone());
@@ -69,7 +85,15 @@ pub fn viewer_closed(app: &AppHandle, viewer: &str) {
     if let Ok(mut state) = app.state::<Handoffs>().0.lock() {
         state.ready.remove(viewer);
         state.pending.remove(viewer);
+        state.reports.remove(viewer);
     }
+}
+
+fn show_viewer(window: &WebviewWindow) {
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.set_focus();
 }
 
 /// The search window finds and opens the study while hidden. The viewer comes to the front and shows progress.
@@ -78,10 +102,7 @@ fn start_search(app: &AppHandle, viewer: String) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let Some(window) = app.get_webview_window(&viewer) else { return };
-        if window.is_minimized().unwrap_or(false) {
-            let _ = window.unminimize();
-        }
-        let _ = window.set_focus();
+        show_viewer(&window);
         let _ = app.emit_to(&viewer, STATUS_EVENT, "Opening the study from the RIS…");
         // A search window that is still loading takes the link itself when it is ready.
         if let Err(error) = tool_window(&app, &window, "search", "pacs-ris-handoff") {
@@ -97,6 +118,25 @@ fn start_search(app: &AppHandle, viewer: String) {
 pub fn pacs_take_handoff(window: WebviewWindow, app: AppHandle) -> Result<Option<Handoff>, String> {
     let viewer = owner_label(&window)?;
     Ok(app.state::<Handoffs>().0.lock().map_err(message)?.pending.remove(viewer))
+}
+
+/// The study of the report that was opened in the RIS.
+#[tauri::command]
+pub fn pacs_take_report(window: WebviewWindow, app: AppHandle) -> Result<Option<String>, String> {
+    Ok(app.state::<Handoffs>().0.lock().map_err(message)?.reports.remove(window.label()))
+}
+
+/// Opens that study, now that the viewer or the person allowed it.
+#[tauri::command]
+pub fn pacs_open_report(window: WebviewWindow, app: AppHandle, accession: String) -> Result<(), String> {
+    if !viewer_label(window.label()) || !crate::accession::is_valid(&accession) {
+        return Err("Invalid RIS study.".into());
+    }
+    let viewer = window.label().to_owned();
+    app.state::<Handoffs>().0.lock().map_err(message)?
+        .pending.insert(viewer.clone(), Handoff { accession: Some(accession), automatic: true });
+    start_search(&app, viewer);
+    Ok(())
 }
 
 /// Shows the progress of a RIS study in the viewer. `choose` shows the search window to pick a study there.
@@ -148,6 +188,20 @@ mod tests {
             assert_eq!(read(&[&format!("pacsman-ris://open/{accession}")]), Some(Some(accession.into())));
         }
         assert_eq!(read(&["PACSMAN-RIS://open/TEST123"]), Some(Some("TEST123".into())));
+    }
+
+    #[test]
+    fn tells_reports_from_clicks() {
+        let read = |arguments: &[&str]| {
+            let arguments: Vec<_> = arguments.iter().map(|argument| argument.to_string()).collect();
+            from_arguments(&arguments).map(|handoff| (handoff.accession, handoff.automatic))
+        };
+        let link = "pacsman-ris://open/TEST123";
+        assert_eq!(read(&[link]), Some((Some("TEST123".into()), false)));
+        assert_eq!(read(&["--automatic", link]), Some((Some("TEST123".into()), true)));
+        assert_eq!(read(&[link, "--automatic"]), Some((None, false)));
+        assert_eq!(read(&["--automatic", link, link]), Some((None, true)));
+        assert_eq!(read(&["--automatic"]), None);
     }
 
     #[test]

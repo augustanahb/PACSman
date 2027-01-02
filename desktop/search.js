@@ -948,7 +948,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
             try {
               task.preview = event.preview;
               previewOpened = await window.pacsmanDesktop.openCachedStudies(event.preview, target, true,
-                { requested: task.requested, name }) !== false;
+                { requested: task.requested, name, focus: !ris?.automatic }) !== false;
               if (previewOpened) reportRisResult();
               if (action === "open" && risHandoff?.running) risHandoff.preview = event.preview;
             } catch (error) {
@@ -1014,7 +1014,7 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
     let movedOn = false;
     if (completed && action !== "download" && !previewOpened) {
       movedOn = await window.pacsmanDesktop.openCachedStudies(ready, target, false,
-        { requested: task.requested, name }) === false;
+        { requested: task.requested, name, focus: !ris?.automatic }) === false;
       reportRisResult();
     } else if (!completed) reportRisResult(lastError);
     const result = movedOn ? "ready" : { download: "downloaded", add: "added", export: "exported" }[action] || (previewOpened ? "received" : "opened");

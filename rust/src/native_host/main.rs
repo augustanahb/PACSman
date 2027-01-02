@@ -20,10 +20,13 @@ const PACSMAN: &str = if cfg!(windows) { "pacsman-rust.exe" } else { "pacsman-ru
 struct Request {
     action: String,
     accession: String,
+    /// The report was opened in the RIS, without a click on View Image.
+    #[serde(default)]
+    automatic: bool,
 }
 
 /// Reads one message: its length as 32 bits in native byte order, then that many bytes of JSON.
-fn read_accession(input: &mut impl Read) -> Option<String> {
+fn read_request(input: &mut impl Read) -> Option<Request> {
     let mut length = [0; 4];
     input.read_exact(&mut length).ok()?;
     let length = u32::from_ne_bytes(length);
@@ -37,7 +40,7 @@ fn read_accession(input: &mut impl Read) -> Option<String> {
         return None;
     }
     let request: Request = serde_json::from_slice(&message).ok()?;
-    (request.action == "openStudy" && accession::is_valid(&request.accession)).then_some(request.accession)
+    (request.action == "openStudy" && accession::is_valid(&request.accession)).then_some(request)
 }
 
 fn write_response(output: &mut impl Write, result: Result<(), &str>) -> io::Result<()> {
@@ -50,10 +53,11 @@ fn write_response(output: &mut impl Write, result: Result<(), &str>) -> io::Resu
     output.flush()
 }
 
-fn open_study(folder: &Path, accession: &str) -> io::Result<()> {
+fn open_study(folder: &Path, request: &Request) -> io::Result<()> {
     #[cfg(windows)]
     keep_pipes_private();
-    let pacsman = Command::new(folder.join(PACSMAN)).arg(format!("pacsman-ris://open/{accession}"))
+    let pacsman = Command::new(folder.join(PACSMAN))
+        .args(request.automatic.then_some("--automatic")).arg(format!("pacsman-ris://open/{}", request.accession))
         .current_dir(folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     // Brave was in front when the user clicked. Pass that on so PACSman can come to the front.
     #[cfg(windows)]
@@ -75,8 +79,8 @@ fn keep_pipes_private() {
 fn serve(registration: &Registration, caller: Option<&str>) -> ExitCode {
     // Brave checks the caller too. This also covers a start by anything else.
     let result = if caller.is_some_and(|caller| registration.allows(caller)) {
-        read_accession(&mut io::stdin().lock()).ok_or("invalid_request")
-            .and_then(|accession| open_study(&registration.folder, &accession).map_err(|_| "launch_failed"))
+        read_request(&mut io::stdin().lock()).ok_or("invalid_request")
+            .and_then(|request| open_study(&registration.folder, &request).map_err(|_| "launch_failed"))
     } else {
         Err("forbidden")
     };
@@ -115,7 +119,7 @@ mod tests {
     fn read(message: &[u8]) -> Option<String> {
         let mut input = (message.len() as u32).to_ne_bytes().to_vec();
         input.extend(message);
-        read_accession(&mut input.as_slice())
+        read_request(&mut input.as_slice()).map(|request| request.accession)
     }
 
     #[test]
@@ -124,6 +128,11 @@ mod tests {
         assert_eq!(read(br#" { "accession": "a.b_c-9", "action": "openStudy" } "#).as_deref(), Some("a.b_c-9"));
         let longest = format!(r#"{{"action":"openStudy","accession":"{}"}}"#, "\\u0041".repeat(64));
         assert_eq!(read(longest.as_bytes()), Some("A".repeat(64)));
+        for (automatic, expected) in [("", false), (r#","automatic":false"#, false), (r#","automatic":true"#, true)] {
+            let message = format!(r#"{{"action":"openStudy","accession":"A"{automatic}}}"#);
+            let input = [&(message.len() as u32).to_ne_bytes(), message.as_bytes()].concat();
+            assert_eq!(read_request(&mut input.as_slice()).unwrap().automatic, expected);
+        }
     }
 
     #[test]
@@ -137,6 +146,7 @@ mod tests {
             r#"{"action":"openStudy","accession":"A/B"}"#, r#"{"action":"openStudy","accession":"A?b"}"#,
             r#"{"action":"openStudy","accession":"A\" --flag"}"#, r#"{"action":"openStudy","accession":"A\n"}"#,
             r#"{"action":"openStudy","accession":"A","extra":1}"#,
+            r#"{"action":"openStudy","accession":"A","automatic":1}"#,
             r#"{"action":"openStudy","accession":"A","accession":"B"}"#,
             r#"{"action":"openStudy","accession":"A"}{"action":"openStudy","accession":"B"}"#,
         ] {
@@ -152,7 +162,7 @@ mod tests {
         assert_eq!(read(&padded[..MAX_MESSAGE as usize]).as_deref(), Some("TEST123"));
         assert_eq!(read(&padded), None);
         for input in [&[][..], &[1, 0], &u32::MAX.to_ne_bytes(), &[50, 0, 0, 0, b'{']] {
-            assert_eq!(read_accession(&mut &input[..]), None);
+            assert!(read_request(&mut &input[..]).is_none());
         }
     }
 

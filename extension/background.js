@@ -43,10 +43,26 @@ async function reloadIfUpdated() {
   if (manifest.version !== chrome.runtime.getManifest().version) chrome.runtime.reload();
 }
 
+// Whether the study of a report should open by itself. A refresh, or another tab with the same report, does not
+// open it again. This also notes the studies opened with View Image.
+async function isNewStudy(tab, accession) {
+  const { last, tabs = {} } = await chrome.storage.session.get(["last", "tabs"]);
+  const isNew = accession !== last && accession !== tabs[tab];
+  await chrome.storage.session.set({ last: accession, tabs: { ...tabs, [tab]: accession } });
+  return isNew;
+}
+let noting = Promise.resolve();
+const noteStudy = (tab, accession) => noting = noting.catch(() => {}).then(() => isNewStudy(tab, accession));
+
+async function openStudy(tab, accession, automatic) {
+  const isNew = await noteStudy(tab, accession);
+  return automatic && !isNew ? { ok: true } : askPacsman(accession, automatic);
+}
+
 // Only the content script on the RIS page sends messages.
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.tab || request?.action !== "openStudy") return;
-  void askPacsman(String(request.accession)).then(reply => {
+  void openStudy(sender.tab.id, String(request.accession), request.automatic === true).then(reply => {
     sendResponse(reply);
     // Later, so that the page gets its reply first.
     setTimeout(() => reloadIfUpdated().catch(console.error), 1000);

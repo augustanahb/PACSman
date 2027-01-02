@@ -11,10 +11,10 @@ const hostMessages = {
 };
 
 // Brave starts the PACSman host for this one message, with no page navigation and no prompt.
-async function askPacsman(accession) {
+async function askPacsman(accession, automatic = false) {
   let error;
   try {
-    const reply = await chrome.runtime.sendNativeMessage(hostName, { action: "openStudy", accession });
+    const reply = await chrome.runtime.sendNativeMessage(hostName, { action: "openStudy", accession, automatic });
     if (reply?.ok === true) return { ok: true };
     error = reply?.error;
   } catch (failure) {
