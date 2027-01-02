@@ -114,7 +114,7 @@
 .windows-titlebar .toolbar:has(.empty-tool-group.display-controls) .toolbar-end { margin-left: 0; }
 /* When even the icons are tight, the active tool drops its name too. */
 .windows-titlebar .compact-tools .tool-group .shortcut-tool[aria-pressed="true"]:enabled { width: 32px; padding: 0; }
-.windows-titlebar .compact-tools :is(.tool-group .shortcut-tool:not(#toggle-volume-rendering, #toggle-mpr) small, .window-preset-label) { display: none; }
+.windows-titlebar .compact-tools :is(.tool-group .shortcut-tool:not(#toggle-volume-rendering) small, .window-preset-label) { display: none; }
 
 .windows-titlebar .more-tools summary {
   display: grid;
