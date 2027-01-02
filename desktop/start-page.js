@@ -74,28 +74,55 @@
   function offer({ entries, name }) {
     if (entries.every(entry => studiesOnScreen().has(entry.study))) return;
     for (const row of [...readyStudies.children]) if (row.studies.some(study => entries.some(entry => entry.study === study))) row.remove();
+    const row = addNote((name || "The study") + (entries.length > 1 ? " are ready" : " is ready"), async () => {
+      if (!await mayReplace(row.studies, name || "the study that is ready")) return;
+      row.remove();
+      desktop.openCachedStudies(entries, "parent").catch(error => { byId("image-status").textContent = String(error); });
+    });
+    row.studies = entries.map(entry => entry.study);
+    setTimeout(() => row.remove(), 15000);
+  }
+
+  function addNote(words, onOpen) {
     const row = document.createElement("p");
     const text = document.createElement("span");
     const open = document.createElement("button");
     const close = document.createElement("button");
-    text.textContent = (name || "The study") + (entries.length > 1 ? " are ready" : " is ready");
+    row.studies = [];
+    text.textContent = words;
     open.type = close.type = "button";
     open.textContent = "Open";
     close.textContent = "×";
     close.className = "close-button";
     close.setAttribute("aria-label", "Close message");
-    row.studies = entries.map(entry => entry.study);
-    open.onclick = async () => {
-      if (!await mayReplace(row.studies, name || "the study that is ready")) return;
-      row.remove();
-      desktop.openCachedStudies(entries, "parent").catch(error => { byId("image-status").textContent = String(error); });
-    };
+    open.onclick = onOpen;
     close.onclick = () => row.remove();
     row.append(text, open, close);
     readyStudies.append(row);
     while (readyStudies.children.length > 3) readyStudies.firstChild.remove();
-    setTimeout(() => row.remove(), 15000);
+    return row;
   }
+
+  // A report was opened in the RIS. Its study opens by itself, unless that would remove measurements.
+  let heldReport;
+  async function openReport() {
+    const accession = await desktop.takeRisReport();
+    if (!accession) return;
+    heldReport?.remove();
+    const open = () => desktop.openRisReport(accession).catch(error => { byId("image-status").textContent = String(error); });
+    if (noStudy.hidden && window.pacsmanViewer.accessions().includes(accession)) {
+      browsed(); // Another study that is still on its way must not replace it.
+      if (overStudy) show(false);
+      return;
+    }
+    if (!noStudy.hidden || !window.pacsmanViewer.hasMeasurements()) return open();
+    heldReport = addNote(`Accession number ${accession} is open in the RIS. Opening it here removes your measurements.`, () => {
+      heldReport.remove();
+      void open();
+    });
+    heldReport.className = "held-report";
+  }
+  desktop.onRisReport(() => openReport().catch(console.error)).catch(console.error);
 
   const browsed = (at, changed) => desktop.browsed(at, changed).catch(console.error);
   // Working on the study on screen. The first second after asking for another one does not count.
@@ -168,9 +195,16 @@
     });
   }
 
-  // The Search page uses the viewer's own connection. Links from the RIS still go to the separate Search window.
+  // The Search page uses the viewer's own connection. In the app, links from the RIS go to the separate Search window.
+  // A browser tab has no such window, so the list finds those studies, also while it is out of sight.
+  const handoffs = window.pacsmanBrowserTab ? {} : { takeHandoff: async () => null, reportRisStatus: async () => {} };
+  window.addEventListener("pacsman-ris-search", () => {
+    if (!frame) createFrame(); // It takes the link once it has loaded.
+    else frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("pacs-ris-handoff"));
+  });
+  window.addEventListener("pacsman-ris-choose", () => { if (noStudy.hidden) show(true); });
   window.pacsmanStartPage = Object.freeze({
-    desktop: Object.freeze({ ...desktop, takeHandoff: async () => null, reportRisStatus: async () => {} }),
+    desktop: Object.freeze({ ...desktop, ...handoffs }),
     mayReplace,
     choose: kind => byId("choose-" + kind).click(),
     drag(type, dataTransfer) {
@@ -228,6 +262,7 @@
     if (!event.detail.length) browsed(Date.now(), true); // Files from this PC.
     if (warning.open) warning.close("cancel"); // What it asks about is changing.
     for (const row of [...readyStudies.children]) if (row.studies.some(study => event.detail.includes(study))) row.remove();
+    heldReport?.remove(); // The measurements it protects are going away.
     const open = studiesOnScreen();
     if (overStudy && event.detail.every(study => open.has(study))) show(false);
   });

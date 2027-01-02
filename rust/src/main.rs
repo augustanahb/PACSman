@@ -375,7 +375,7 @@ fn pacs_moved_on(window: WebviewWindow, app: AppHandle, requested: f64) -> Resul
 #[tauri::command]
 async fn pacs_open_studies(
     window: WebviewWindow, app: AppHandle, entries: Vec<Study>, target: String, progressive: Option<bool>,
-    requested: Option<f64>, name: Option<String>,
+    requested: Option<f64>, name: Option<String>, focus: Option<bool>,
 ) -> Result<bool, String> {
     let from_viewer = viewer_label(window.label());
     let owner = if from_viewer { window.label() } else { owner_label(&window)? };
@@ -465,7 +465,9 @@ async fn pacs_open_studies(
         close_tool(&window);
     }
     destination.show().map_err(message)?;
-    destination.set_focus().map_err(message)?;
+    if focus.unwrap_or(true) {
+        destination.set_focus().map_err(message)?;
+    }
     Ok(true)
 }
 
@@ -685,7 +687,7 @@ fn main() {
         .manage(LastViewerPosition::default())
         .manage(handoff::Handoffs::default())
         .manage(files::OpenedFiles::default())
-        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, handoff::pacs_ris_extension, handoff::pacs_take_handoff, handoff::pacs_handoff_status, files::pacs_take_files, files::pacs_files_beside, files::pacs_read_file, files::pacs_default_app, pacs_browsed, pacs_moved_on, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_set_companion_folder, companion::pacs_companion_service, pacs_check_update, pacs_portable_update, pacs_relaunch_update, viewer_hardware, pacs_transfer_progress])
+        .invoke_handler(tauri::generate_handler![pacs_connection, pacs_show_tool, pacs_take_studies, handoff::pacs_ris_extension, handoff::pacs_take_handoff, handoff::pacs_take_report, handoff::pacs_open_report, handoff::pacs_handoff_status, files::pacs_take_files, files::pacs_files_beside, files::pacs_read_file, files::pacs_default_app, pacs_browsed, pacs_moved_on, pacs_open_studies, pacs_close_studies, pacs_export, save_snapshot, pacs_set_download_location, pacs_set_companion_folder, companion::pacs_companion_service, pacs_check_update, pacs_portable_update, pacs_relaunch_update, viewer_hardware, pacs_transfer_progress])
         .on_window_event(|window, event| {
             if window.label() == "viewer-1" && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }) && let Some(viewer) = window.app_handle().get_webview_window("viewer-1") {
                 remember_viewer_position(&viewer, matches!(event, WindowEvent::CloseRequested { .. }));
