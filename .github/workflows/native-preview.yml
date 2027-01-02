@@ -1,0 +1,77 @@
+# Builds the separate native preview, which is not part of the installer. A version in native/Cargo.toml that has no
+# release yet is published as a pre-release, so the current app's updater, which follows the latest release, ignores it.
+name: Build native preview
+
+on:
+  push:
+    branches: [rust, claude/project-thread-93jjlj]
+    paths: ['native/**', '.github/workflows/native-preview.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: rustup default 1.100.1
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: native-${{ runner.os }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: native-${{ runner.os }}-${{ hashFiles('native/Cargo.lock') }}-
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - name: Open and scroll a synthetic study
+        shell: pwsh
+        run: |
+          cargo run --release --locked --example synthetic -- "$env:RUNNER_TEMP/ct" 200 512 1
+          $app = Start-Process target/release/pacsman-native.exe -ArgumentList '--measure', "$env:RUNNER_TEMP/report.json", "$env:RUNNER_TEMP/ct" -PassThru
+          if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'The preview did not finish.' }
+          Get-Content "$env:RUNNER_TEMP/report.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PACSman-Native-Preview-Windows-x64
+          path: native/target/release/pacsman-native.exe
+          if-no-files-found: error
+
+  publish:
+    needs: windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: PACSman-Native-Preview-Windows-x64
+          path: preview
+      - name: Publish a new version as a pre-release
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
+          tag="native-preview-v$version"
+          if gh api "repos/$GH_REPO/releases" --paginate --jq '.[].tag_name' | grep -Fxq "$tag"; then
+            echo "$tag is already published."
+            exit 0
+          fi
+          mv preview/pacsman-native.exe PACSman-Native-Preview.exe
+          gh release create "$tag" PACSman-Native-Preview.exe --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "PACSman Native Preview $version (test version)" --notes-file native/RELEASE.md

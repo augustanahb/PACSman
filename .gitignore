@@ -7,3 +7,4 @@ pacs.json
 /dist/
 /rust/target/
 /rust/viewer-assets/
+/native/target/
