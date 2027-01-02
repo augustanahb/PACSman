@@ -101,6 +101,8 @@ let storedRun = 0;
 // `waiting` holds the list back while the PACS is still being asked.
 let search = { found: [], server: "" };
 const SEARCH_LIMIT = 200;
+const COUNT_SHOWN = 3000; // Milliseconds.
+let countTimer;
 
 function storedMark(entry) {
   const here = onThisPc[entry.study]?.instances ?? 0;
@@ -193,7 +195,11 @@ function showCount() {
     ? `${count} of ${search.total} studies match the filters${cut && "." + cut}`
     : cut ? `${search.total} studies.${cut}` : `${search.total} ${kind} ${search.total === 1 ? "study" : "studies"}`;
   // A transfer reports in the same place, so only a changed count is written there.
-  if (search.count !== text) status.textContent = search.count = text;
+  if (search.count === text) return;
+  status.textContent = search.count = text;
+  // The list speaks for itself after a moment, unless it is empty.
+  clearTimeout(countTimer);
+  if (count && !search.narrowing) countTimer = setTimeout(() => { if (status.textContent === text) status.textContent = ""; }, COUNT_SHOWN);
 }
 
 // Whether a stored study is one that the PACS would list for this search.
