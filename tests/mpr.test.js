@@ -406,6 +406,21 @@ test("a thin series still fits in memory on a nearly full 8 GB PC", () => {
   }
 });
 
+test("only PCs with memory to spare keep many MPR series ready", () => {
+  const gib = 1024 ** 3;
+  const performanceContext = vm.createContext({ Math });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "viewer", "viewer-performance.js"), "utf8") +
+    "\nthis.choose = viewerPerformance.choose;", performanceContext);
+  const retained = (total, available, adapters = []) => performanceContext.choose(
+    { totalBytes: total * gib, availableBytes: available * gib, commitAvailableBytes: null, logicalCores: 12, viewers: 1, adapters },
+    { available: true, renderer: "" }, "auto").retained;
+  const card = [{ name: "Card", dedicatedBytes: 16 * gib }];
+  assert.strictEqual(retained(32, 20, card), 16);
+  assert.strictEqual(retained(16, 9), 8);
+  assert.strictEqual(retained(8, 5), 4);
+  assert.strictEqual(retained(32, 1, card), 4, "memory is short");
+});
+
 test("a series opens at the level of the image it replaces", () => {
   const stack = (levels, { frame = "1.2", axes = [1, 0, 0, 0, 1, 0], x = 0 } = {}) => levels.map(z => ({
     "00200052": { Value: [frame] }, "00200037": { Value: axes }, "00200032": { Value: [x, 0, z] },
