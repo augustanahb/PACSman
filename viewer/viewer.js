@@ -2551,7 +2551,7 @@ function start() {
   const defaultTitle = document.title;
   function showPatientDetails(item) {
     studyMetadata = item;
-    document.title = [name(item), value(item, "00081030"), "PACSman"]
+    document.title = [name(item), value(item, "00081030") || "Untitled study", "PACSman"]
       .map(part => String(part || "").trim()).filter(Boolean).join(" - ");
     const study = value(item, "0020000D");
     otherStudies?.show(String(value(item, "00100020") || ""),

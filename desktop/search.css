@@ -1,6 +1,6 @@
 /* Clicking or Ctrl+A does not highlight the text of this page. What is typed and the messages can still be copied. */
 .search-window { user-select: none; }
-.search-window :is(input, textarea, #notices) { user-select: text; }
+.search-window :is(input, textarea, #notices, #cut-notice) { user-select: text; }
 .search-window { display: block; min-height: 0; height: 100dvh; }
 .search-window .search-layout { display: grid; grid-template-columns: clamp(226px, 24%, 290px) minmax(0, 1fr); gap: 8px; height: 100%; min-height: 0; padding: 8px; }
 .search-filters { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 12px; overflow: auto; background: var(--surface); border-radius: 20px; }
@@ -38,14 +38,15 @@
 .search-window #status { margin: 12px 4px; overflow-wrap: anywhere; }
 .search-window #status:empty { display: none; }
 #notices { display: grid; gap: 6px; }
-#notices :is(p, .notice) { min-width: 0; margin: 0; padding: 10px 14px; border-radius: 16px; background: var(--tonal); color: #fff; font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
-#notices :is([hidden], p:empty) { display: none; }
+:is(#notices :is(p, .notice), #cut-notice) { min-width: 0; margin: 0; padding: 10px 14px; border-radius: 16px; background: var(--tonal); color: #fff; font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
+#notices :is([hidden], p:empty), #cut-notice[hidden] { display: none; }
+.search-window #cut-notice { flex: none; margin-top: auto; }
 #ready-studies { display: grid; gap: 6px; }
-#ready-studies p, #notices .notice { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
+#ready-studies p, #notices .notice, #cut-notice:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
 #ready-studies span { grid-area: 1 / 1; }
 #ready-studies button:not(.close-button) { grid-area: 2 / 1 / auto / span 2; min-height: 30px; padding: 2px 14px; }
-#notices .close-button { grid-area: 1 / 2; display: grid; place-items: center; width: 22px; min-height: 22px; margin-right: -6px; padding: 0; border-radius: 50%; background: none; color: inherit; font-size: 17px; line-height: 1; }
-#notices .close-button:hover { background: var(--hover); }
+:is(#notices, #cut-notice) .close-button { grid-area: 1 / 2; display: grid; place-items: center; width: 22px; min-height: 22px; margin-right: -6px; padding: 0; border-radius: 50%; background: none; color: inherit; font-size: 17px; line-height: 1; }
+:is(#notices, #cut-notice) .close-button:hover { background: var(--hover); }
 .search-window #pacs-transfer { position: static; flex: none; width: auto; margin-top: auto; padding: 12px 14px; border: 0; border-radius: 16px; background: var(--tonal); color: var(--tonal-text); box-shadow: none; }
 #pacs-transfer-progress:not([hidden]) { width: 100%; margin-top: 8px; }
 

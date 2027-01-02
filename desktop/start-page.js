@@ -20,12 +20,18 @@
   message.id = "study-list-message";
   message.setAttribute("role", "status");
 
-  // The window title, where the image tools are while a study is open. It names the study behind the list.
+  // The name of the app, where the image tools are while a study is open.
   const title = document.createElement("div");
   title.id = "app-title";
-  title.innerHTML = '<img src="/desktop/icons/pacsman.png" width="20" height="20" alt=""><span></span>';
+  title.innerHTML = '<img src="/desktop/icons/pacsman.png" width="20" height="20" alt="">PACSman';
   document.querySelector("header").append(title);
-  function showTitle() { title.lastChild.textContent = noStudy.hidden ? document.title : "PACSman"; }
+  // The window title names the study on screen, and only the app while the list is there.
+  let studyTitle;
+  function showTitle() {
+    if (document.title !== "PACSman") studyTitle = document.title;
+    const wanted = root.classList.contains("show-study-list") ? "PACSman" : studyTitle;
+    if (document.title !== wanted) document.title = wanted;
+  }
   showTitle();
   new MutationObserver(showTitle).observe(document.querySelector("title"), { childList: true });
 
@@ -185,10 +191,10 @@
   function update() {
     if (!noStudy.hidden) overStudy = false;
     else waiting = false;
-    showTitle();
     const shown = overStudy || (!noStudy.hidden && loading.hidden && !waiting);
     const changed = shown !== isShown() || (shown && !frame);
     root.classList.toggle("show-study-list", shown);
+    showTitle();
     button.setAttribute("aria-pressed", String(shown));
     button.setAttribute("aria-label", overStudy ? "Back to the study" : "Patient list");
     if (!changed) return;
