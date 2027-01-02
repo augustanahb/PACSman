@@ -713,11 +713,18 @@ async function queueManagedDownload(selected) {
 
 async function retrieveSelected(action, selected = searchResults.selection(), exportOptions = {}, requested = Date.now()) {
   if (!selected.length) return;
+  const name = selected.length > 1 ? selected.length + " studies"
+    : [patientName(selected[0]), String(studyField(selected[0], "00081030")).trim() || "DICOM study"].filter(Boolean).join(" · ");
   if (action === "open") {
-    browsed(requested); // An earlier study that is still on its way does not open anymore.
     const same = task => task.action === "open" && task.selected.length === selected.length &&
       task.selected.every((entry, index) => entry.study === selected[index].study && entry.server === selected[index].server);
-    const task = [...retrievals, ...queuedTransfers].find(task => same(task) && !task.stopped);
+    const findTask = () => [...retrievals, ...queuedTransfers].find(task => same(task) && !task.stopped);
+    if (startPage && !findTask()) {
+      if (!await startPage.mayReplace(selected.map(({ study }) => study), name.replace(", ", " "))) return;
+      requested = Date.now();
+    }
+    browsed(requested); // An earlier study that is still on its way does not open anymore.
+    const task = findTask();
     if (task) {
       task.requested = Math.max(task.requested, requested);
       if (task.preview) {
@@ -740,8 +747,6 @@ async function retrieveSelected(action, selected = searchResults.selection(), ex
   const task = { action, selected: [...selected], requested };
   const searchAtStart = searchRun;
   retrievals.push(task);
-  const name = selected.length > 1 ? selected.length + " studies"
-    : [patientName(selected[0]), String(studyField(selected[0], "00081030")).trim() || "DICOM study"].filter(Boolean).join(" · ");
   const ris = action === "open" && risHandoff?.study === selected[0] ? risHandoff : undefined;
   showRisMessage(ris ? `Opening the study with accession number ${ris.accession}…` : "");
   const progressive = window.pacsmanDesktop?.progressivePacs && ["open", "add", "new"].includes(action);
