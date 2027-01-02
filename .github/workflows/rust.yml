@@ -177,7 +177,10 @@ jobs:
           if ($viewer.HasExited) { throw 'The viewer did not stay open' }
           if (!$viewer.CloseMainWindow() -or !$viewer.WaitForExit(30000)) { throw 'The viewer did not close' }
           Start-Sleep 5
-          if (Get-Process -Name 'PACSman-*' -ErrorAction SilentlyContinue) { throw 'Closing the viewer started an update' }
+          # Not every PACSman process: the gateway of the viewer that was stopped above may still run.
+          $started = Get-Process -Name 'PACSman-update-helper', 'PACSman-*-Setup' -ErrorAction SilentlyContinue
+          if ($started) { throw "Closing the viewer started an update: $($started.Name)" }
+          Write-Output "Still running: $((Get-Process -Name 'PACSman-*' -ErrorAction SilentlyContinue).Name)"
           if (!(Test-Path -LiteralPath $waiting) -or (Test-Path -LiteralPath $companion)) { throw 'The update did not wait for Relaunch' }
           Write-Output 'Checking: Relaunch'
           # A copy of the viewer installs the update without a window and opens PACSman again.
