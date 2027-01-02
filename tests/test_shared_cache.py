@@ -725,6 +725,24 @@ class SharedCacheTests(unittest.TestCase):
         self.sync()
         self.assertEqual(len([study for study in STUDIES if self.share.directory(study)]), 6)
 
+    def test_companion_without_background_downloads(self):
+        kept = self.cache_study(37)
+        new = f"{ROOT_UID}.38"
+        STUDIES[new] = [ct(new, n) for n in range(1, 4)]
+        statuses = []
+        companion.reconcile(gateway, {**self.settings, "download": False}, lambda: False, statuses.append)
+        self.assertEqual(SENT, [])
+        self.assertIsNotNone(self.share.directory(kept))
+        self.assertIsNone(self.share.directory(new))
+        self.assertTrue(statuses[-1].startswith("On · background downloads are off · "), statuses)
+        # Settings from before this choice existed go on downloading.
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / companion_settings.SETTINGS_NAME).write_text('{"host": "127.0.0.1"}')
+        self.assertTrue(companion_settings.load_settings(folder)["download"])
+        self.sync()
+        self.assertIsNotNone(self.share.directory(new))
+
     def test_companion_knows_when_another_pc_reads_a_study(self):
         study = self.cache_study(36)
         self.share.used_at = None
@@ -1039,7 +1057,7 @@ class SharedCacheTests(unittest.TestCase):
                          ("127.0.0.1", self.pacs_port, True, False))
         shown = json.loads(self.call("/api/companion", {"interval": "30", "storage": "80", "share": True}))
         self.assertEqual((shown["interval"], shown["storage"], shown["share"]), (30, 80, True))
-        for wrong in ({"interval": 0}, {"storage": 0}, {"interval": ""}, {"share": "yes"}, {"host": "10.0.0.1"},
+        for wrong in ({"interval": 0}, {"storage": 0}, {"interval": ""}, {"share": "yes"}, {"download": 1}, {"host": "10.0.0.1"},
                       {"folder": str(self.folder)}, {"share_port": 0}):
             self.refused("/api/companion", wrong)
         self.assertEqual(saved()["interval"], 30)

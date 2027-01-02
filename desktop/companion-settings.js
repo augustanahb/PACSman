@@ -10,7 +10,7 @@
   const enabled = byId("enabled");
   const status = byId("status");
   const problem = byId("problem");
-  const fields = { server: byId("server"), storage: byId("storage"), interval: byId("interval"), speed: byId("speed"),
+  const fields = { download: byId("download"), server: byId("server"), storage: byId("storage"), interval: byId("interval"), speed: byId("speed"),
     local_ae: byId("local-ae"), listener_port: byId("listener-port"), share: byId("share"), share_port: byId("share-port") };
   const POLL = 3000;
   let current;
@@ -48,7 +48,8 @@
     }
     status.hidden = !status.textContent;
     enabled.disabled = busy || current.service === "other" || (!on && !bundled);
-    byId("check").hidden = !on || busy;
+    byId("check").hidden = !on || busy || !current.download;
+    byId("interval-row").hidden = byId("speed-row").hidden = !current.download;
     const servers = current.servers.map(({ id, name }) => new Option(name, id));
     // A server that is only in Companion's own settings stays selected until another one is chosen.
     if (!current.server) servers.unshift(new Option(current.address || "Add one under Server", ""));

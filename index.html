@@ -249,7 +249,7 @@
         <h3 id="settings-companion-title">Companion</h3>
         <div class="settings-card">
           <label class="settings-row">
-            <span><strong>Download studies in the background</strong><small>Keeps recent CT and MR studies ready on this PC, also while PACSman is closed. Windows asks for an administrator when you turn this on or off.</small></span>
+            <span><strong>Use Companion on this PC</strong><small>Works in the background, also while PACSman is closed. Windows asks for an administrator when you turn this on or off.</small></span>
             <input type="checkbox" id="companion-enabled" disabled>
           </label>
           <div class="settings-row" id="companion-status-row">
@@ -258,21 +258,25 @@
           </div>
         </div>
         <p id="companion-problem" class="settings-error" role="alert" hidden></p>
-        <h4>What it downloads</h4>
+        <h4>Studies</h4>
         <div class="settings-card">
           <label class="settings-row">
-            <span><strong>PACS server</strong><small>Studies from today and yesterday.</small></span>
+            <span><strong>Download recent studies</strong><small>Keeps the CT and MR studies of today and yesterday ready on this PC. When this is off, a browser tab still gets the study you open from the PACS.</small></span>
+            <input type="checkbox" id="companion-download">
+          </label>
+          <label class="settings-row">
+            <span><strong>PACS server</strong></span>
             <select id="companion-server"></select>
           </label>
           <label class="settings-row">
             <span><strong>Storage limit (GB)</strong><small>The oldest studies make room for new ones. Studies you download yourself have their own limit.</small></span>
             <input type="number" id="companion-storage" min="1" max="100000" step="any" required>
           </label>
-          <label class="settings-row">
+          <label class="settings-row" id="companion-interval-row">
             <span><strong>Check every (minutes)</strong></span>
             <input type="number" id="companion-interval" min="1" max="1440" step="1" required>
           </label>
-          <label class="settings-row">
+          <label class="settings-row" id="companion-speed-row">
             <span><strong>Speed limit (MB/s)</strong><small>0 means no limit.</small></span>
             <input type="number" id="companion-speed" min="0" max="10000" step="any" required>
           </label>
@@ -284,7 +288,7 @@
             </div>
           </div>
           <label class="settings-row">
-            <span><strong>AE Title</strong><small>The name this PC gives the PACS for background downloads.</small></span>
+            <span><strong>AE Title</strong><small>The name Companion gives the PACS.</small></span>
             <input id="companion-local-ae" maxlength="16" autocomplete="off" spellcheck="false" required>
           </label>
           <label class="settings-row" id="companion-listener-row" hidden>

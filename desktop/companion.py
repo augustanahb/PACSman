@@ -177,8 +177,10 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
             patient.rmdir()
 
     queue_file = active_root / "queue.json"
-    status("Checking CT and MR studies from the last two days")
-    items = recent_studies(gateway, server)
+    items = {}
+    if settings["download"]:
+        status("Checking CT and MR studies from the last two days")
+        items = recent_studies(gateway, server)
     if interrupted():
         return
     eligible = set(items)
@@ -402,7 +404,8 @@ def reconcile(gateway, settings, interrupted, status, *, next_check=None, pausin
     detail = f" · {failures} could not be downloaded" if failures else ""
     if storage_blocked:
         detail += " · storage limit reached"
-    status(f"Idle · {len(cached)} studies ready{detail}")
+    state = "Idle" if settings["download"] else "On · background downloads are off"
+    status(f"{state} · {len(cached)} studies ready{detail}")
 
 
 class Engine:

@@ -25,6 +25,7 @@ SERVICE_RESTART_SECONDS = 180
 MIB = 1024 ** 2
 DEFAULTS = {
     "auto_update": True,
+    "download": True,  # Recent studies, in the background. Without it, Companion only gets the studies a person opens.
     "storage": 50, "interval": 15, "speed": 0, "host": "",
     "port": 104, "ae_title": "", "local_ae": "", "listener_port": 11113,
     "retrieve": "C-GET", "model": "study", "share": False, "share_port": 11114,
@@ -118,7 +119,7 @@ def choose_folder(gateway, settings, selection):
 
 IDENTITY = "share.pem"
 # What the settings screen may change. The rest comes from the server settings that PACSman already has.
-FIELDS = {"storage", "interval", "speed", "local_ae", "listener_port", "share", "share_port"}
+FIELDS = {"download", "storage", "interval", "speed", "local_ae", "listener_port", "share", "share_port"}
 stopped_at = None
 
 
@@ -175,8 +176,9 @@ def tray_at_work(gateway):
 
 
 def caches(gateway, server):
-    """Tell whether Companion is at work on this PC and gets its studies from this PACS server."""
-    return uses(load_settings(data_folder(gateway)), server) and tray_at_work(gateway)
+    """Tell whether Companion is at work on this PC and downloads recent studies from this PACS server."""
+    settings = load_settings(data_folder(gateway))
+    return settings["download"] and uses(settings, server) and tray_at_work(gateway)
 
 
 def code(gateway):
@@ -257,7 +259,7 @@ def change(gateway, body):
     try:
         # An older Companion with a tray icon could turn this off.
         updated = {**settings, "auto_update": True, **{key: body[key] for key in FIELDS & body.keys()}}
-        if not isinstance(updated["share"], bool) or not isinstance(updated["local_ae"], str):
+        if not all(isinstance(updated[key], bool) for key in ("download", "share")) or not isinstance(updated["local_ae"], str):
             raise ValueError("Invalid Companion settings.")
         if body.get("server"):
             updated.update(connection(gateway, gateway.pick_server(body["server"])))
