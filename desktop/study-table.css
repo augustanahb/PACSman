@@ -45,7 +45,7 @@ svg.symbol { width: 18px; height: 18px; flex: none; fill: currentColor; stroke: 
 .visit-toggle[aria-expanded="true"] svg { rotate: 90deg; }
 [aria-selected="true"] .visit-toggle { color: #fff; }
 [aria-selected="true"] .visit-toggle:hover:enabled { background: #fff3; color: #fff; }
-.study-table tbody tr:is(.visit-open, .visit-study) td { border-radius: 0; }
+.study-table tbody tr:is(.visit-open, .visit-study) td:is(:first-child, :last-child) { border-radius: 0; }
 .study-table tbody tr.visit-open td:first-child { border-top-left-radius: 14px; }
 .study-table tbody tr.visit-open td:last-child { border-top-right-radius: 14px; }
 .study-table tbody tr.visit-end td:first-child { border-bottom-left-radius: 14px; }
