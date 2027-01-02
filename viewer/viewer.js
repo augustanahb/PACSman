@@ -4547,6 +4547,8 @@ function start() {
     rulerMenu.disabled = byId("measure").disabled;
     byId("ellipse").disabled = !image || !!image.color || !isCtSurface(activeSurface);
     windowPresetMenu.disabled = !image || !!image.color;
+    byId("toggle-mpr").disabled = !displayed ||
+      !(gridLayout ? gridPanes.get(activeSurface.id)?.geometry : currentGeometry || dropZone.classList.contains("mpr"));
     updateWindowPresetLabel();
     const comparisonGuides = comparison?.columns.some(({ states }) =>
       states[0].geometry && states.some(state => state.view !== "axial"));
@@ -5185,6 +5187,7 @@ function start() {
   function setMprLayout(visible) {
     if (!visible) setExpandedPane(null);
     dropZone.classList.toggle("mpr", visible);
+    byId("toggle-mpr").setAttribute("aria-pressed", String(visible));
     mprSurfaces.forEach(surface => { surface.closest(".pane").querySelector(".plane-label").hidden = !visible; });
   }
 
@@ -5798,6 +5801,98 @@ function start() {
     if (crosshair) mprSurfaces.forEach(drawMeasurements);
   }
 
+  // Space scrolls the active pane by itself: axial slices from head to toe, then again from the head.
+  const autoScrollInterval = 100;
+  const autoScrollEndPause = 600;
+  let autoScroll = null;
+
+  // Which way autoscroll goes, and how many steps are left that way and behind it.
+  function autoScrollRange(surface) {
+    const grid = gridPanes.get(surface.id);
+    const column = comparison?.byPane.get(grid);
+    const plane = grid ? grid.view : surface.closest(".pane").dataset.plane;
+    const frame = grid ? column?.oblique : oblique;
+    if (frame) {
+      const { geometry, depth } = (grid ? column : { volume }).volume;
+      const normal = frame.views[plane].n;
+      const spacing = grid ? Math.abs(planeCoordinate(grid)[1]) : Math.min(...geometry.spacing, geometry.dz);
+      const direction = plane === "axial" ? (normal[2] < 0 ? 1 : -1) : Math.sign(planeCoordinate({ geometry, view: plane })[1]) || 1;
+      const extent = [(geometry.cols - 1) * geometry.spacing[1], (geometry.rows - 1) * geometry.spacing[0], (depth - 1) * geometry.dz];
+      const steps = sign => Math.max(0, Math.floor(1e-6 + Math.min(...normal.map((axis, i) => {
+        const travel = axis * spacing * sign;
+        return Math.abs(travel) < 1e-9 ? Infinity : ((travel > 0 ? extent[i] : 0) - frame.pivot[i]) / travel;
+      }))));
+      return { direction, ahead: steps(direction), behind: steps(-direction) };
+    }
+    let position, length, direction = 1;
+    if (plane === "axial") {
+      const items = grid ? grid.items : stackItems;
+      position = grid ? grid.index : index;
+      length = items.length;
+      // Patient-space Z increases toward the head.
+      const [first, last] = [items[0], items.at(-1)].map(item => Number(item?.["00200032"]?.Value?.[2]));
+      if (last > first) direction = -1;
+    } else {
+      const geometry = grid ? grid.geometry : (volume || previewVolume || mprCuts)?.geometry;
+      if (!geometry) return null;
+      position = grid ? grid.index : positions[plane];
+      length = grid ? gridLength(grid) : planeLength(plane);
+      // From front to back, or from the patient's right to left.
+      direction = Math.sign(planeCoordinate({ geometry, view: plane })[1]) || 1;
+    }
+    const after = length - 1 - position;
+    return direction > 0 ? { direction, ahead: after, behind: position } : { direction, ahead: position, behind: after };
+  }
+
+  function stopAutoScroll() {
+    if (!autoScroll) return;
+    cancelAnimationFrame(autoScroll.frame);
+    autoScroll = null;
+  }
+
+  function startAutoScroll(surface) {
+    stopAutoScroll();
+    const grid = gridPanes.get(surface.id);
+    const shown = () => core.getEnabledElements().some(entry => entry.element === surface) && core.getImage(surface);
+    const source = () => grid ? grid.items : stack;
+    const plane = () => grid ? grid.view : surface.closest(".pane").dataset.plane;
+    if (volumeRenderJob || !shown() || isJoinedSeries(grid ? grid.items : stackItems)) return;
+    const range = autoScrollRange(surface);
+    if (!range || range.ahead + range.behind < 1) return;
+    const started = { layout: gridLayout, source: source(), plane: plane() };
+    const job = { shownAt: performance.now() - autoScrollInterval };
+    autoScroll = job;
+    const tick = now => {
+      if (autoScroll !== job) return;
+      const image = shown();
+      // It also stops at a slice that could not be shown, so that none is missed unnoticed.
+      if (!image || volumeRenderJob || gridLayout !== started.layout || source() !== started.source ||
+          plane() !== started.plane || !surface.checkVisibility({ visibilityProperty: true }) || document.querySelector("dialog[open]")) {
+        stopAutoScroll();
+        return;
+      }
+      job.frame = requestAnimationFrame(tick);
+      if (job.before) {
+        // Each slice stays up for its full time, counted from when it appears. A slow PC shows fewer per second and skips none.
+        const drawing = image === job.before || pendingDraws.has(surface) ||
+          comparison?.columns.some(column => column.states.some(state => state.loadingAxial || pendingDraws.has(state.surface)));
+        job.waited++;
+        if (drawing) return;
+        job.shownAt = job.waited > 2 ? now : job.steppedAt;
+        job.before = null;
+      }
+      const { direction, ahead, behind } = autoScrollRange(surface) ?? {};
+      if (!direction) return;
+      // Frames arrive slightly early or late, so allow a few milliseconds.
+      if (now - job.shownAt < (ahead ? autoScrollInterval : autoScrollEndPause) - 4) return;
+      job.before = image;
+      job.steppedAt = now;
+      job.waited = 0;
+      step(surface, ahead ? direction : -direction * behind, true);
+    };
+    job.frame = requestAnimationFrame(tick);
+  }
+
   function isJoinedSeries(items) {
     return ["CR", "DX", "US"].includes(value(items?.[0] ?? {}, "00080060"));
   }
@@ -6053,8 +6148,9 @@ function start() {
     const next = oblique.pivot.map((value, i) => value + delta[i]);
     const { geometry, depth } = volume;
     const extent = [(geometry.cols - 1) * geometry.spacing[1], (geometry.rows - 1) * geometry.spacing[0], (depth - 1) * geometry.dz];
-    if (next.some((value, i) => value < 0 || value > extent[i])) return;
-    oblique.pivot = next;
+    // Rounding must not keep the first or last slice out of reach.
+    if (next.some((value, i) => value < -1e-6 || value > extent[i] + 1e-6)) return;
+    oblique.pivot = next.map((value, i) => Math.max(0, Math.min(extent[i], value)));
     for (const view of Object.values(oblique.views)) {
       view.x += mprDot(delta, view.h) / view.sx;
       view.y += mprDot(delta, view.v) / view.sy;
@@ -6588,7 +6684,6 @@ function start() {
   }
 
   function updateLayoutChoice() {
-    byId("toggle-mpr").setAttribute("aria-pressed", preferMpr);
     const choice = gridLayout || (preferMpr ? "" : "1x1");
     for (const button of byId("layout-menu").querySelectorAll("[data-layout]")) {
       button.setAttribute("aria-pressed", button.dataset.layout === choice);
@@ -6640,8 +6735,8 @@ function start() {
       changeLayout("1x1");
       return;
     }
-    manualSingleLayout = !preferMpr;
-    preferMpr = manualSingleLayout;
+    // After a failed build MPR is still preferred but not on screen, and the button then tries again.
+    manualSingleLayout = preferMpr = !dropZone.classList.contains("mpr");
     updateLayoutChoice();
     if (stack.length) {
       if (!preferMpr) {
@@ -7066,6 +7161,24 @@ function start() {
     else setTool(tool);
   });
 
+  // A button or list that was clicked keeps the focus, and Space would press it again. It only does that for one reached with the keyboard.
+  let focusFromKeyboard = false;
+  let lastInputKey = false;
+  window.addEventListener("keydown", event => { lastInputKey = event.key !== " "; }, { capture: true });
+  window.addEventListener("pointerdown", () => { lastInputKey = false; }, { capture: true });
+  window.addEventListener("focusin", () => { focusFromKeyboard = lastInputKey; }, { capture: true });
+  document.addEventListener("keydown", event => {
+    if (event.key !== " " || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+        document.querySelector("dialog[open]") || event.target.closest?.("input, textarea, [contenteditable]")) return;
+    if (event.target.matches?.("select") && CSS.supports("selector(:open)") && event.target.matches(":open")) return;
+    if (focusFromKeyboard && event.target.closest?.("button, select, summary, a, [role=button]")) return;
+    if (!autoScroll && !activeSurface.checkVisibility({ visibilityProperty: true })) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (autoScroll) stopAutoScroll();
+    else startAutoScroll(activeSurface);
+  });
+
   const acceptsSeries = event => Array.from(event.dataTransfer?.types || []).includes(seriesDragType);
   for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "auxclick"]) {
     window.addEventListener(type, event => {
@@ -7275,6 +7388,7 @@ function start() {
     surface.addEventListener("auxclick", event => event.preventDefault());
     const wheel = grid ?? {};
     surface.addEventListener("wheel", event => {
+      stopAutoScroll();
       const joined = isJoinedSeries(grid ? grid.items : surface === viewport ? stackItems : []);
       // An image that failed to decode must not stop the scroll through joined series.
       if ((!core.getImage(surface) && !joined) || !event.deltaY) return;
@@ -7305,6 +7419,7 @@ function start() {
       }
       if (!core.getImage(surface) || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
       event.preventDefault();
+      stopAutoScroll();
       selectSurface(surface);
       step(surface, ["ArrowLeft", "ArrowDown"].includes(event.key) ? -1 : 1);
     });
@@ -7325,6 +7440,8 @@ function start() {
       const mode = label ? "measurement-label" : resize ? "measure" : handle ? (grid ? "comparison-guide" : "crosshair") : [activeTool, "level", rightDrag, "pan", "measure"][event.button];
       if (!mode || (mode === "ellipse" && byId("ellipse").disabled)) return;
       event.preventDefault();
+      // Brightness, zoom and position can be changed while the images scroll. Anything else takes over.
+      if (!["level", "zoom", "pan"].includes(mode)) stopAutoScroll();
       if ((mode === "measure" || mode === "ellipse") && pendingDraws.has(surface)) {
         imageStatus.textContent = "Wait for the image to finish drawing before measuring.";
         return;

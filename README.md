@@ -127,6 +127,10 @@ Opening one file also opens the other files of the same study in the same folder
 
 The portable EXE does not register anything. Uninstalling PACSman removes the entries.
 
+## Scrolling by itself
+
+Press Space to scroll the selected view by itself, and again to stop. Axial slices go from head to toe, 10 per second, and start again from the head. Every slice is shown: when a PC cannot keep up, scrolling gets slower. The mouse wheel, the arrow keys and a click on an image also stop it; changing the window, zoom or position does not. It is off for CR, DX and US.
+
 ## MPR and memory
 
 PACSman keeps the MPR of up to four series ready on small PCs, and prepares the next series in the list while you read. It only does this while about 1 GB stays free for Windows and other programs, and drops the series read longest ago first. With less free memory, MPR is built again each time a series is opened.

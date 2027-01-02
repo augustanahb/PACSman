@@ -67,7 +67,7 @@ function setupToolOverflow(header) {
   const panel = more.lastElementChild;
   const groups = [...toolbar.querySelectorAll(":scope > .tool-group")];
   const tools = [
-    "#delete-measurement", "#invert", "#enhance", "#toggle-volume-rendering",
+    "#delete-measurement", "#invert", "#enhance", "#toggle-volume-rendering", "#toggle-mpr",
     "#toggle-annotations", "#ellipse", "#crosshair", "#rotate-image",
     ".ruler-control", "#pan", "#zoom", "#level", "#scroll", ".window-preset-control",
   ].map(selector => {
