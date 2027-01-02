@@ -659,8 +659,8 @@ header .header-actions { display: flex; align-items: center; gap: .25rem; positi
 .toolbar .tool-group .shortcut-tool:not(#toggle-volume-rendering, #toggle-mpr, [aria-pressed="true"]:is(:enabled, .volume-open *)) small { display: none; }
 .toolbar .shortcut-tool[aria-pressed="true"]:is(:enabled, .volume-open *) { background: var(--active-tool); color: #fff; }
 .toolbar .shortcut-tool[aria-pressed="true"]:is(:enabled, .volume-open *) small { font-weight: 750; }
-.toolbar :is(#toggle-volume-rendering, #toggle-mpr) small { font-size: 13px; font-weight: 700; }
-.toolbar .tool-group #toggle-mpr { width: auto; padding: 0 9px; }
+.toolbar #toggle-volume-rendering small { font-size: 13px; font-weight: 700; }
+.toolbar .tool-group #toggle-mpr small { display: none; }
 .toolbar .shortcut-tool[aria-pressed="true"]:is(:enabled, .volume-open *) kbd { color: inherit; font-weight: 650; }
 /* On a narrow window the active tool can sit inside More tools. */
 .toolbar .more-tools:has(:is(#scroll, #level, #rotate-image, #zoom, #pan, #measure, #ellipse, #enhance)[aria-pressed="true"]) > summary { background: var(--active-tool); color: #fff; }
