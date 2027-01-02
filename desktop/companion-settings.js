@@ -51,7 +51,7 @@
     byId("check").hidden = !on || busy;
     const servers = current.servers.map(({ id, name }) => new Option(name, id));
     // A server that is only in Companion's own settings stays selected until another one is chosen.
-    if (!current.server) servers.unshift(new Option(current.address || "Add one under PACS connection", ""));
+    if (!current.server) servers.unshift(new Option(current.address || "Add one under Server", ""));
     if (document.activeElement !== fields.server) fields.server.replaceChildren(...servers);
     for (const [key, field] of Object.entries(fields)) {
       if (field === document.activeElement && field.type !== "checkbox") continue;
