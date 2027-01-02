@@ -3537,6 +3537,7 @@ function start() {
 
   function renderComparisonOblique(column, preview = false, changedPlanes) {
     if (column.obliqueScroll) {
+      if (changedPlanes) changedPlanes = new Set([...changedPlanes, ...column.obliqueScroll.planes]);
       cancelAnimationFrame(column.obliqueScroll.id);
       column.obliqueScroll = undefined;
     }
@@ -3588,7 +3589,7 @@ function start() {
       view.y += mprDot(shift, view.v) / view.sy;
     }
     if (!scrolling) {
-      renderComparisonOblique(column, preview);
+      renderComparisonOblique(column, preview, planesMovedBy(shift, frame));
       return;
     }
     if (!column.obliqueScroll) {
@@ -3601,9 +3602,7 @@ function start() {
       });
       column.obliqueScroll = { id, planes };
     }
-    for (const [plane, view] of Object.entries(frame.views)) {
-      if (Math.abs(mprDot(shift, view.n)) > 1e-6) column.obliqueScroll.planes.add(plane);
-    }
+    for (const plane of planesMovedBy(shift, frame)) column.obliqueScroll.planes.add(plane);
   }
 
   function paneSize(surface) {
@@ -6130,21 +6129,32 @@ function start() {
     });
   }
 
-  function renderOblique(except = "", preview = false) {
+  // With changedPlanes, a plane outside it keeps its image if that is already final, so its measurements stay visible.
+  function renderOblique(except = "", preview = false, changedPlanes) {
+    const unscrolled = new Set();
     for (const [surface, job] of obliqueScrollJobs) {
       if (surface.closest(".pane").dataset.plane === except) continue;
       cancelAnimationFrame(job.frame);
       obliqueScrollJobs.delete(surface);
+      unscrolled.add(surface);
     }
     obliqueRevision++;
     for (const surface of mprSurfaces) {
       const plane = surface.closest(".pane").dataset.plane;
-      if (plane !== except) {
+      const image = core.getImage(surface);
+      const kept = changedPlanes && !changedPlanes.has(plane) && !unscrolled.has(surface) && !pendingDraws.has(surface) &&
+        image?.imageId.startsWith("oblique:") && !image.fromChip;
+      if (plane !== except && !kept) {
         displayOblique(surface, oblique, plane, obliqueRevision, preview);
       }
       drawMeasurements(surface);
     }
     updateViewportOverlays();
+  }
+
+  // Moving the crosshair along a plane leaves that plane's image as it is.
+  function planesMovedBy(delta, frame) {
+    return new Set(Object.keys(frame.views).filter(plane => Math.abs(mprDot(delta, frame.views[plane].n)) > 1e-6));
   }
 
   function moveOblique(delta, scrollSurface) {
@@ -6160,7 +6170,7 @@ function start() {
       view.y += mprDot(delta, view.v) / view.sy;
     }
     if (scrollSurface) scheduleObliqueScroll(scrollSurface);
-    else renderOblique("", dragging?.mode === "crosshair");
+    else renderOblique("", dragging?.mode === "crosshair", planesMovedBy(delta, oblique));
   }
 
   function scheduleObliqueScroll(surface) {
@@ -6255,12 +6265,19 @@ function start() {
     const grid = gridPanes.get(surface.id);
     const plane = grid?.view ?? surface.closest(".pane").dataset.plane;
     const group = grid ? surface.id + ":" + grid.group : stackItems.length ? Number(series.value) : -1;
-    const frame = grid ? comparison?.byPane.get(grid)?.oblique : oblique;
+    const column = grid && comparison?.byPane.get(grid);
+    const frame = grid ? column?.oblique : oblique;
     if (frame) {
-      const view = frame.views[plane];
-      // A plane is identified by its orientation and physical position, not its render revision.
-      return [group, plane, "oblique", ...view.h, ...view.v, mprDot(frame.pivot, view.n), view.x, view.y]
-        .map(value => typeof value === "number" ? value.toFixed(4) : value).join(":");
+      // Rotating the other planes leaves this one on its slice, and so its measurements.
+      const slice = unrotatedMprSlice(grid ? column.volume : volume, frame, plane);
+      if (slice !== undefined) return group + ":" + plane + ":" + slice;
+      // Otherwise a plane is identified by its position in the volume, not by the crosshair or its render revision.
+      const prefix = group + ":" + plane + ":oblique:";
+      const position = mprPlanePosition(frame, plane);
+      for (const key of measurements.keys()) {
+        if (key.startsWith(prefix) && sameMprPlane(key.slice(prefix.length).split(":").map(Number), position)) return key;
+      }
+      return prefix + position.join(":");
     }
     return group + ":" + plane + ":" + (grid ? grid.displayedAxial ?? grid.index : plane === "axial" ? index : positions[plane]);
   }
@@ -7614,7 +7631,7 @@ function start() {
         }
       } else if (dragging.mode === "crosshair") {
         locateCrosshair(event, dragging);
-        if (oblique) renderOblique();
+        if (oblique) renderOblique("", false, new Set());
       }
       if (dragging.mode === "scroll" && !dragging.moved) selectMeasurementAt(event, surface);
       if (dragging.mode === "swap-view") {

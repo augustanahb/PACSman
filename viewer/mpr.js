@@ -361,6 +361,26 @@ function makeObliqueMpr(volume, point) {
   };
 }
 
+// Where a plane's image lies in the volume: its two directions and its top left corner. Moving the crosshair inside
+// the plane changes the pivot, but not this.
+function mprPlanePosition(frame, plane) {
+  const { h, v, x, y, sx, sy } = frame.views[plane];
+  return [...h, ...v, ...frame.pivot.map((value, i) => value - h[i] * x * sx - v[i] * y * sy)];
+}
+
+// Only allows for rounding. Neighboring slices are much farther apart than a thousandth of a millimetre.
+function sameMprPlane(a, b) {
+  return a.every((value, i) => Math.abs(value - b[i]) <= (i < 6 ? 1e-6 : 1e-3));
+}
+
+// The slice number whose unrotated image a plane of a frame shows, pixel for pixel. Undefined when there is none.
+function unrotatedMprSlice(volume, frame, plane) {
+  const { spacing, dz } = volume.geometry;
+  const [x, y, z] = frame.pivot.map((value, i) => Math.round(value / [spacing[1], spacing[0], dz][i]));
+  const slice = mprPlanePosition(makeObliqueMpr(volume, { x, y, z }), plane);
+  return sameMprPlane(slice, mprPlanePosition(frame, plane)) ? { axial: z, coronal: y, sagittal: x }[plane] : undefined;
+}
+
 function interpolateObliqueSlice(p, offset, nx, ny, fx, fy) {
   const a = p[offset] + fx * (p[offset + nx] - p[offset]);
   const b = p[offset + ny] + fx * (p[offset + ny + nx] - p[offset + ny]);
