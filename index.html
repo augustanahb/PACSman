@@ -323,6 +323,12 @@
             <span><strong>In use now: <output id="performance-tier-status"></output></strong><small id="performance-hardware"></small></span>
             <button type="button" id="auto-detect-performance">Detect again</button>
           </div>
+          <label class="settings-row" id="faster-mpr" hidden>
+            <span><strong>Faster MPR</strong><small>Reads more of a series at once and prepares the other series in the list, so their MPR opens sooner.</small>
+              <small id="faster-mpr-automatic" hidden>Always on at this performance tier.</small>
+              <small id="faster-mpr-warning" class="settings-warning" hidden>Warning for low-end PCs: this uses more memory and can slow down PACSman and other programs. Turn it off if the PC starts to lag.</small></span>
+            <input type="checkbox" name="fasterMpr">
+          </label>
         </div>
         <h4>Troubleshooting</h4>
         <div class="settings-card">
