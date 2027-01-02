@@ -11,11 +11,13 @@ import re
 import socket
 import sys
 import tempfile
+from threading import Lock, Thread
 import time
 
 from shared_cache import SECRET_BYTES, pairing_code
 
 SETTINGS_NAME = "settings.json"
+DOWNLOADS_NAME = "downloads.json"  # Where PACSman keeps its downloads, for as long as the service may read them.
 # PACSman and the service talk through files in Companion's data folder, which no other account may open.
 STATUS_FILE = "service-status.json"
 CHECK_REQUEST = "service-check"
@@ -223,6 +225,7 @@ def describe(gateway):
         raise gateway.Problem(404, "Companion is not available on this system.")
     settings = load(gateway)
     state, running = service_state(gateway)
+    follow_downloads(gateway)
     status = ""
     if state == "on":
         try:
@@ -293,6 +296,82 @@ def change(gateway, body):
     except OSError as error:
         raise gateway.Problem(400, f"Could not save Companion's settings: {error}") from None
     return describe(gateway)
+
+
+# ---------------------------------------------------------- PACSman's downloads, which the browser viewer also opens
+
+downloads_lock = Lock()
+followed = None
+sharing = False
+
+
+def follow_downloads(gateway):
+    """Let the service read PACSman's downloads while it is installed, and only then.
+
+    PACSman's own account owns these folders, so Windows asks nobody, and the access stays until PACSman removes it.
+    """
+    if sys.platform == "win32" and not gateway.COMPANION_MODE:
+        Thread(target=check_downloads, args=(gateway,), daemon=True).start()
+
+
+def check_downloads(gateway):
+    global followed
+    wanted = service_state(gateway)[0] == "on", gateway.own_roots()
+    with downloads_lock:
+        if wanted == followed:
+            return
+        followed = wanted
+    share_downloads(service_module(), data_folder(gateway), *wanted)
+
+
+def share_downloads(service, data, on, roots):
+    global sharing
+    with downloads_lock:
+        sharing = on
+        saved = data / DOWNLOADS_NAME
+        before = read_downloads(data)
+        readable = []
+        for root in roots if on else before:
+            try:
+                if on and root == roots[0]:
+                    root.mkdir(parents=True, exist_ok=True)  # Before the first download.
+                if root.is_dir():
+                    service.require_local(root)
+                    service.share_folder(root, on)
+                    readable.append(str(root))
+            except (OSError, ValueError, service.pywintypes.error) as error:
+                # The browser viewer then gets these studies from the PACS.
+                print(f"Downloads not shared with Companion: {type(error).__name__}", flush=True)
+        try:
+            if not on:
+                saved.unlink(missing_ok=True)
+            elif [Path(path) for path in readable] != list(before):
+                write_json(saved, readable)
+        except OSError as error:
+            print(f"Downloads not shared with Companion: {type(error).__name__}", flush=True)
+
+
+def share_study(directory):
+    """A new download was made as a private folder, so it does not follow the folder around it."""
+    if sharing:
+        Thread(target=share_new_study, args=(service_module(), directory), daemon=True).start()
+
+
+def share_new_study(service, directory):
+    with downloads_lock:
+        try:
+            if sharing:
+                service.allow_reading(directory)
+        except (OSError, service.pywintypes.error) as error:
+            print(f"Download not shared with Companion: {type(error).__name__}", flush=True)
+
+
+def read_downloads(data):
+    try:
+        paths = [Path(path) for path in json.loads((data / DOWNLOADS_NAME).read_text(encoding="utf-8"))]
+        return tuple(path for path in paths if path.is_absolute())
+    except (OSError, ValueError, TypeError):
+        return ()
 
 
 def check_now(gateway):

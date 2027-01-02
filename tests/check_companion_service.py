@@ -3,6 +3,7 @@
 Run: python tests/check_companion_service.py dist/PACSman-Companion.exe
 It changes this PC and uses Companion's own data folder, so run it only on a test machine.
 """
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import urllib.request
 
 import win32api
 import win32con
+import win32event
 import win32process
 import win32security
 import win32service
@@ -121,6 +123,68 @@ def access(path):
     return entries
 
 
+def as_pacsman(step, *folders):
+    """Run one step as PACSman does: as the person signed in, without administrator rights and without a prompt."""
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.MAXIMUM_ALLOWED)
+    restricted = win32security.CreateRestrictedToken(token, 4, [], [], [])  # LUA_TOKEN
+    command = subprocess.list2cmdline([sys.executable, __file__, "--step", step, *map(str, folders)])
+    process, thread, _, _ = win32process.CreateProcessAsUser(
+        restricted, None, command, None, None, False, 0, None, None, win32process.STARTUPINFO())
+    thread.Close()
+    win32event.WaitForSingleObject(process, 60000)
+    require(f"PACSman can {step} without an administrator", win32process.GetExitCodeProcess(process) == 0)
+
+
+def run_step(step, source, *roots):
+    roots = [Path(root) for root in roots]
+    if ctypes.windll.shell32.IsUserAnAdmin():
+        raise SystemExit("This step has administrator rights.")
+    if step == "download a study":  # Into a private folder, as tempfile makes them.
+        study = roots[0] / "Patient" / "Study"
+        study.parent.mkdir(parents=True)
+        os.mkdir(study, 0o700)
+        shutil.copytree(source, study, dirs_exist_ok=True, copy_function=shutil.copyfile)
+        return
+    companion_settings.share_downloads(service, DATA, step != "take the access back", roots)
+    if step == "share a new download":
+        study = roots[0] / "Patient" / "Later"
+        os.mkdir(study, 0o700)
+        (study / "image.dcm").write_bytes(b"new")
+        companion_settings.share_new_study(service, study)
+
+
+def check_downloads(user):
+    """The browser viewer opens what PACSman downloaded, which the service can read but not change."""
+    sid = win32security.ConvertSidToStringSid(service.account_sid())
+    require("the service's account is known by its name alone", service.service_sid() == service.account_sid())
+    base = DATA.parent.parent / "PACSman check"  # Where the person signed in may make folders.
+    base.mkdir()
+    first, second = base / "1" / "PACSman Studies", base / "2" / "PACSman Studies"
+    summary = next(path for path in (DATA / "Studies").glob("*/*/download-summary-v1.json")
+                   if json.loads(path.read_text(encoding="utf-8"))["00080050"]["Value"] == ["SYNTH001"])
+    as_pacsman("download a study", summary.parent, first)
+    image = next((first / "Patient" / "Study").glob("*/*.dcm"))
+    before = access(image)
+    require("the service cannot read downloads by itself", sid not in before)
+    as_pacsman("share its downloads", "", first)
+    entries = access(image)
+    require("the service can read them, and nobody else gained or lost access",
+            entries.pop(sid)[0] == service.READ and entries.keys() == before.keys())
+    as_pacsman("share a new download", "", first)
+    require("the service can read a new download", access(first / "Patient" / "Later" / "image.dcm")[sid][0] == service.READ)
+    shutil.rmtree(first / "Patient" / "Later")
+    # Without Companion's own copy, the study can only come from the downloads or the PACS.
+    aside = DATA / "aside"
+    summary.parent.rename(aside)
+    check_browser_tab(user)
+    aside.rename(summary.parent)
+    require("the downloads are all still there", len(list(first.glob("*/*/*/*.dcm"))) == 16)
+    as_pacsman("share another folder", "", second, first)
+    require("both folders are shared", companion_settings.read_downloads(DATA) == (second, first)
+            and access(second)[sid][0] == access(image)[sid][0] == service.READ)
+    return image
+
+
 def main(executable):
     user = service.user_sid_text()
     DATA.mkdir(parents=True, exist_ok=True)
@@ -154,7 +218,7 @@ def main(executable):
         access(path).get(user, (0, False))[0] & 0x1200A9 == 0x1200A9 for path in images))
     require("the service can open the studies from before", sid in access(private / "image.dcm"))
 
-    check_browser_tab(user)
+    downloaded = check_downloads(user)
     require("the viewer has the same account", {(session, account) for _, session, account in processes()} == {(0, service.NAME)})
     if "--wait" in sys.argv:  # For a check of the browser extension.
         subprocess.run(sys.argv[sys.argv.index("--wait") + 1:], check=True, shell=True)
@@ -211,9 +275,16 @@ def main(executable):
             json.loads((DATA / "settings.json").read_text()) == settings
             and study_share.load_identity(DATA / "share.pem") == code and all(path.is_file() for path in images))
     require("its account has no access left", all(sid not in access(path) for path in (DATA, images[0])))
+    require("the access to downloads lasted through every restart", access(downloaded)[sid][0] == service.READ)
+    as_pacsman("take the access back", "")
+    require("its account has no access to the downloads left",
+            sid not in access(downloaded) and not (DATA / "downloads.json").exists())
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--step":
+        run_step(*sys.argv[2:])
+        sys.exit()
     pacs = subprocess.Popen([sys.executable, str(ROOT / "desktop" / "mock_pacs.py")], stdout=subprocess.DEVNULL)
     try:
         main(str(Path(sys.argv[1]).resolve()))

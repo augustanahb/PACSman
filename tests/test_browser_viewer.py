@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -150,8 +151,8 @@ class ViewerTests(ViewerTestCase):
 
 class MoveTests(ViewerTestCase):
     """A PACS that uses C-MOVE, which sends Companion's own downloads slowly."""
-    RECENT, OLD, STRANGER = (f"1.2.826.0.1.3680043.10.543.{number}" for number in (21, 22, 23))
-    PATIENTS = {RECENT: "DEMO", OLD: "DEMO", STRANGER: "OTHER"}
+    RECENT, OLD, STRANGER, DOWNLOADED = (f"1.2.826.0.1.3680043.10.543.{number}" for number in (21, 22, 23, 24))
+    PATIENTS = {RECENT: "DEMO", OLD: "DEMO", STRANGER: "OTHER", DOWNLOADED: "DEMO"}
 
     @classmethod
     def setUpClass(cls):
@@ -160,7 +161,16 @@ class MoveTests(ViewerTestCase):
         cls.data = Path(folder.name).resolve() / "PACSman" / "Companion"
         cls.data.mkdir(parents=True)
         cls.studies = {study: [instance(study, 1, number) for number in range(1, count + 1)]
-                       for study, count in ((cls.RECENT, 120), (cls.OLD, 10), (cls.STRANGER, 1))}
+                       for study, count in ((cls.RECENT, 120), (cls.OLD, 10), (cls.STRANGER, 1), (cls.DOWNLOADED, 4))}
+        # What PACSman on this PC downloaded, in a folder that Companion may only read.
+        cls.downloads = Path(folder.name).resolve() / "PACSman Studies"
+        series = (cls.downloads / "Demo_DEMO" / "2026-01-01 120000" /
+                  sha256(cls.studies[cls.DOWNLOADED][0].SeriesInstanceUID.encode()).hexdigest()[:16])
+        series.mkdir(parents=True)
+        for image in cls.studies[cls.DOWNLOADED]:
+            image.save_as(series / (sha256(image.SOPInstanceUID.encode()).hexdigest()[:16] + ".dcm"), enforce_file_format=True)
+        (series.parent / "download-summary-v1.json").write_text(json.dumps(
+            {"study": cls.DOWNLOADED, "cache": "a" * 16, "instances": 4}))
         cls.sent = []
         listener = free_port()
 
@@ -206,6 +216,7 @@ class MoveTests(ViewerTestCase):
         (cls.data / "settings.json").write_text(json.dumps({
             "host": "127.0.0.1", "port": port, "ae_title": "DEMO_PACS", "retrieve": "C-MOVE", "local_ae": "CACHE",
             "listener_port": listener, "auto_update": False}))
+        (cls.data / "downloads.json").write_text(json.dumps([str(cls.downloads)]))
         (cls.data / "stop").unlink(missing_ok=True)
         program = ("import sys; sys.path.insert(0, sys.argv[1]); import companion; from pathlib import Path; "
                    "data = Path(sys.argv[2]); companion.serve(data, type('Stop', (), {'wait': lambda self, seconds: "
@@ -253,7 +264,7 @@ class MoveTests(ViewerTestCase):
                          f"&PatientID=DEMO&StudyInstanceUID={self.STRANGER}", "&turn=a.1&PatientID=DEMO"):
             self.assertEqual(search(criteria), 403, criteria)
         self.assertEqual(retrieve(self.RECENT)[0], 403)
-        self.assertCountEqual(search("&PatientID=DEMO"), [self.RECENT, self.OLD])
+        self.assertCountEqual(search("&PatientID=DEMO"), [self.RECENT, self.OLD, self.DOWNLOADED])
         self.assertEqual((retrieve(self.STRANGER)[0], retrieve(self.OLD, temporary=False)[0]), (403, 403))
         for path in (f"/dicomweb/studies/{self.STRANGER}/metadata", f"/dicomweb/cache/{'0' * 16}/studies/{self.STRANGER}/progress"):
             self.assertEqual(self.ask(path, X_PACSman_Session=token)[0], 403)
@@ -262,6 +273,16 @@ class MoveTests(ViewerTestCase):
         self.assertEqual((status, [event["instances"] for event in events if "instances" in event]), (200, [10]), events)
         self.assertLess(self.sent.count(self.RECENT), 120)
         self.assertEqual(len(list((self.data / browser_viewer.FOLDER / "Session").glob("*/*/*/*.dcm"))), 10)
+        # A study that PACSman downloaded does not come from the PACS again, and its folder stays as it was.
+        before = {path: path.stat().st_mtime_ns for path in self.downloads.rglob("*")}
+        events = [json.loads(line) for line in retrieve(self.DOWNLOADED)[1].splitlines()]
+        opened = next(event for event in events if "instances" in event)
+        self.assertEqual((opened["instances"], self.sent.count(self.DOWNLOADED)), (4, 0), events)
+        path = f"/dicomweb/cache/{opened['cache']}/studies/{self.DOWNLOADED}/metadata"
+        self.assertEqual(len(json.loads(self.ask(path, X_PACSman_Session=token)[1])), 4)
+        # It stays readable when PACSman clears it meanwhile.
+        self.until(lambda: len(list((self.data / browser_viewer.FOLDER / "Session").glob(f"*/{self.DOWNLOADED}/*/*.dcm"))) == 4, 20)
+        self.assertEqual({path: path.stat().st_mtime_ns for path in self.downloads.rglob("*")}, before)
         # Companion goes on by itself afterwards.
         self.until(lambda: self.status().startswith("Idle · 1 studies"), 60)
         self.assertFalse((self.data / browser_viewer.RECEIVING).exists())
