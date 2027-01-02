@@ -2869,6 +2869,9 @@ def export_downloads(body):
     export_format = body.get("format", "dicom")
     if export_format not in ("dicom", "jpeg", "mp4"):
         raise Problem(400, "Choose DICOM, JPEG, or MP4.")
+    fps = body.get("fps", 12)
+    if type(fps) is not int or not 1 <= fps <= 60:
+        raise Problem(400, "Choose 1 to 60 frames per second.")
     if not isinstance(entries, list) or not entries or not isinstance(folder, str) or not isinstance(zipped, bool):
         raise Problem(400, "Select studies and a destination folder.")
     selected_folder = Path(folder)
@@ -2931,7 +2934,7 @@ def export_downloads(body):
                 target = staging / relative
                 try:
                     count += (write_series_images(paths, target) if export_format == "jpeg"
-                              else write_series_video(paths, target.with_suffix(".mp4")))
+                              else write_series_video(paths, target.with_suffix(".mp4"), fps))
                 except (NotImplementedError, RuntimeError, ValueError) as error:
                     raise Problem(400, f"Could not render {relative.name} as {export_format.upper()}: {error}") from None
             if not count:

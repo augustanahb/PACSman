@@ -558,7 +558,7 @@ async fn save_snapshot(window: WebviewWindow, request: tauri::ipc::Request<'_>) 
 }
 
 #[tauri::command]
-async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool, format: String) -> Result<Option<Value>, String> {
+async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>, zip: bool, format: String, fps: u32) -> Result<Option<Value>, String> {
     if !viewer_label(window.label()) {
         owner_label(&window)?;
     }
@@ -574,7 +574,7 @@ async fn pacs_export(window: WebviewWindow, app: AppHandle, entries: Vec<Study>,
             .header("Origin", connection.origin.as_str())
             .header("X-PACSman-Session", connection.token.as_str())
             .header("X-PACSman-Export", export_token)
-            .json(&json!({ "entries": entries, "zip": zip, "folder": folder, "format": format }))
+            .json(&json!({ "entries": entries, "zip": zip, "folder": folder, "format": format, "fps": fps }))
             .send().map_err(message)?;
         let status = response.status();
         let data: Value = response.json().map_err(message)?;

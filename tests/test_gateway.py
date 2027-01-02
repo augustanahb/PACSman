@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 
+from imageio_ffmpeg import read_frames
 from pydicom import dcmread
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian
@@ -24,6 +25,7 @@ from pynetdicom import sop_class as sop
 GATEWAY = Path(__file__).resolve().parent.parent / "desktop" / "gateway.py"
 ROOT_UID = "1.2.826.0.1.3680043.10.543.7"
 TOKEN = "t" * 64
+EXPORT_TOKEN = "e" * 64
 STUDIES = {}
 FAILING = set()
 PARTIAL = {}  # Study UID: images sent before the transfer fails
@@ -132,6 +134,7 @@ class GatewayTests(unittest.TestCase):
             "selected": "demo", "model": "study"}))
         temp = str(cls.folder / "temp")
         environment = dict(os.environ, PACSMAN_DATA=str(cls.folder / "data"), PACSMAN_GATEWAY_TOKEN=TOKEN,
+                           PACSMAN_EXPORT_TOKEN=EXPORT_TOKEN,
                            PACSMAN_SESSION_CACHE=str(cls.folder / "session"), PACSMAN_TAURI="1",
                            LOCALAPPDATA=temp, TMPDIR=temp, TEMP=temp, TMP=temp)
         cls.gateway = subprocess.Popen([sys.executable, str(GATEWAY)], env=environment,
@@ -149,7 +152,7 @@ class GatewayTests(unittest.TestCase):
     def call(self, path, body=None):
         request = urllib.request.Request(
             self.origin + path, data=json.dumps(body).encode() if body else None,
-            headers={"X-PACSman-Session": TOKEN, "Origin": "https://tauri.localhost",
+            headers={"X-PACSman-Session": TOKEN, "X-PACSman-Export": EXPORT_TOKEN, "Origin": "https://tauri.localhost",
                      "Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=60) as response:
             return response.read()
@@ -170,6 +173,25 @@ class GatewayTests(unittest.TestCase):
         STUDIES[study].append(instance(study, 9, 1, sop.BasicTextSRStorage))
         final, _ = self.retrieve(study)
         self.assertEqual(final.get("instances"), 4, final)
+
+    def test_video_export_uses_the_chosen_frame_rate(self):
+        study = ROOT_UID + ".160"
+        STUDIES[study] = [instance(study, 1, n) for n in range(1, 31)]
+        final, _ = self.retrieve(study)
+        for fps in (5, 12, 30, 60):
+            with self.subTest(fps=fps), tempfile.TemporaryDirectory() as folder:
+                body = {"entries": [{"study": study, "cache": final["cache"]}], "folder": folder, "zip": False,
+                        "format": "mp4", "fps": fps}
+                self.call("/api/downloads/export", body)
+                video, = Path(folder).rglob("*.mp4")
+                reader = read_frames(str(video))
+                self.assertEqual(next(reader)["fps"], fps)
+                # Every slice is in the video, whatever the speed.
+                self.assertEqual(sum(1 for _ in reader), 30)
+        for fps in (0, 61, "12", True):
+            with self.subTest(fps=fps), self.assertRaises(urllib.error.HTTPError) as caught:
+                self.call("/api/downloads/export", {**body, "fps": fps})
+            self.assertEqual(json.load(caught.exception)["error"], "Choose 1 to 60 frames per second.")
 
     def check_grown_study(self, study, temporary):
         STUDIES[study] = [instance(study, 1, n) for n in range(1, 4)]

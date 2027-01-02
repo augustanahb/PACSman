@@ -70,7 +70,7 @@ def write_series_images(paths, directory):
     return count
 
 
-def write_series_video(paths, target):
+def write_series_video(paths, target, fps):
     with closing(series_frames(paths)) as frames:
         first = next(frames, None)
         if first is None:
@@ -80,7 +80,7 @@ def write_series_video(paths, target):
         # H.264 with broadly supported 4:2:0 chroma requires even dimensions.
         size = (width + width % 2, height + height % 2)
         with closing(write_frames(
-            str(target), size, fps=12, codec="libx264", macro_block_size=1,
+            str(target), size, fps=fps, codec="libx264", macro_block_size=1,
             output_params=["-preset", "fast", "-movflags", "+faststart"],
         )) as encoder:
             encoder.send(None)
