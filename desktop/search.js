@@ -277,6 +277,13 @@ const searchResults = createStudyTable(studies, studyColumns(), {
   columnsKey: "patient-list-columns",
   visits: true,
   others: otherDates,
+  async onCopy(text) {
+    try { await navigator.clipboard.writeText(text); } catch {
+      status.textContent = "Could not copy. Try again.";
+      return false;
+    }
+    return true;
+  },
   filters: Boolean(startPage),
   defaultSort: { id: "date", direction: -1 },
   openSelection: true,
