@@ -67,7 +67,7 @@ function nameMatches(name, query) {
   return at >= 0;
 }
 
-function createStudyTable(table, columns, { reorder = false, sortable = reorder, defaultSort, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false, mark } = {}) {
+function createStudyTable(table, columns, { reorder = false, reorderColumns = reorder, columnsKey, sortable = reorder, defaultSort, filters = false, dragSelection = false, onSelection = () => {}, onOpen, onContext, openSelection = false, mark } = {}) {
   const header = table.tHead.rows[0];
   const body = table.tBodies[0];
   const selected = new Set();
@@ -78,6 +78,15 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
   let dragged;
   let selectionDrag;
   let suppressDragClick = false;
+  if (columnsKey) {
+    // The columns stay in the order they were dragged into. One that is newer than that order keeps its usual place.
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem(columnsKey)); } catch { /* Start with the usual order. */ }
+    if (Array.isArray(saved)) {
+      const known = columns.filter(([id]) => saved.includes(id)).sort((a, b) => saved.indexOf(a[0]) - saved.indexOf(b[0]));
+      columns = columns.map(column => saved.includes(column[0]) ? known.shift() : column);
+    }
+  }
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
   function sortItems() {
     const read = columns.find(([id]) => id === sort.id)[2];
@@ -165,13 +174,27 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
     list.splice(to, 0, item);
   }
 
+  function moveColumn(from, to) {
+    move(columns, from, to);
+    if (!columnsKey) return;
+    try { localStorage.setItem(columnsKey, JSON.stringify(columns.map(([id]) => id))); }
+    catch { /* The order lasts until the window closes. */ }
+  }
+
+  // A line shows on which side of the column the dragged one lands.
+  function markDrop(cell, side) {
+    for (const other of header.cells) if (other !== cell) delete other.dataset.drop;
+    if (cell && cell.dataset.drop !== side) cell.dataset.drop = side;
+  }
+
   function render() {
     header.replaceChildren();
     columns.forEach(([id, label], index) => {
       const cell = document.createElement("th");
       cell.scope = "col";
+      cell.dataset.column = id;
       if (!sortable) { cell.textContent = label; header.append(cell); return; }
-      cell.draggable = reorder;
+      cell.draggable = reorderColumns;
       if (sort?.id === id) cell.setAttribute("aria-sort", sort.direction > 0 ? "ascending" : "descending");
       const button = document.createElement("button");
       button.type = "button";
@@ -183,11 +206,17 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
         header.cells[index].querySelector("button").focus();
       };
       cell.ondragstart = event => drag({ kind: "column", id }, event);
-      cell.ondragover = event => allowDrop("column", id, event);
+      cell.ondragover = event => {
+        allowDrop("column", id, event);
+        if (canDrop("column", id)) markDrop(cell, columns.findIndex(column => column[0] === dragged.id) < index ? "after" : "before");
+        else markDrop();
+      };
+      cell.ondragleave = event => { if (!cell.contains(event.relatedTarget)) markDrop(); };
       cell.ondrop = event => {
         if (!canDrop("column", id)) return;
         event.preventDefault();
-        move(columns, columns.findIndex(column => column[0] === dragged.id), index);
+        moveColumn(columns.findIndex(column => column[0] === dragged.id), index);
+        dragged = undefined; // The dragged heading is replaced, so it does not report the end.
         render();
       };
       cell.append(button);
@@ -223,9 +252,10 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
       const row = body.insertRow();
       const id = row.dataset.key = key(item);
       row.tabIndex = 0;
-      for (const [, , read, format] of columns) {
+      for (const [column, , read, format] of columns) {
         const data = read(item);
         const cell = row.insertCell();
+        cell.dataset.column = column;
         const display = format ? format(data) : data;
         cell.textContent = display === "" ? "—" : (display ?? "—");
         cell.title = cell.textContent;
@@ -297,7 +327,7 @@ function createStudyTable(table, columns, { reorder = false, sortable = reorder,
     if (focused) [...body.rows].find(row => row.dataset.key === focused)?.focus({ preventScroll: true });
   }
 
-  table.addEventListener("dragend", () => { dragged = undefined; });
+  table.addEventListener("dragend", () => { dragged = undefined; markDrop(); });
   if (dragSelection) {
     body.classList.add("study-drag-selection");
     body.addEventListener("pointerdown", event => {

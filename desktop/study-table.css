@@ -38,6 +38,10 @@ svg.symbol { width: 18px; height: 18px; flex: none; fill: currentColor; stroke: 
 .study-menu svg { color: var(--muted); }
 .study-menu hr { width: 100%; margin: 2px 0; border: 0; border-top: 1px solid var(--line); }
 
+/* Where a dragged column lands. */
+.study-table th[data-drop="before"] { box-shadow: inset 2px 0 var(--accent); }
+.study-table th[data-drop="after"] { box-shadow: inset -2px 0 var(--accent); }
+
 /* The patient list has a row of filters under the column names. */
 .study-table thead:has(.study-filters) { position: sticky; top: 0; z-index: 1; }
 .study-table thead:has(.study-filters) th { position: static; }

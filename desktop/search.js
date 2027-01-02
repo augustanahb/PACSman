@@ -214,6 +214,8 @@ function storedMatch(query) {
 
 const searchResults = createStudyTable(studies, studyColumns(), {
   sortable: true,
+  reorderColumns: true,
+  columnsKey: "patient-list-columns",
   filters: Boolean(startPage),
   defaultSort: { id: "date", direction: -1 },
   openSelection: true,
